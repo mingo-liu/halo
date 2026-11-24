@@ -7,7 +7,7 @@ import {
 import type { History, InboxItem, Note, Preferences, Run, Schedule, Thread, TimelineItem } from '../../packages/contracts/index.ts';
 import { api, errorMessage, success } from './api.ts';
 import { Link, navigate } from './navigation.tsx';
-import { RunSummary, Timeline, useRunView } from './run-view.tsx';
+import { RunControls, RunSummary, Timeline, useRunView } from './run-view.tsx';
 import { Blank, dateText, Mark, Markdown, Notice, PageTitle, Status } from './ui.tsx';
 
 const suggestions = [
@@ -35,6 +35,8 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
   const [error, setError] = useState('');
   const pending = useRef<{ text: string; key: string; threadId: string }>(undefined);
   const input = useRef<HTMLTextAreaElement>(null);
+  const conversation = useRef<HTMLDivElement>(null);
+  const followBottom = useRef(true);
   const current = localRun && (!latest || localRun.createdAt >= latest.createdAt) ? localRun : latest;
   const { view, connection, error: viewError } = useRunView(current?.id);
   const busy = view?.run ? activeStatus(view.run) : Boolean(current && activeStatus(current));
@@ -85,6 +87,10 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
   }
 
   const items = mergeTimeline(state.items, view?.items ?? []);
+  useEffect(() => {
+    const area = conversation.current;
+    if (area && followBottom.current) area.scrollTop = area.scrollHeight;
+  }, [view?.partial, view?.items, state.items]);
   if (!selected && !current) return <div className="chat chat-home">
     <section className="welcome">
       <Mark size={58} />
@@ -103,11 +109,15 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
   </div>;
 
   return <div className="chat chat-active">
-    <PageTitle title={selected?.title ?? '任务对话'} description={busy ? '此任务正在后台处理。' : '在同一会话中继续追问。'} />
-    <div className="conversation">
+    <div className="conversation" ref={conversation} onScroll={(event) => {
+      const area = event.currentTarget;
+      followBottom.current = area.scrollHeight - area.scrollTop - area.clientHeight < 80;
+    }}>
       {state.cursor && <button className="button subtle" disabled={loadingEarlier} onClick={() => void loadEarlier()}>加载较早消息</button>}
       <Timeline items={items} partial={view?.partial ?? ''} />
-      {view && <RunSummary view={view} refresh={refresh} />}
+      {view && (view.artifacts.length > 0 || view.approvals.length > 0 || view.run.error) && <RunSummary view={view} refresh={refresh} />}
+      {view && view.artifacts.length === 0 && view.approvals.length === 0 && !view.run.error
+        && <div className="chat-run-actions"><RunControls item={view.run} refresh={refresh} /></div>}
       <p className="live-status" role="status">{busy && (connection === 'reconnecting' ? '正在重新连接任务进度…' : '任务正在后台运行。')}</p>
     </div>
     <form className="composer followup" onSubmit={(event) => void submit(event)}>
