@@ -1,6 +1,8 @@
-import { CircleAlert, Orbit } from 'lucide-react';
+import { ArrowDownToLine, Check, CircleAlert, Copy, Orbit } from 'lucide-react';
+import { isValidElement, useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { ComponentPropsWithoutRef, ReactNode } from 'react';
 import MarkdownRenderer from 'react-markdown';
+import rehypeHighlight from 'rehype-highlight';
 import type { Run, RunStatus } from '../../packages/contracts/index.ts';
 
 export const statusNames: Record<RunStatus, string> = {
@@ -28,9 +30,55 @@ export function PageTitle({ title, description, action }: { title: string; descr
 export function Blank({ title, text, children }: { title: string; text: string; children?: ReactNode }) {
   return <section className="blank"><h2>{title}</h2><p>{text}</p>{children}</section>;
 }
+function CodeBlock({ children }: ComponentPropsWithoutRef<'pre'>) {
+  const code = useRef<HTMLPreElement>(null);
+  const id = useId();
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const [feedback, setFeedback] = useState('');
+  const language = isValidElement<{ className?: string }>(children)
+    ? /\blanguage-([\w+-]+)/.exec(children.props.className ?? '')?.[1] : undefined;
+  const copy = useCallback(async () => {
+    clearTimeout(timer.current);
+    try {
+      await navigator.clipboard.writeText(code.current?.textContent ?? '');
+      setFeedback((previous) => previous === '已复制' ? '已复制\u00a0' : '已复制');
+    } catch { setFeedback('复制失败，请手动选择代码'); }
+    timer.current = setTimeout(() => setFeedback(''), 2500);
+  }, []);
+  useEffect(() => {
+    const element = code.current;
+    const onCommand = () => { void copy(); };
+    element?.addEventListener('command', onCommand);
+    return () => { element?.removeEventListener('command', onCommand); clearTimeout(timer.current); };
+  }, [copy]);
+  function download() {
+    const url = URL.createObjectURL(new Blob([code.current?.textContent ?? ''], { type: 'text/plain;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `code.${language ?? 'txt'}`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  return <div className="code-block">
+    <div className="code-header">
+      <span className="code-language">{language ?? 'text'}</span>
+      <span className="code-feedback" role="status">{feedback}</span>
+      <div className="code-actions">
+        <button type="button" aria-label={`复制 ${language ?? ''} 代码`} title="复制代码" {...{ command: '--copy', commandfor: id }}
+          onClick={() => { if (!('CommandEvent' in window)) void copy(); }}>
+          {feedback.startsWith('已复制') ? <Check size={17} aria-hidden /> : <Copy size={17} aria-hidden />}
+        </button>
+        <button type="button" aria-label={`下载 ${language ?? ''} 代码`} title="下载代码" onClick={download}><ArrowDownToLine size={17} aria-hidden /></button>
+      </div>
+    </div>
+    <pre ref={code} id={id} tabIndex={0} aria-label={`${language ?? ''} 代码`}>{children}</pre>
+  </div>;
+}
+
 export function Markdown({ children }: { children: string }) {
-  return <div className="markdown"><MarkdownRenderer skipHtml components={{
+  return <div className="markdown"><MarkdownRenderer skipHtml rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]} components={{
     img: () => null,
+    pre: CodeBlock,
     a: ({ href, children: label }: ComponentPropsWithoutRef<'a'>) => <a href={href} target="_blank" rel="noreferrer noopener">{label}</a>,
   }}>{children}</MarkdownRenderer></div>;
 }

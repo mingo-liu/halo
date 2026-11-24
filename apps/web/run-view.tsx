@@ -43,7 +43,7 @@ export function Timeline({ items, partial }: { items: TimelineItem[]; partial: s
   return <div className="timeline">
     {items.map((item) => item.kind === 'message'
       ? <article key={`message:${item.id}`} className={`message ${item.role}`}>
-        <h2>{item.role === 'user' ? '你' : 'Halo'}</h2>
+        <h2 className="sr-only">{item.role === 'user' ? '你' : 'Halo'}</h2>
         {item.role === 'user' ? <p className="preserve">{item.text}</p> : <Markdown>{item.text}</Markdown>}
       </article>
       : <div className={`tool-line tool-${item.state}`} key={`tool:${item.id}:${item.callId}`}>
@@ -53,7 +53,7 @@ export function Timeline({ items, partial }: { items: TimelineItem[]; partial: s
           : <span>{toolNames[item.name] ?? item.name}</span>}
         <span className="muted">{item.state === 'done' ? '完成' : item.state === 'error' ? '未完成' : item.state === 'waiting' ? '等待确认' : '进行中'}</span>
       </div>)}
-    {partial && <article className="message assistant"><h2>Halo</h2><p className="preserve">{partial}</p></article>}
+    {partial && <article className="message assistant"><h2 className="sr-only">Halo</h2><Markdown>{partial}</Markdown></article>}
   </div>;
 }
 
