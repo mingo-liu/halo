@@ -73,7 +73,7 @@ packages/contracts         HTTP DTO、事件和状态类型
 | `threads`、`runs` | Halo 保存会话映射、触发来源、用户提交键和取消意图。`run_id` 作为 Pi `requestId`。每个会话最多一条活跃任务。Pi 内保留该会话最近一次接收的 `run_id` 和 `submission_id`，用于恢复投递和取消。 |
 | `schedules` | 保存提示词、周期、IANA 时区、下次执行时刻和启用状态。定时任务以 `(schedule_id, scheduled_at_utc)` 去重。 |
 | `approvals` | 按 Pi 工具任务 ID 唯一创建，保存归属、工具名、目标及其版本、参数摘要、截止时间和用户决定。 |
-| `artifacts`、`notes`、`preferences` | 产物按任务归属，记录 Markdown 及来源。笔记用版本号控制覆盖。偏好有来源、更新时间和显式编辑或删除入口。 |
+| `artifacts`、`notes`、`preferences` | 产物按任务归属，记录 Markdown 及来源。笔记用版本号控制覆盖。偏好来自用户设置，可显式编辑或清空。 |
 | `inbox_events` | 待审批、定时完成或失败按业务对象去重，可标记已读。 |
 
 任务对用户可见的状态为 `queued` → `running` ⇄ `waiting_approval` → `succeeded` / `failed` / `cancelled`。停止请求受理后显示「正在停止」，直到运行确认结束。拒绝或过期的审批会返回工具结果，Agent 可以继续交付原有草稿。断线和进程重启是连接或恢复状态，客户端保留最近快照并在重连时重新同步。
@@ -89,7 +89,7 @@ packages/contracts         HTTP DTO、事件和状态类型
 
 ### 网页状态同步
 
-`GET /api/runs/:id/events` 建立 SSE 流。服务端先发送当前状态和最近的会话条目，再把 `conversation.watch()` 的变化和业务状态映射为 `message.delta`、`message.committed`、`tool.updated`、`approval.updated` 和 `run.updated` 等事件。流式片段可能延后落盘。浏览器重连时用当前快照替换临时文本，按条目 ID 合并已保存历史，缺口通过分页接口补齐。关闭订阅只释放观察资源。SSE 代理关闭缓冲并允许心跳，网页收到终态后关闭订阅。 [Pi 会话观察](https://github.com/earendil-works/pi/blob/v1.6.0/packages/durable/README.md#watching-a-conversation) · [SSE](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events)
+`GET /api/runs/:id/events` 建立 SSE 流。服务端先发送当前状态和最近的会话条目，再把 `conversation.watch()` 的变化和业务状态合并为 `snapshot` 事件，包含当前任务状态、最近消息、流式文本、工具进度、审批和报告。流式片段可能延后落盘。浏览器重连时用当前快照替换临时文本，按条目 ID 合并已保存历史，缺口通过分页接口补齐。关闭订阅只释放观察资源。SSE 代理关闭缓冲并允许心跳，网页收到终态后关闭订阅。 [Pi 会话观察](https://github.com/earendil-works/pi/blob/v1.6.0/packages/durable/README.md#watching-a-conversation) · [SSE](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events)
 
 ### 工具与审批
 

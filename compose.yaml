@@ -1,0 +1,31 @@
+services:
+  halo:
+    build: .
+    restart: unless-stopped
+    environment:
+      HALO_OWNER_PASSWORD: ${HALO_OWNER_PASSWORD:?Set HALO_OWNER_PASSWORD in .env}
+      HALO_DEMO: ${HALO_DEMO:-0}
+      HALO_MODEL: ${HALO_MODEL:-gpt-6-sol}
+      HALO_ORIGIN: https://${HALO_DOMAIN:-halo.localhost}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
+    volumes:
+      - halo-data:/data
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - halo
+    environment:
+      HALO_DOMAIN: ${HALO_DOMAIN:-halo.localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - proxy-data:/data
+      - proxy-config:/config
+volumes:
+  halo-data:
+  proxy-data:
+  proxy-config:

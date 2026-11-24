@@ -1,0 +1,5 @@
+{$HALO_DOMAIN} {
+  reverse_proxy halo:8788 {
+    flush_interval -1
+  }
+}

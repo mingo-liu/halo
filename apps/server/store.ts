@@ -1,0 +1,384 @@
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import type { SQLInputValue } from 'node:sqlite';
+import { z } from 'zod';
+import {
+  approval, artifact, inboxItem, isTerminal, note, preferences, run, schedule, source, thread,
+} from '../../packages/contracts/index.ts';
+import type { Artifact, Preferences, Run, RunStatus, Schedule, ScheduleInput, Source } from '../../packages/contracts/index.ts';
+import { HttpError, required } from './errors.ts';
+import { nextOccurrence } from './schedules.ts';
+
+const active = "('queued', 'running', 'waiting_approval')";
+const sqlBoolean = z.union([z.literal(0), z.literal(1)]).transform(Boolean);
+const sqliteId = z.number().int().positive().nullable();
+const threadRow = thread.extend({ piId: sqliteId });
+const runRow = run.extend({
+  cancelRequested: sqlBoolean, submissionId: sqliteId, startedAt: z.number().nullable(), requestKey: z.string(),
+  scheduleId: z.string().nullable(), firstEntry: sqliteId, lastEntry: sqliteId,
+});
+const approvalRow = approval.extend({ taskId: z.number(), digest: z.string(), signalPending: sqlBoolean });
+const scheduleRow = schedule.omit({ period: true }).extend({
+  enabled: sqlBoolean, cadence: z.enum(['daily', 'weekly']), weekday: z.number().nullable(),
+});
+const inboxRow = inboxItem.extend({ read: sqlBoolean });
+const jsonSources = z.string().transform((value) => source.array().parse(JSON.parse(value)));
+const artifactRow = artifact.extend({ sources: jsonSources });
+const receipt = z.object({ result: z.string() });
+export type StoredRun = z.infer<typeof runRow>;
+export type StoredApproval = z.infer<typeof approvalRow>;
+export type StoredThread = z.infer<typeof threadRow>;
+type RunDraft = {
+  threadId?: string;
+  prompt: string;
+  requestKey: string;
+  trigger: Run['trigger'];
+  retryOf?: string;
+  scheduleId?: string;
+};
+
+const schema = `
+  CREATE TABLE IF NOT EXISTS threads (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, createdAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL, piId INTEGER UNIQUE
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS runs (
+    id TEXT PRIMARY KEY, threadId TEXT NOT NULL REFERENCES threads(id),
+    prompt TEXT NOT NULL, requestKey TEXT NOT NULL UNIQUE, status TEXT NOT NULL,
+    trigger TEXT NOT NULL, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
+    submissionId INTEGER UNIQUE, startedAt INTEGER, cancelRequested INTEGER NOT NULL DEFAULT 0,
+    error TEXT, retryOf TEXT REFERENCES runs(id), scheduleId TEXT, firstEntry INTEGER, lastEntry INTEGER
+  ) STRICT;
+  CREATE UNIQUE INDEX IF NOT EXISTS runs_one_active_thread ON runs(threadId) WHERE status IN ${active};
+  CREATE TABLE IF NOT EXISTS schedules (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, prompt TEXT NOT NULL, time TEXT NOT NULL,
+    cadence TEXT NOT NULL, weekday INTEGER, timezone TEXT NOT NULL, enabled INTEGER NOT NULL, nextRunAt INTEGER
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS schedule_skips (
+    scheduleId TEXT NOT NULL, dueAt INTEGER NOT NULL, recordedAt INTEGER NOT NULL,
+    PRIMARY KEY (scheduleId, dueAt)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS artifacts (
+    id TEXT PRIMARY KEY, runId TEXT NOT NULL REFERENCES runs(id), title TEXT NOT NULL,
+    markdown TEXT NOT NULL, sources TEXT NOT NULL, createdAt INTEGER NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS notes (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, markdown TEXT NOT NULL, version INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS approvals (
+    id TEXT PRIMARY KEY, runId TEXT NOT NULL REFERENCES runs(id), taskId INTEGER NOT NULL UNIQUE,
+    noteId TEXT NOT NULL REFERENCES notes(id), noteTitle TEXT NOT NULL, version INTEGER NOT NULL,
+    before TEXT NOT NULL, after TEXT NOT NULL, digest TEXT NOT NULL, expiresAt INTEGER NOT NULL,
+    status TEXT NOT NULL, signalPending INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS inbox (
+    id TEXT PRIMARY KEY, runId TEXT NOT NULL REFERENCES runs(id), approvalId TEXT REFERENCES approvals(id),
+    eventKey TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, time INTEGER NOT NULL, read INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS preferences (
+    id INTEGER PRIMARY KEY CHECK (id = 1), language TEXT NOT NULL, format TEXT NOT NULL, topics TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, expiresAt INTEGER NOT NULL) STRICT;
+  CREATE TABLE IF NOT EXISTS tool_receipts (taskId INTEGER PRIMARY KEY, result TEXT NOT NULL) STRICT;
+  CREATE TABLE IF NOT EXISTS tool_budget (taskId INTEGER PRIMARY KEY, runId TEXT NOT NULL REFERENCES runs(id)) STRICT;
+  CREATE TABLE IF NOT EXISTS sources (
+    runId TEXT NOT NULL REFERENCES runs(id), url TEXT NOT NULL, title TEXT NOT NULL, accessedAt INTEGER NOT NULL,
+    PRIMARY KEY (runId, url)
+  ) STRICT;
+  INSERT OR IGNORE INTO preferences VALUES (1, '简体中文', '', '');
+`;
+
+export class Store {
+  readonly #db: DatabaseSync;
+
+  constructor(path: string) {
+    this.#db = new DatabaseSync(path);
+    this.#db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;');
+    this.#db.exec(schema);
+  }
+
+  close(): void { this.#db.close(); }
+
+  #one<T>(parser: z.ZodType<T>, sql: string, ...bindings: SQLInputValue[]): T | undefined {
+    const result = this.#db.prepare(sql).get(...bindings);
+    return result === undefined ? undefined : parser.parse(result);
+  }
+
+  #all<T>(parser: z.ZodType<T>, sql: string, ...bindings: SQLInputValue[]): T[] {
+    return parser.array().parse(this.#db.prepare(sql).all(...bindings));
+  }
+
+  #transaction<T>(change: () => T): T {
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = change();
+      this.#db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.#db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  listThreads() { return this.#all(thread, 'SELECT * FROM threads ORDER BY updatedAt DESC'); }
+  getThread(id: string) { return this.#one(threadRow, 'SELECT * FROM threads WHERE id = ?', id); }
+  setConversation(threadId: string, piId: number) {
+    this.#db.prepare('UPDATE threads SET piId = ? WHERE id = ?').run(piId, threadId);
+  }
+  createThread(title: string, at = Date.now()) {
+    const result = { id: randomUUID(), title, createdAt: at, updatedAt: at };
+    this.#db.prepare('INSERT INTO threads (id, title, createdAt, updatedAt) VALUES (?, ?, ?, ?)')
+      .run(result.id, result.title, at, at);
+    return result;
+  }
+
+  listRuns() { return this.#all(runRow, 'SELECT * FROM runs ORDER BY createdAt DESC LIMIT 200'); }
+  getRun(id: string) { return this.#one(runRow, 'SELECT * FROM runs WHERE id = ?', id); }
+  activeByPiId(piId: number) {
+    return this.#one(runRow, `SELECT r.* FROM runs r JOIN threads t ON t.id = r.threadId
+      WHERE t.piId = ? AND r.status IN ${active}`, piId);
+  }
+  activeRuns() {
+    return this.#all(runRow, `SELECT * FROM runs WHERE status IN ${active} ORDER BY createdAt`);
+  }
+  #createRun(draft: RunDraft, now: number): StoredRun {
+    const existing = this.#one(runRow, 'SELECT * FROM runs WHERE requestKey = ?', draft.requestKey);
+    if (existing) {
+      if (existing.prompt !== draft.prompt || (draft.threadId && existing.threadId !== draft.threadId)
+        || existing.trigger !== draft.trigger || existing.retryOf !== (draft.retryOf ?? null)
+        || existing.scheduleId !== (draft.scheduleId ?? null)) {
+        throw new HttpError(409, '此提交标识已用于另一项任务。');
+      }
+      return existing;
+    }
+    const threadId = draft.threadId ?? this.createThread([...draft.prompt].slice(0, 42).join(''), now).id;
+    required(this.getThread(threadId));
+    if (this.#db.prepare(`SELECT 1 FROM runs WHERE threadId = ? AND status IN ${active}`).get(threadId)) {
+      throw new HttpError(409, '这个会话已有进行中的任务，请等待或先停止。');
+    }
+    const id = randomUUID();
+    this.#db.prepare(`INSERT INTO runs
+      (id, threadId, prompt, requestKey, status, trigger, createdAt, updatedAt, retryOf, scheduleId)
+      VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)`)
+      .run(id, threadId, draft.prompt, draft.requestKey, draft.trigger, now, now, draft.retryOf ?? null, draft.scheduleId ?? null);
+    this.#db.prepare('UPDATE threads SET updatedAt = ? WHERE id = ?').run(now, threadId);
+    return required(this.getRun(id));
+  }
+  createRun(draft: RunDraft, now = Date.now()) {
+    return this.#transaction(() => this.#createRun(draft, now));
+  }
+  markDispatched(id: string, submissionId: number, at = Date.now()) {
+    this.#db.prepare(`UPDATE runs SET submissionId = ?, startedAt = COALESCE(startedAt, ?),
+      status = CASE WHEN status = 'queued' THEN 'running' ELSE status END, updatedAt = ?
+      WHERE id = ? AND status IN ${active}`).run(submissionId, at, at, id);
+  }
+  setFirstEntry(id: string, entry: number) {
+    this.#db.prepare('UPDATE runs SET firstEntry = ? WHERE id = ? AND firstEntry IS NULL').run(entry, id);
+  }
+  markWaiting(id: string, waiting: boolean, at = Date.now()) {
+    const state = waiting ? 'waiting_approval' : 'running';
+    this.#db.prepare(`UPDATE runs SET status = ?, updatedAt = ?
+      WHERE id = ? AND status IN ('running', 'waiting_approval') AND status != ?`).run(state, at, id, state);
+  }
+  requestCancel(id: string, at = Date.now()) {
+    this.#db.prepare(`UPDATE runs SET cancelRequested = 1, updatedAt = ?
+      WHERE id = ? AND status IN ${active} AND cancelRequested = 0`).run(at, id);
+    return required(this.getRun(id));
+  }
+  finishRun(item: StoredRun, state: Extract<RunStatus, 'succeeded' | 'failed' | 'cancelled'>, error: string | null, lastEntry: number | null = null) {
+    return this.#transaction(() => {
+      const now = Date.now();
+      const changed = this.#db.prepare(`UPDATE runs SET status = ?, error = ?, updatedAt = ?, lastEntry = ?
+        WHERE id = ? AND status IN ${active}`).run(state, error, now, lastEntry, item.id);
+      if (!changed.changes) return;
+      this.#db.prepare(`UPDATE approvals SET status = 'cancelled', signalPending = 0 WHERE runId = ?
+        AND status IN ('pending', 'approved')`).run(item.id);
+      this.#db.prepare('UPDATE threads SET updatedAt = ? WHERE id = ?').run(now, item.threadId);
+      if (item.trigger !== 'manual') this.#notify(item.id, state === 'succeeded' ? 'result' : 'failure', now);
+    });
+  }
+
+  listSchedules(): Schedule[] {
+    return this.#all(scheduleRow, 'SELECT * FROM schedules ORDER BY title').map((row) => schedule.parse({
+      ...row, period: row.cadence === 'daily' ? { kind: 'daily' } : { kind: 'weekly', weekday: row.weekday },
+    }));
+  }
+  getSchedule(id: string) { return this.listSchedules().find((item) => item.id === id); }
+  writeSchedule(input: ScheduleInput, id: string = randomUUID(), now = Date.now()) {
+    const previous = this.getSchedule(id);
+    const weekday = input.period.kind === 'weekly' ? input.period.weekday : null;
+    const sameTiming = previous?.enabled && previous.time === input.time && previous.timezone === input.timezone
+      && JSON.stringify(previous.period) === JSON.stringify(input.period);
+    const next = input.enabled ? (sameTiming ? previous.nextRunAt : nextOccurrence(input, now)) : null;
+    this.#db.prepare(`INSERT INTO schedules VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET title = excluded.title, prompt = excluded.prompt, time = excluded.time,
+      cadence = excluded.cadence, weekday = excluded.weekday, timezone = excluded.timezone,
+      enabled = excluded.enabled, nextRunAt = excluded.nextRunAt`)
+      .run(id, input.title, input.prompt, input.time, input.period.kind, weekday, input.timezone, +input.enabled, next);
+    return required(this.getSchedule(id));
+  }
+  deleteSchedule(id: string) {
+    this.#db.prepare('DELETE FROM schedules WHERE id = ?').run(id);
+  }
+  enqueueDue(now: number): void {
+    for (const item of this.listSchedules()) {
+      if (item.nextRunAt === null || item.nextRunAt > now) continue;
+      const first = item.nextRunAt;
+      const cutoff = now - 86_400_000;
+      let latest = first < cutoff ? nextOccurrence(item, cutoff - 1) : first;
+      let next = nextOccurrence(item, latest);
+      while (next <= now) { latest = next; next = nextOccurrence(item, latest); }
+      this.#transaction(() => {
+        const changed = this.#db.prepare('UPDATE schedules SET nextRunAt = ? WHERE id = ? AND nextRunAt = ? AND enabled = 1')
+          .run(latest > now ? latest : next, item.id, first);
+        if (!changed.changes) return;
+        if (first < latest) this.#db.prepare('INSERT OR IGNORE INTO schedule_skips VALUES (?, ?, ?)').run(item.id, first, now);
+        if (latest <= now) this.#createRun({
+          trigger: 'schedule', requestKey: `schedule:${item.id}:${latest}`, prompt: item.prompt, scheduleId: item.id,
+        }, now);
+      });
+    }
+  }
+
+  getPreferences() { return preferences.parse(this.#db.prepare('SELECT * FROM preferences WHERE id = 1').get()); }
+  setPreferences(input: Preferences) {
+    this.#db.prepare('UPDATE preferences SET language = ?, format = ?, topics = ? WHERE id = 1')
+      .run(input.language, input.format, input.topics);
+    return this.getPreferences();
+  }
+
+  createSession(token: string, expiry: number) {
+    this.#db.prepare('DELETE FROM sessions WHERE expiresAt <= ?').run(Date.now());
+    this.#db.prepare('INSERT INTO sessions VALUES (?, ?)').run(token, expiry);
+  }
+  hasSession(token: string) {
+    return this.#db.prepare('SELECT 1 FROM sessions WHERE token = ? AND expiresAt > ?').get(token, Date.now()) !== undefined;
+  }
+  deleteSession(token: string) { this.#db.prepare('DELETE FROM sessions WHERE token = ?').run(token); }
+
+  #notify(runId: string, kind: 'approval' | 'result' | 'failure', at: number, approvalId?: string) {
+    this.#db.prepare('INSERT OR IGNORE INTO inbox (id, runId, approvalId, eventKey, kind, time) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(randomUUID(), runId, approvalId ?? null, `${kind}:${approvalId ?? runId}`, kind, at);
+  }
+  listInbox() { return this.#all(inboxRow, 'SELECT * FROM inbox ORDER BY time DESC LIMIT 200'); }
+  markRead(id: string) { this.#db.prepare('UPDATE inbox SET read = 1 WHERE id = ?').run(id); }
+  getApproval(id: string) { return this.#one(approvalRow, 'SELECT * FROM approvals WHERE id = ?', id); }
+  approvalForTask(taskId: number) { return this.#one(approvalRow, 'SELECT * FROM approvals WHERE taskId = ?', taskId); }
+  approvalsForRun(runId: string) {
+    return this.#all(approval, 'SELECT * FROM approvals WHERE runId = ? ORDER BY expiresAt', runId);
+  }
+  pendingSignals() { return this.#all(approvalRow, 'SELECT * FROM approvals WHERE signalPending = 1'); }
+  markSignalSent(id: string) { this.#db.prepare('UPDATE approvals SET signalPending = 0 WHERE id = ?').run(id); }
+  expireApprovals(now = Date.now()) {
+    this.#db.prepare(`UPDATE approvals SET status = 'expired', signalPending = 0
+      WHERE status IN ('pending', 'approved') AND expiresAt <= ?`).run(now);
+  }
+  createApproval({ runId, taskId, note: target, after, digest, expiresAt }: {
+    runId: string; taskId: number; note: z.infer<typeof note>; after: string; digest: string; expiresAt: number;
+  }): StoredApproval {
+    return this.#transaction(() => {
+      const existing = this.approvalForTask(taskId);
+      if (existing) return existing;
+      const id = randomUUID();
+      this.#db.prepare(`INSERT INTO approvals
+        (id, runId, taskId, noteId, noteTitle, version, before, after, digest, expiresAt, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`)
+        .run(id, runId, taskId, target.id, target.title, target.version, target.markdown, after, digest, expiresAt);
+      this.#notify(runId, 'approval', Date.now(), id);
+      this.markWaiting(runId, true);
+      return required(this.getApproval(id));
+    });
+  }
+  decideApproval(id: string, decision: 'approved' | 'rejected', now = Date.now()) {
+    this.expireApprovals(now);
+    return this.#transaction(() => {
+      const item = required(this.getApproval(id));
+      if (item.status === decision || (item.status === 'applied' && decision === 'approved')) return item;
+      if (item.status !== 'pending') throw new HttpError(409, '此确认事项已处理或已过期。');
+      const parent = required(this.getRun(item.runId));
+      if (parent.cancelRequested || isTerminal(parent.status)) throw new HttpError(409, '任务正在停止或已经结束。');
+      this.#db.prepare('UPDATE approvals SET status = ?, signalPending = 1 WHERE id = ?').run(decision, id);
+      this.#db.prepare('UPDATE inbox SET read = 1 WHERE approvalId = ?').run(id);
+      return required(this.getApproval(id));
+    });
+  }
+
+  toolReceipt(taskId: number) {
+    return this.#one(receipt, 'SELECT result FROM tool_receipts WHERE taskId = ?', taskId)?.result;
+  }
+  #recordToolReceipt(taskId: number, result: string) {
+    this.#db.prepare('INSERT INTO tool_receipts VALUES (?, ?)').run(taskId, result);
+    return result;
+  }
+  reserveTool(runId: string, taskId: number): boolean {
+    return this.#transaction(() => {
+      const parent = this.getRun(runId);
+      if (!parent || parent.cancelRequested || isTerminal(parent.status)) return false;
+      if (this.#db.prepare('SELECT 1 FROM tool_budget WHERE taskId = ?').get(taskId)) return true;
+      const count = this.#one(z.object({ value: z.number() }), 'SELECT count(*) AS value FROM tool_budget WHERE runId = ?', runId);
+      if (count && count.value >= 20) return false;
+      this.#db.prepare('INSERT INTO tool_budget VALUES (?, ?)').run(taskId, runId);
+      return true;
+    });
+  }
+  storeSources(runId: string, records: Source[]): void {
+    const insert = this.#db.prepare(`INSERT INTO sources VALUES (?, ?, ?, ?)
+      ON CONFLICT (runId, url) DO UPDATE SET title = excluded.title, accessedAt = excluded.accessedAt`);
+    this.#transaction(() => { for (const item of records) insert.run(runId, item.url, item.title, item.accessedAt); });
+  }
+  findSource(runId: string, url: string) {
+    return this.#one(source, 'SELECT * FROM sources WHERE runId = ? AND url = ?', runId, url);
+  }
+  artifactsForRun(runId: string) {
+    return this.#all(artifactRow, 'SELECT * FROM artifacts WHERE runId = ? ORDER BY createdAt', runId);
+  }
+  getArtifact(id: string): Artifact | undefined {
+    return this.#one(artifactRow, 'SELECT * FROM artifacts WHERE id = ?', id);
+  }
+  createReport({ taskId, runId, title, markdown, urls }: {
+    taskId: number; runId: string; title: string; markdown: string; urls: string[];
+  }): string {
+    return this.#transaction(() => {
+      const existing = this.toolReceipt(taskId);
+      if (existing !== undefined) return existing;
+      const item = required(this.getRun(runId));
+      if (item.cancelRequested || isTerminal(item.status)) throw new HttpError(409, '任务已停止。');
+      const sources = [...new Set(urls)].map((url) => required(this.findSource(runId, url), '来源不属于当前任务。'));
+      const id = randomUUID();
+      this.#db.prepare('INSERT INTO artifacts VALUES (?, ?, ?, ?, ?, ?)')
+        .run(id, runId, title, markdown, JSON.stringify(sources), Date.now());
+      return this.#recordToolReceipt(taskId, `报告已保存。编号 ${id}`);
+    });
+  }
+  listNotes() { return this.#all(note, 'SELECT * FROM notes ORDER BY updatedAt DESC'); }
+  getNote(id: string) { return this.#one(note, 'SELECT * FROM notes WHERE id = ?', id); }
+  saveNote(artifactId: string) {
+    return this.#transaction(() => {
+      const report = required(this.getArtifact(artifactId));
+      const existing = this.getNote(artifactId);
+      if (existing) return existing;
+      this.#db.prepare('INSERT INTO notes VALUES (?, ?, ?, 1, ?)')
+        .run(artifactId, report.title, report.markdown, Date.now());
+      return required(this.getNote(artifactId));
+    });
+  }
+  replaceNote({ taskId, runId, digest }: { taskId: number; runId: string; digest: string }): string {
+    return this.#transaction(() => {
+      const existing = this.toolReceipt(taskId);
+      if (existing !== undefined) return existing;
+      const item = required(this.approvalForTask(taskId));
+      const parent = required(this.getRun(runId));
+      if (item.status !== 'approved' || item.runId !== runId || item.digest !== digest
+        || item.expiresAt <= Date.now() || parent.cancelRequested || isTerminal(parent.status)) {
+        throw new HttpError(409, '此修改的确认已失效。');
+      }
+      const now = Date.now();
+      const changed = this.#db.prepare('UPDATE notes SET markdown = ?, version = version + 1, updatedAt = ? WHERE id = ? AND version = ?')
+        .run(item.after, now, item.noteId, item.version);
+      this.#db.prepare('UPDATE approvals SET status = ? WHERE id = ?')
+        .run(changed.changes ? 'applied' : 'conflict', item.id);
+      return this.#recordToolReceipt(taskId, changed.changes ? '笔记已更新。' : '笔记已有新版本，修改未执行。');
+    });
+  }
+}
