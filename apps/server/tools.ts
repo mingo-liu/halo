@@ -2,18 +2,14 @@ import { createHash } from 'node:crypto';
 import { defineExtension, defineSignal, defineTool, hook, ToolTask } from '@earendil-works/pi-durable';
 import { bool, obj, str } from '@earendil-works/pi-schema';
 import { z } from 'zod';
-import { source } from '../../packages/contracts/index.ts';
 import type { Config } from './config.ts';
 import { HttpError, required } from './errors.ts';
+import { publicSourceUrl, searchWithModel } from './model-search.ts';
 import type { Store } from './store.ts';
 
 export const approvalSignal = defineSignal({ name: 'halo.approval', version: 1, schema: obj({ allowed: bool() }) });
 export const approvalKey = 'decision';
 const replacement = z.object({ noteId: z.uuid(), markdown: z.string().min(1).max(60_000) });
-const tavilySearch = z.object({
-  results: z.array(z.object({ title: z.string(), url: z.string(), content: z.string() })),
-});
-const tavilyExtract = z.object({ results: z.array(z.object({ url: z.string(), raw_content: z.string() })) });
 const demoUrl = 'https://sqlite.org/wal.html';
 
 function fingerprint(noteId: string, version: number, markdown: string): string {
@@ -25,16 +21,6 @@ function result(text: string) {
   return { output: [{ type, text }] };
 }
 
-function publicUrl(value: string): string | undefined {
-  const parsed = source.shape.url.safeParse(value);
-  if (!parsed.success) return undefined;
-  const url = new URL(parsed.data);
-  const host = url.hostname;
-  if (url.username || url.password || url.port || !host.includes('.') || host.endsWith('.local')
-    || host.startsWith('[') || /^[\d.]+$/.test(host)) return undefined;
-  return url.href;
-}
-
 export function haloTools(store: Store, config: Config) {
   function currentRun(conversationId: number) {
     const run = required(store.activeByPiId(conversationId), '当前任务已经结束。');
@@ -42,51 +28,35 @@ export function haloTools(store: Store, config: Config) {
     return run;
   }
 
-  async function tavily<T>(endpoint: 'search' | 'extract', body: object, parser: z.ZodType<T>, signal?: AbortSignal) {
-    const timeout = AbortSignal.timeout(18_000);
-    const response = await fetch(`https://api.tavily.com/${endpoint}`, {
-      method: 'POST',
-      redirect: 'error',
-      headers: { authorization: `Bearer ${config.searchKey}`, 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    });
-    if (!response.ok) throw new Error(`公开资料服务返回 HTTP ${response.status}。`);
-    return parser.parse(await response.json());
-  }
-
   const search = defineTool({
     name: 'search_web',
-    description: 'Search the public web. Send only public keywords, never private profile or note data. Prefer official sources.',
+    description: 'Use the model service’s native web search to find and read public sources. Send only public keywords, never private profile or note data. Prefer official sources.',
     parameters: obj({ query: str({ minLength: 1, maxLength: 500 }) }),
     async execute({ query }, api, context) {
       const run = currentRun(api.conversationId);
-      const results = config.demo
-        ? [{ title: 'SQLite Write-Ahead Logging', url: demoUrl, content: '演示来源。SQLite WAL 允许读写并发。' }]
-        : (await tavily('search', { query, max_results: 6, search_depth: 'basic' }, tavilySearch, context.abortSignal)).results;
-      const now = Date.now();
-      const items = results.flatMap((item) => {
-        const url = publicUrl(item.url);
-        return url ? [{ title: item.title.slice(0, 200), url, accessedAt: now, excerpt: item.content.slice(0, 1100) }] : [];
-      });
-      store.storeSources(run.id, items);
-      return result(JSON.stringify(items));
+      const findings = config.demo ? {
+        text: '演示来源。SQLite WAL 允许读写并发。',
+        sources: [{ title: 'SQLite Write-Ahead Logging', url: demoUrl, accessedAt: Date.now() }],
+      } : await searchWithModel(config, query, context.abortSignal);
+      store.storeSources(run.id, findings.sources);
+      return result(JSON.stringify(findings));
     },
   });
   const read = defineTool({
     name: 'read_source',
-    description: 'Read the text of a public URL previously returned by search_web for this task.',
+    description: 'Ask the model service to read a public page previously returned by search_web. Use only for details beyond the original search findings.',
     parameters: obj({ url: str({ maxLength: 2000 }) }),
     async execute({ url }, api, context) {
       const run = currentRun(api.conversationId);
-      const choice = required(store.findSource(run.id, publicUrl(url) ?? ''), '请先通过公开搜索获得此链接。');
-      const text = config.demo
-        ? '演示正文。WAL 文件保存尚未写回数据库主文件的更改。'
-        : (await tavily('extract', { urls: [choice.url], extract_depth: 'basic', timeout: 12 }, tavilyExtract, context.abortSignal))
-          .results[0]?.raw_content.slice(0, 12_000);
-      if (!text) return { ...result(`无法读取公开来源 ${choice.title}`), isError: true };
-      store.storeSources(run.id, [{ ...choice, accessedAt: Date.now() }]);
-      return result(JSON.stringify({ ...choice, content: text }));
+      const choice = required(store.findSource(run.id, publicSourceUrl(url) ?? ''), '请先通过公开搜索获得此链接。');
+      const findings = config.demo ? {
+        text: '演示正文。WAL 文件保存尚未写回数据库主文件的更改。',
+        sources: [{ ...choice, accessedAt: Date.now() }],
+      } : await searchWithModel(config, `Open and read this exact public page. Summarize its contents and cite the page: ${choice.url}`, context.abortSignal);
+      const matched = findings.sources.find((item) => item.url === choice.url);
+      if (!matched || !findings.text) return { ...result(`模型未能读取公开来源 ${choice.title}`), isError: true };
+      store.storeSources(run.id, [matched]);
+      return result(JSON.stringify({ ...matched, content: findings.text }));
     },
   });
   const report = defineTool({

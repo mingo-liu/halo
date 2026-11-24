@@ -51,7 +51,7 @@ test('SQLite-backed API completes a report and resumes a parked approval after r
   const dataDir = await mkdtemp(join(tmpdir(), 'halo-test-'));
   const config = {
     dataDir, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, password,
-    origin: 'http://localhost:8788', searchKey: undefined, model: 'faux-1',
+    origin: 'http://localhost:8788', model: 'faux-1',
   } satisfies Config;
   let server: Awaited<ReturnType<typeof createServer>> | undefined;
   try {
@@ -172,7 +172,7 @@ test('a task admitted before SIGKILL continues after restart', { timeout: 25_000
     await ended;
     server = await createServer({
       dataDir, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, password,
-      origin: undefined, searchKey: undefined, model: 'faux-1',
+      origin: undefined, model: 'faux-1',
     });
     for (let attempt = 0; attempt < 60; attempt += 1) {
       const response: { statusCode: number; json(): unknown } = await server.inject({ url: `/api/runs/${ready.runId}`, headers: { cookie: ready.cookie } });

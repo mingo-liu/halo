@@ -7,7 +7,7 @@ const dataDir = process.argv[2];
 if (!dataDir || !process.send) throw new Error('Expected data directory and IPC channel.');
 const port = 8788;
 const password = 'a-test-only-passphrase';
-const server = await createServer({ dataDir, password, port, host: '127.0.0.1', demo: true, concurrency: 1, model: 'faux-1', origin: undefined, searchKey: undefined });
+const server = await createServer({ dataDir, password, port, host: '127.0.0.1', demo: true, concurrency: 1, model: 'faux-1', origin: undefined });
 const mutation = { 'x-halo-request': '1', 'content-type': 'application/json' };
 const login = await server.inject({ method: 'POST', url: '/api/login', headers: mutation, payload: { password } });
 const token = login.headers['set-cookie'];

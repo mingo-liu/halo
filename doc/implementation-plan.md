@@ -36,7 +36,7 @@ flowchart LR
     App --> AppDB[(app.sqlite)]
     Pi --> PiDB[(pi.sqlite)]
     Pi --> Model[模型供应商]
-    Tools --> Search[公开搜索 API]
+    Tools --> Model
 ```
 
 | 层 | 首版选型与职责 |
@@ -45,7 +45,7 @@ flowchart LR
 | 服务端 | Node.js 24 LTS + Fastify，单个常驻进程。负责认证、业务数据、定时触发和向网页推送状态。 |
 | Agent | `@earendil-works/pi-durable`、`@earendil-works/pi-ai` 和所需的 `@earendil-works/chord` 依赖以 `1.6.0` 为验证起点。通过 lockfile 固定版本。选择一家模型供应商，模型 ID 由服务端配置。 |
 | 存储 | `pi.sqlite` 由一个可写的 `Harness` 持有，保存原始会话、工具调用和运行检查点。`app.sqlite` 保存登录会话、业务任务、投递状态、审批、调度、偏好与 Markdown 产物。两个文件都挂载在持久卷。 |
-| 公开资料 | 用一个搜索供应商做检索和提取，首选 Tavily。工具只向固定供应商端点发请求。 [Search API](https://docs.tavily.com/documentation/api-reference/endpoint/search) · [Extract API](https://docs.tavily.com/documentation/api-reference/endpoint/extract) |
+| 公开资料 | 由会话所用模型的原生 `web_search` 完成检索和阅读。Halo 从 Responses API 结果中读取来源，并在写入报告时验证来源属于当前任务。 [OpenAI 网页搜索文档](https://developers.openai.com/api/docs/guides/tools-web-search) |
 
 Pi 官方将 Durable 标为实验性。它提供 `Harness.open()`、Node SQLite 后端、`resume()`、带 `requestId` 的幂等提交、`conversation.watch()`、`abort()` 和工具审批所需的信号等待。Halo 的 API 使用自己的业务类型。上游 `apps/p2` 是实验性原型，可参考它的界面订阅方式。 [Pi v1.6.0 文档](https://github.com/earendil-works/pi/blob/v1.6.0/packages/durable/README.md) · [包清单](https://github.com/earendil-works/pi/blob/v1.6.0/packages/durable/package.json) · [上游 p2](https://github.com/earendil-works/pi/blob/v1.6.0/apps/p2/README.md) · [Node.js 版本](https://nodejs.org/en/about/previous-releases)
 
@@ -93,7 +93,7 @@ packages/contracts         HTTP DTO、事件和状态类型
 
 ### 工具与审批
 
-- `search_web` 和 `read_source` 访问公开资料。`read_source` 只读取本次任务搜索返回的链接。每个来源保留标题、URL 和访问时间，无法读取的页面在结果中标记。网页与工具输出作为资料传入模型。
+- `search_web` 和 `read_source` 委托同一模型服务的原生搜索工具访问公开资料。`read_source` 只处理本次任务搜索返回的链接。每个来源保留标题、URL 和访问时间，无法读取的页面在结果中标记。网页与工具输出作为资料传入模型。
 - `create_report` 写入任务私有 Markdown。报告绑定本次检索的来源，用户可下载或手动保存为笔记。`replace_note` 更新已有笔记，网页展示变更内容、目标和当前版本，并要求用户确认。
 - `replace_note` 的 `beforeTool` 在参数完成规范化后登记审批并挂起。确认接口以事务记录决定与待投递信号。工具首次执行时，在写入事务内复核决定、任务归属、取消意图、参数摘要、截止时间和目标版本。若参数或目标发生变化，原决定失效。报告和笔记写入都按工具任务 ID 在同一事务中保存结果。只有在验证重放能取回既有结果后，才标记为 `replay: "safe"`。 [Pi 工具](https://github.com/earendil-works/pi/blob/v1.6.0/packages/durable/README.md#tools) · [Pi 工具审批](https://github.com/earendil-works/pi/blob/v1.6.0/packages/durable/README.md#gates-before-a-tool-runs)
 - 偏好由用户在设置中直接管理。任务初次投递时按类别取少量有效偏好，随输入一起保存。下一次任务会读取最新设置。
@@ -119,13 +119,13 @@ packages/contracts         HTTP DTO、事件和状态类型
 ## 部署与运行边界
 
 - 采用单机 Docker Compose，由 HTTPS 反向代理对外提供服务。仅部署一个可写进程。默认无开放注册，部署时初始化一个账户。所有 API、SSE 和产物下载验证登录及资源归属。使用 `HttpOnly`、`Secure`、`SameSite` 会话 Cookie，对写请求校验同源和 CSRF。
-- 模型与搜索密钥只存在服务端。每个任务限定工具轮数和调用次数、请求超时与用量预算。模型供应商接收本任务的必要上下文，搜索供应商只接收公开检索所需的查询与链接。Markdown 禁用原始 HTML 并清理链接，工具只注册首版白名单内的能力。
+- 模型密钥只存在服务端。每个任务限定工具轮数和调用次数、请求超时与用量预算。原生搜索请求只向模型服务发送公开检索所需的查询与链接。Markdown 禁用原始 HTML 并清理链接，工具只注册首版白名单内的能力。
 - 日志记录 `run_id`、耗时、错误类别和用量，避免写入凭据、完整提示词或页面正文。跟踪排队时间、执行成功率、模型费用和停滞任务。
 - 备份两份 SQLite 文件时先暂停业务写入并关闭运行时，保留同一批次的副本，定期演练恢复。Pi 的 Node SQLite 后端默认使用 WAL 和 `synchronous=NORMAL`，上线验收区分进程崩溃、宿主机故障和备份恢复。每次升级 Pi 前用现有数据库副本验证打开、继续执行、审批与历史读取。 [Pi 存储说明](https://github.com/earendil-works/pi/blob/v1.6.0/packages/durable/README.md#storage)
 
 ## 实施顺序
 
-按一位全栈开发者、已有模型与搜索凭据估算，约四周。先验证恢复能力，再完成用户可见的闭环。
+按一位全栈开发者、已取得支持原生搜索的模型凭据估算，约四周。先验证恢复能力，再完成用户可见的闭环。
 
 | 阶段 | 实现 | 验收 |
 | --- | --- | --- |

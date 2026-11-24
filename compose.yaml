@@ -6,9 +6,10 @@ services:
       HALO_OWNER_PASSWORD: ${HALO_OWNER_PASSWORD:?Set HALO_OWNER_PASSWORD in .env}
       HALO_DEMO: ${HALO_DEMO:-0}
       HALO_MODEL: ${HALO_MODEL:-gpt-6-sol}
+      HALO_MODEL_API: ${HALO_MODEL_API:-responses}
       HALO_ORIGIN: https://${HALO_DOMAIN:-halo.localhost}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
     volumes:
       - halo-data:/data
   proxy:
