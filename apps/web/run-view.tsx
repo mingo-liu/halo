@@ -1,9 +1,9 @@
-import { ArrowDownToLine, CalendarClock, Check, ExternalLink, FileText, RotateCcw, Square, X } from 'lucide-react';
+import { ArrowDownToLine, Check, ExternalLink, FileText, RotateCcw, Square, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { approval, isTerminal, note, run, runView } from '../../packages/contracts/index.ts';
 import type { Approval, Run, RunView, TimelineItem } from '../../packages/contracts/index.ts';
 import { api, errorMessage } from './api.ts';
-import { Link, navigate } from './navigation.tsx';
+import { navigate } from './navigation.tsx';
 import { dateText, Markdown, Notice, Status, toolNames } from './ui.tsx';
 
 export function useRunView(id: string | undefined) {
@@ -123,7 +123,7 @@ function ReportCard({ item }: { item: RunView['artifacts'][number] }) {
   </article>;
 }
 
-export function RunControls({ item, refresh }: { item: Run; refresh: () => void }) {
+export function RunControls({ item, refresh, compact = false }: { item: Run; refresh: () => void; compact?: boolean }) {
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
   async function change(type: 'cancel' | 'retry') {
@@ -140,9 +140,8 @@ export function RunControls({ item, refresh }: { item: Run; refresh: () => void 
   }
   return <>
     <div className="actions">
-      {!isTerminal(item.status) && <button className="button secondary" disabled={working || item.cancelRequested} onClick={() => void change('cancel')}><Square size={15} aria-hidden />停止任务</button>}
-      {(item.status === 'failed' || item.status === 'cancelled') && <button className="button secondary" disabled={working} onClick={() => void change('retry')}><RotateCcw size={15} aria-hidden />重试</button>}
-      {item.status === 'succeeded' && <Link className="button secondary" href={`/schedules?from=${item.id}`}><CalendarClock size={15} aria-hidden />设为定时任务</Link>}
+      {!isTerminal(item.status) && <button type="button" className={compact ? 'icon-button secondary' : 'button secondary'} disabled={working || item.cancelRequested} onClick={() => void change('cancel')}><Square size={15} aria-hidden /><span className={compact ? 'sr-only' : undefined}>停止任务</span></button>}
+      {(item.status === 'failed' || item.status === 'cancelled') && <button type="button" className="button secondary" disabled={working} onClick={() => void change('retry')}><RotateCcw size={15} aria-hidden />重试</button>}
     </div>
     <Notice error={error} />
   </>;

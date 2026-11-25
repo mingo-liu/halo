@@ -243,6 +243,18 @@ html:has(.workspace), .sidebar-history, .main-content, .context-scroll { scrollb
 .message p, .markdown { font-size: 1rem; line-height: 1.65; }
 .message.user { background: #f5eddd; color: #73716e; padding: .7rem 1rem; width: fit-content; max-width: 85%; margin-inline-start: auto; border-radius: 1.5rem; }
 .message.assistant { background: #eaeaeb; padding: .8rem 1rem; }
+.typing-indicator { display: flex; align-items: center; justify-content: center; width: fit-content; min-height: 2.75rem; margin-top: 1rem; padding: .85rem 1rem; border-radius: 1.5rem; background: #eaeaeb; }
+.typing-dots { display: flex; align-items: center; gap: .25rem; }
+.typing-dots > span { width: .5rem; height: .5rem; border-radius: 50%; background: #92969a; opacity: .45; }
+@media (prefers-reduced-motion: no-preference) {
+  .typing-dots > span { animation: typing-wave 1.2s ease-in-out infinite; }
+  .typing-dots > span:nth-child(2) { animation-delay: .16s; }
+  .typing-dots > span:nth-child(3) { animation-delay: .32s; }
+}
+@keyframes typing-wave {
+  0%, 60%, 100% { transform: translateY(0); opacity: .35; }
+  30% { transform: translateY(-.2rem); opacity: 1; }
+}
 .markdown { min-inline-size: 0; }
 .markdown > * + * { margin-top: .7rem; }
 .markdown h1, .markdown h2, .markdown h3, .markdown h4 { color: inherit; line-height: 1.45; margin-bottom: 0; }
