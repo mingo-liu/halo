@@ -6,7 +6,6 @@ const schema = z.object({
   HALO_HOST: z.string().default('127.0.0.1'),
   HALO_PORT: z.coerce.number().int().min(1).max(65535).default(8788),
   HALO_ORIGIN: z.url({ protocol: /^https?$/ }).transform((url) => new URL(url).origin).optional(),
-  HALO_OWNER_PASSWORD: z.string().min(12),
   HALO_DEMO: z.enum(['0', '1']).default('0'),
   HALO_MODEL: z.string().min(1).default('gpt-6-sol'),
   HALO_MODEL_API: z.enum(['responses', 'chat-completions']).default('responses'),
@@ -28,7 +27,6 @@ export function readConfig(env: NodeJS.ProcessEnv) {
     host: value.HALO_HOST,
     port: value.HALO_PORT,
     origin: value.HALO_ORIGIN,
-    password: value.HALO_OWNER_PASSWORD,
     model: value.HALO_MODEL,
     concurrency: value.HALO_MAX_ACTIVE_RUNS,
   };

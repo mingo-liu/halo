@@ -35,7 +35,7 @@ test('custom model uses configured credentials and streams chat completion text'
   const address = fixture.address();
   assert.ok(address && typeof address === 'object');
   const config = readConfig({
-    HALO_OWNER_PASSWORD: 'test-password-123', HALO_DEMO: '0',
+    HALO_DEMO: '0',
     HALO_MODEL: 'custom-model', HALO_MODEL_API: 'chat-completions',
     OPENAI_API_KEY: 'fixture-key', OPENAI_BASE_URL: `http://127.0.0.1:${address.port}/v1`,
   });

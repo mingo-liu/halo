@@ -9,7 +9,6 @@ import type { ConversationView, ConversationWatch } from '@earendil-works/pi-dur
 import {
   approval, id, isTerminal, preferences, prompt, run, scheduleInput, title,
 } from '../../packages/contracts/index.ts';
-import { createAuth } from './auth.ts';
 import type { Config } from './config.ts';
 import { acquireDataLock } from './data-lock.ts';
 import { HttpError, required } from './errors.ts';
@@ -47,7 +46,6 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     throw error;
   }
 
-  const auth = createAuth(store, config);
   const streams = new Set<() => void>();
   server.addHook('preClose', async () => { for (const stop of streams) stop(); });
   server.addHook('onClose', async () => {
@@ -80,9 +78,12 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     const path = request.url.split('?')[0];
     if (!path?.startsWith('/api/')) return;
     reply.header('cache-control', 'no-store');
-    if (request.method !== 'GET' && request.method !== 'HEAD') auth.checkWrite(request);
-    if (path !== '/api/login' && path !== '/api/session' && !auth.authenticated(request)) {
-      throw new HttpError(401, '请先登录。');
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      const expectedOrigin = config.origin ?? `${request.protocol}://${request.host}`;
+      const origin = request.headers.origin;
+      if (request.headers['x-halo-request'] !== '1' || (origin !== undefined && origin !== expectedOrigin)) {
+        throw new HttpError(403, '请求来源无效。');
+      }
     }
   });
 
@@ -94,13 +95,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     options.onFatal?.(server);
   });
   server.get('/health', async (_request, reply) => healthy ? empty : reply.code(503).send({ ok: false }));
-  server.get('/api/session', async (request) => ({ authenticated: auth.authenticated(request), demo: config.demo }));
-  server.post('/api/login', async (request, reply) => {
-    const { password } = z.object({ password: z.string().min(1).max(1024) }).parse(request.body);
-    auth.login(request, reply, password);
-    return empty;
-  });
-  server.post('/api/logout', async (request, reply) => { auth.logout(request, reply); return empty; });
+  server.get('/api/config', async () => ({ demo: config.demo }));
 
   server.get('/api/threads', async () => store.listThreads());
   server.post('/api/threads', async (request, reply) => {
@@ -172,7 +167,6 @@ export async function createServer(config: Config, options: { logger?: boolean; 
       if (closed || sending) return;
       sending = true;
       try {
-        if (!auth.authenticated(request)) { stop(); return; }
         const current = required(store.getRun(runId));
         if (!watch && !isTerminal(current.status)) {
           watch = await runtime.observe(item.threadId, controller.signal);

@@ -17,7 +17,6 @@ import type { Config } from '../apps/server/config.ts';
 import { nextOccurrence } from '../apps/server/schedules.ts';
 import { Store } from '../apps/server/store.ts';
 
-const password = 'a-test-only-passphrase';
 const mutation = { 'x-halo-request': '1', 'content-type': 'application/json' };
 const draft = {
   title: '每周简报', prompt: '写一份关于 SQLite 的简报', time: '09:00',
@@ -50,31 +49,34 @@ test('due schedules create one task per occurrence and skip old backlogs', () =>
 test('SQLite-backed API completes a report and resumes a parked approval after reopen', { timeout: 35_000 }, async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'halo-test-'));
   const config = {
-    dataDir, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, password,
+    dataDir, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1,
     origin: 'http://localhost:8788', model: 'faux-1',
   } satisfies Config;
   let server: Awaited<ReturnType<typeof createServer>> | undefined;
   try {
     server = await createServer(config);
-    assert.equal((await server.inject({ method: 'GET', url: '/api/runs' })).statusCode, 401);
-    assert.equal((await server.inject({ method: 'POST', url: '/api/login', payload: { password } })).statusCode, 403);
-    const login = await server.inject({
-      method: 'POST', url: '/api/login', headers: mutation, payload: { password },
-    });
-    assert.equal(login.statusCode, 200);
+    const publicConfig = await server.inject({ url: '/api/config' });
+    assert.equal(publicConfig.statusCode, 200);
+    assert.deepEqual(publicConfig.json(), { demo: true });
+    assert.equal(publicConfig.headers['set-cookie'], undefined);
+    assert.equal((await server.inject({ url: '/api/runs' })).statusCode, 200);
+    assert.equal((await server.inject({ url: '/api/session' })).statusCode, 404);
+    for (const url of ['/api/login', '/api/logout']) {
+      assert.equal((await server.inject({ method: 'POST', url, headers: { 'x-halo-request': '1' } })).statusCode, 404);
+    }
     assert.equal((await server.inject({
-      method: 'POST', url: '/api/login', headers: { ...mutation, origin: 'https://another.example' }, payload: { password },
+      method: 'POST', url: '/api/threads', payload: { title: '缺少请求标识' },
     })).statusCode, 403);
-    const header = login.headers['set-cookie'];
-    assert.equal(typeof header, 'string');
-    const cookie = typeof header === 'string' ? header.split(';')[0] : undefined;
-    assert.ok(cookie);
+    assert.equal((await server.inject({
+      method: 'POST', url: '/api/threads', headers: { ...mutation, origin: 'https://another.example' }, payload: { title: '跨站请求' },
+    })).statusCode, 403);
+    assert.deepEqual((await server.inject({ url: '/api/threads' })).json(), []);
 
     async function request(method: InjectOptions['method'], url: string, payload?: object) {
       assert.ok(server);
-      const headers = { ...mutation, cookie };
-      if (!payload) return server.inject({ method, url, headers: { cookie, 'x-halo-request': '1' } });
-      return server.inject({ method, url, headers, payload });
+      const headers = { 'x-halo-request': '1', origin: config.origin };
+      if (!payload) return server.inject({ method, url, headers });
+      return server.inject({ method, url, headers: { ...headers, 'content-type': 'application/json' }, payload });
     }
     async function waitFor(id: string, check: (item: RunView) => boolean) {
       for (let attempt = 0; attempt < 90; attempt += 1) {
@@ -164,18 +166,18 @@ test('a task admitted before SIGKILL continues after restart', { timeout: 25_000
   try {
     const ready = await Promise.race([
       once(child, 'message', { signal: AbortSignal.timeout(8000) }).then(([value]) => z.object({
-        runId: z.uuid(), cookie: z.string().min(1),
+        runId: z.uuid(),
       }).parse(value)),
       ended.then(() => { throw new Error('Worker exited before the task was running.'); }),
     ]);
     assert.ok(child.kill('SIGKILL'));
     await ended;
     server = await createServer({
-      dataDir, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, password,
+      dataDir, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1,
       origin: undefined, model: 'faux-1',
     });
     for (let attempt = 0; attempt < 60; attempt += 1) {
-      const response: { statusCode: number; json(): unknown } = await server.inject({ url: `/api/runs/${ready.runId}`, headers: { cookie: ready.cookie } });
+      const response: { statusCode: number; json(): unknown } = await server.inject({ url: `/api/runs/${ready.runId}` });
       assert.equal(response.statusCode, 200);
       const item = runView.parse(response.json());
       assert.notEqual(item.run.status, 'failed');

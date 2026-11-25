@@ -10,7 +10,7 @@ export class ApiError extends Error {
 }
 const errorBody = z.object({ error: z.string() });
 export const success = z.object({ ok: z.literal(true) });
-export const session = z.object({ authenticated: z.boolean(), demo: z.boolean() });
+export const appConfig = z.object({ demo: z.boolean() });
 
 export async function api<T>(path: string, schema: z.ZodType<T>, options?: {
   method?: 'POST' | 'PATCH' | 'PUT' | 'DELETE';

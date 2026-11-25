@@ -79,7 +79,6 @@ const schema = `
   CREATE TABLE IF NOT EXISTS preferences (
     id INTEGER PRIMARY KEY CHECK (id = 1), language TEXT NOT NULL, format TEXT NOT NULL, topics TEXT NOT NULL
   ) STRICT;
-  CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, expiresAt INTEGER NOT NULL) STRICT;
   CREATE TABLE IF NOT EXISTS tool_receipts (taskId INTEGER PRIMARY KEY, result TEXT NOT NULL) STRICT;
   CREATE TABLE IF NOT EXISTS tool_budget (taskId INTEGER PRIMARY KEY, runId TEXT NOT NULL REFERENCES runs(id)) STRICT;
   CREATE TABLE IF NOT EXISTS sources (
@@ -247,15 +246,6 @@ export class Store {
       .run(input.language, input.format, input.topics);
     return this.getPreferences();
   }
-
-  createSession(token: string, expiry: number) {
-    this.#db.prepare('DELETE FROM sessions WHERE expiresAt <= ?').run(Date.now());
-    this.#db.prepare('INSERT INTO sessions VALUES (?, ?)').run(token, expiry);
-  }
-  hasSession(token: string) {
-    return this.#db.prepare('SELECT 1 FROM sessions WHERE token = ? AND expiresAt > ?').get(token, Date.now()) !== undefined;
-  }
-  deleteSession(token: string) { this.#db.prepare('DELETE FROM sessions WHERE token = ?').run(token); }
 
   #notify(runId: string, kind: 'approval' | 'result' | 'failure', at: number, approvalId?: string) {
     this.#db.prepare('INSERT OR IGNORE INTO inbox (id, runId, approvalId, eventKey, kind, time) VALUES (?, ?, ?, ?, ?, ?)')

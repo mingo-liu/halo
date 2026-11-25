@@ -16,7 +16,7 @@ Halo 是一个基于 Pi Durable 的个人 Agent。第一版交付响应式网页
 | 任务 `/runs` | 查看运行中、待确认和已结束的任务，打开时间线，停止执行或在失败后重试，下载报告或存为笔记 |
 | 收件箱 `/inbox` | 查看待确认事项、定时任务结果和失败提醒，确认或拒绝具体操作 |
 | 定时任务 `/schedules` | 从任务保存提示词，设置时区和每日或每周执行时间，查看下次触发、手动试跑、暂停或删除 |
-| 设置 `/settings` | 编辑或删除可跨会话使用的语言、输出格式和关注主题等偏好，查看个人笔记，退出登录 |
+| 设置 `/settings` | 编辑或删除可跨会话使用的语言、输出格式和关注主题等偏好，查看个人笔记 |
 
 首版工具包括公开网页搜索、读取搜索结果、生成 Markdown 产物，以及更新 Halo 内的个人笔记。桌面与移动浏览器共用一个站点。原生客户端、外部消息渠道、邮箱和日历写入、通用浏览器操控、Shell、第三方插件、自主触发规则和多用户共享留待后续版本。
 
@@ -42,9 +42,9 @@ flowchart LR
 | 层 | 首版选型与职责 |
 | --- | --- |
 | Web | React + Vite + TypeScript。服务端提供静态资源、同源 JSON API 和 SSE。 |
-| 服务端 | Node.js 24 LTS + Fastify，单个常驻进程。负责认证、业务数据、定时触发和向网页推送状态。 |
-| Agent | `@earendil-works/pi-durable`、`@earendil-works/pi-ai` 和所需的 `@earendil-works/chord` 依赖以 `1.6.0` 为验证起点。通过 lockfile 固定版本。选择一家模型供应商，模型 ID 由服务端配置。 |
-| 存储 | `pi.sqlite` 由一个可写的 `Harness` 持有，保存原始会话、工具调用和运行检查点。`app.sqlite` 保存登录会话、业务任务、投递状态、审批、调度、偏好与 Markdown 产物。两个文件都挂载在持久卷。 |
+| 服务端 | Node.js 24 LTS + Fastify，单个常驻进程。负责业务数据、定时触发和向网页推送状态。 |
+| Agent | `@earendil-works/pi-durable`、`@earendil-works/pi-ai` 和所需的 `@earendil-works/chord` 依赖以 `1.6.0` 为验证起点。通过 lockfile 固定版本。模型 API Key、地址、协议和模型 ID 由服务端环境变量配置，尚未实现网页配置和厂商订阅授权。 |
+| 存储 | `pi.sqlite` 由一个可写的 `Harness` 持有，保存原始会话、工具调用和运行检查点。`app.sqlite` 保存业务任务、投递状态、审批、调度、偏好与 Markdown 产物。两个文件都挂载在持久卷。 |
 | 公开资料 | 由会话所用模型的原生 `web_search` 完成检索和阅读。Halo 从 Responses API 结果中读取来源，并在写入报告时验证来源属于当前任务。 [OpenAI 网页搜索文档](https://developers.openai.com/api/docs/guides/tools-web-search) |
 
 Pi 官方将 Durable 标为实验性。它提供 `Harness.open()`、Node SQLite 后端、`resume()`、带 `requestId` 的幂等提交、`conversation.watch()`、`abort()` 和工具审批所需的信号等待。Halo 的 API 使用自己的业务类型。上游 `apps/p2` 是实验性原型，可参考它的界面订阅方式。 [Pi v1.6.0 文档](https://github.com/earendil-works/pi/blob/v1.6.0/packages/durable/README.md) · [包清单](https://github.com/earendil-works/pi/blob/v1.6.0/packages/durable/package.json) · [上游 p2](https://github.com/earendil-works/pi/blob/v1.6.0/apps/p2/README.md) · [Node.js 版本](https://nodejs.org/en/about/previous-releases)
@@ -57,7 +57,7 @@ Pi 官方将 Durable 标为实验性。它提供 `Harness.open()`、Node SQLite 
 
 ```text
 apps/web                   网页、状态展示、SSE 客户端
-apps/server/http           登录、HTTP 路由、SSE 生命周期
+apps/server/http           HTTP 路由、请求来源校验、SSE 生命周期
 apps/server/runs           任务投递、取消、恢复和状态映射
 apps/server/runtime        Pi Harness、会话、观察与恢复
 apps/server/tools          搜索、读取、Markdown、笔记审批
@@ -82,7 +82,7 @@ packages/contracts         HTTP DTO、事件和状态类型
 
 ### 投递与恢复
 
-1. API 校验账户、会话归属和幂等键，在 `app.sqlite` 写入 `queued` 任务后返回 `202` 和任务 ID。同一键与同一内容返回原任务，键重复且内容不同返回 `409`。
+1. API 校验请求来源、会话是否存在和幂等键，在 `app.sqlite` 写入 `queued` 任务后返回 `202` 和任务 ID。同一键与同一内容返回原任务，键重复且内容不同返回 `409`。
 2. 投递器先把 Pi 会话 ID 写入映射，再使用 `Harness.commit()` 内的 `conversation.submit(tx, ...)`，以 `requestId = run_id` 提交，同时写入 Pi 会话的投递回执。如果崩溃发生在新建 Pi 会话与写入映射之间，遗留会话尚未接收任务。如果 Pi 已接收任务而业务库尚未记录 `submission_id`，恢复时读取回执并继续跟踪原提交。 [Pi 会话提交](https://github.com/earendil-works/pi/blob/v1.6.0/packages/durable/README.md#busy-conversations)
 3. 服务启动后打开存储、注册同一批工具、处理已记录的取消意图，再调用 `resume()`。投递器核对未确认投递和待发审批信号，按原提交补写运行结论与收件箱事件。活跃任务因崩溃而中断时，Pi 从已保存的状态继续，进行中的模型请求可能重新尝试。停机部署时先停止接收新请求，再关闭 Harness，已受理任务留待下次启动恢复。 [Pi 恢复机制](https://github.com/earendil-works/pi/blob/v1.6.0/packages/durable/README.md#persist-and-resume)
 4. 取消操作先落库，并与同一会话的投递串行处理。通过回执区分尚未投递与已投递，分别直接取消或调用 `conversation.abort()`。若任务已结束，以 Pi 提交的终态为准。工具写入前检查取消意图。已经提交的产物或笔记变更保留在时间线中。
@@ -106,7 +106,7 @@ packages/contracts         HTTP DTO、事件和状态类型
 
 | 接口 | 用途 |
 | --- | --- |
-| `POST /api/login`、`POST /api/logout` | 建立与撤销登录会话 |
+| `GET /api/config` | 读取演示模式标识，不返回模型凭据 |
 | `POST /api/threads`、`GET /api/threads` | 创建与列出会话 |
 | `POST /api/threads/:id/runs`、`GET /api/runs`、`GET /api/runs/:id` | 提交消息、列出任务、查看任务状态 |
 | `GET /api/threads/:id/messages`、`GET /api/runs/:id/events` | 分页读取已提交历史、订阅当前任务 |
@@ -118,7 +118,7 @@ packages/contracts         HTTP DTO、事件和状态类型
 
 ## 部署与运行边界
 
-- 采用单机 Docker Compose，由 HTTPS 反向代理对外提供服务。仅部署一个可写进程。默认无开放注册，部署时初始化一个账户。所有 API、SSE 和产物下载验证登录及资源归属。使用 `HttpOnly`、`Secure`、`SameSite` 会话 Cookie，对写请求校验同源和 CSRF。
+- 采用单机 Docker Compose，由 HTTPS 反向代理提供服务。仅部署一个可写进程。工作台无需登录，所有 API、SSE 和产物下载都无需身份验证。实例应部署在本机或私有网络；公网访问需要在反向代理层配置访问控制。写请求校验 `x-halo-request` 请求标识和来源，这项校验不提供身份验证。
 - 模型密钥只存在服务端。每个任务限定工具轮数和调用次数、请求超时与用量预算。原生搜索请求只向模型服务发送公开检索所需的查询与链接。Markdown 禁用原始 HTML 并清理链接，工具只注册首版白名单内的能力。
 - 日志记录 `run_id`、耗时、错误类别和用量，避免写入凭据、完整提示词或页面正文。跟踪排队时间、执行成功率、模型费用和停滞任务。
 - 备份两份 SQLite 文件时先暂停业务写入并关闭运行时，保留同一批次的副本，定期演练恢复。Pi 的 Node SQLite 后端默认使用 WAL 和 `synchronous=NORMAL`，上线验收区分进程崩溃、宿主机故障和备份恢复。每次升级 Pi 前用现有数据库副本验证打开、继续执行、审批与历史读取。 [Pi 存储说明](https://github.com/earendil-works/pi/blob/v1.6.0/packages/durable/README.md#storage)
@@ -130,7 +130,7 @@ packages/contracts         HTTP DTO、事件和状态类型
 | 阶段 | 实现 | 验收 |
 | --- | --- | --- |
 | 第 1 周 · 运行验证 | 固定依赖。用一个真实模型和一个可控的测试工具跑通提交、观察、停止、审批挂起与 SQLite 恢复。 | 执行中强制终止进程，重启后可恢复或得到明确终态。同一个 `requestId` 返回原提交。等待审批期间重启后仍可决定。 |
-| 第 2 周 · 网页任务 | 接入登录、会话、任务列表、工具时间线、SSE 与历史分页。完成搜索、读取和带来源的 Markdown 产物。 | 提交调研后关页，重新登录仍能查看结果。流式过程多次断开，已提交消息只显示一次。停止后有清晰终态。 |
+| 第 2 周 · 网页任务 | 接入会话、任务列表、工具时间线、SSE 与历史分页。完成搜索、读取和带来源的 Markdown 产物。 | 提交调研后关页，重新打开仍能查看结果。流式过程多次断开，已提交消息只显示一次。停止后有清晰终态。 |
 | 第 3 周 · 个人化与主动交付 | 加入笔记审批、显式偏好、每日或每周调度与站内收件箱。 | 批准、拒绝、过期、重复请求与版本冲突流程可区分。跨重启或重扫时，一个触发时刻只建立一条任务。新会话能使用已保存偏好。 |
 | 第 4 周 · 私有发布 | 打包部署，补齐预算和告警、日志脱敏、备份恢复及端到端回归。 | 从空数据卷部署后能完成示例任务。断线、进程重启、磁盘异常、模型超时、无权限读取与重复审批均有可判断的结果。可从同批备份恢复会话和产物。 |
 

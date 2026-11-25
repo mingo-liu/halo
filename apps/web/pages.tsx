@@ -245,7 +245,7 @@ export function Schedules({ items, origin, refresh }: { items: Schedule[]; origi
   </div>;
 }
 
-export function Settings({ value, notes, refresh, logout }: { value: Preferences; notes: Note[]; refresh: () => void; logout: () => Promise<void> }) {
+export function Settings({ value, notes, refresh }: { value: Preferences; notes: Note[]; refresh: () => void }) {
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
@@ -262,15 +262,12 @@ export function Settings({ value, notes, refresh, logout }: { value: Preferences
     } catch (cause) { setError(errorMessage(cause)); }
     finally { setBusy(false); }
   }
-  async function signOut() {
-    try { await logout(); } catch (cause) { setError(errorMessage(cause)); }
-  }
   async function copy(id: string) {
     try { await navigator.clipboard.writeText(id); setStatus('笔记编号已复制。'); }
     catch { setStatus('可以选中笔记编号手动复制。'); }
   }
   return <div className="page">
-    <PageTitle title="设置" description="管理 Halo 记住的偏好和个人笔记。" action={<button className="button secondary" onClick={() => void signOut()}>退出登录</button>} />
+    <PageTitle title="设置" description="管理 Halo 记住的偏好和个人笔记。" />
     <form className="panel-form" onSubmit={(event) => void save(event)}>
       <h2><Sparkles size={18} aria-hidden />个人偏好</h2>
       <label>首选语言<input name="language" maxLength={60} defaultValue={value.language} /></label>

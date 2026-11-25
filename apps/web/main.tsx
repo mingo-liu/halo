@@ -1,10 +1,9 @@
 import { Bell, CalendarClock, CheckCheck, CheckCircle2, CircleUserRound, ListTodo, Menu, MessageSquare, PanelRight, Plus, Search, Settings as SettingsIcon, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import type { FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { inboxItem, preferences } from '../../packages/contracts/index.ts';
 import type { InboxItem, Note, Preferences, Run, Schedule, Thread } from '../../packages/contracts/index.ts';
-import { api, ApiError, errorMessage, session, success } from './api.ts';
+import { api, appConfig, errorMessage } from './api.ts';
 import { Link, navigate, useLocation } from './navigation.tsx';
 import { Chat, Inbox, Schedules, Settings, Tasks, schemas } from './pages.tsx';
 import { dateText, Mark, Notice, statusNames } from './ui.tsx';
@@ -21,37 +20,7 @@ const defaultPreferences: Preferences = { language: '简体中文', format: '', 
 type WorkspaceData = { threads: Thread[]; runs: Run[]; inbox: InboxItem[]; schedules: Schedule[]; notes: Note[]; prefs: Preferences };
 const initialData: WorkspaceData = { threads: [], runs: [], inbox: [], schedules: [], notes: [], prefs: defaultPreferences };
 
-function Login({ onLogin, demo }: { onLogin: () => void; demo: boolean }) {
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  async function login(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const credentials = Object.fromEntries(new FormData(event.currentTarget));
-    setBusy(true);
-    setError('');
-    try {
-      await api('/login', success, { method: 'POST', body: credentials });
-      onLogin();
-    } catch (cause) { setError(errorMessage(cause)); }
-    finally { setBusy(false); }
-  }
-  return <main className="login-page">
-    <div className="login-card">
-      <Mark size={58} />
-      <h1>登录 Halo</h1>
-      <p>进入你的个人 Agent 工作台。</p>
-      {demo && <p className="tag">演示模式</p>}
-      <form onSubmit={(event) => void login(event)}>
-        <label htmlFor="password">工作台密码</label>
-        <input id="password" name="password" type="password" autoComplete="current-password" required />
-        <button className="button primary" disabled={busy}>{busy ? '正在登录…' : '登录'}</button>
-      </form>
-      <Notice error={error} />
-    </div>
-  </main>;
-}
-
-function Workspace({ demo, onLogout }: { demo: boolean; onLogout: () => void }) {
+function Workspace({ demo }: { demo: boolean }) {
   const url = useLocation();
   const [data, setData] = useState(initialData);
   const [error, setError] = useState('');
@@ -72,10 +41,9 @@ function Workspace({ demo, onLogout }: { demo: boolean; onLogout: () => void }) 
       setError('');
     } catch (cause) {
       if (signal?.aborted) return;
-      if (cause instanceof ApiError && cause.status === 401) onLogout();
-      else setError(errorMessage(cause));
+      setError(errorMessage(cause));
     }
-  }, [onLogout]);
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     const update = () => { void refresh(controller.signal); };
@@ -89,7 +57,6 @@ function Workspace({ demo, onLogout }: { demo: boolean; onLogout: () => void }) 
   const thread = data.threads.find((item) => item.id === threadId);
   const itemFrom = data.runs.find((item) => item.id === url.searchParams.get('from'));
   const page = nav.find((item) => item.href === url.pathname);
-  async function logout() { await api('/logout', success, { method: 'POST' }); onLogout(); }
 
   const threads = data.threads.filter((item) => item.title.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
   const recent = (thread ? data.runs.filter((item) => item.threadId === thread.id) : data.runs).slice(0, 8);
@@ -145,7 +112,7 @@ function Workspace({ demo, onLogout }: { demo: boolean; onLogout: () => void }) 
           : url.pathname === '/inbox' ? <Inbox items={data.inbox} runs={data.runs} refresh={reload} />
           : url.pathname === '/schedules' ? <Schedules items={data.schedules} origin={itemFrom} refresh={reload} />
           : url.pathname === '/settings' ? (prefsLoaded
-            ? <Settings value={data.prefs} notes={data.notes} refresh={reload} logout={logout} />
+            ? <Settings value={data.prefs} notes={data.notes} refresh={reload} />
             : <p className="loading" role="status">正在加载设置…</p>)
           : threadId && !thread && !prefsLoaded ? <p className="loading" role="status">正在加载对话…</p>
           : <Chat key={threadId ?? 'new'} selected={thread} runs={data.runs} refresh={reload} />}
@@ -181,30 +148,22 @@ function Workspace({ demo, onLogout }: { demo: boolean; onLogout: () => void }) 
 }
 
 function App() {
-  const [sessionInfo, setSessionInfo] = useState<{ authenticated: boolean; demo: boolean }>();
+  const [config, setConfig] = useState<{ demo: boolean }>();
   const [error, setError] = useState('');
-  const getSession = useCallback(async () => {
+  const connect = useCallback(async () => {
     setError('');
-    try { setSessionInfo(await api('/session', session)); }
+    try { setConfig(await api('/config', appConfig)); }
     catch (cause) { setError(errorMessage(cause)); }
   }, []);
-  useEffect(() => { void getSession(); }, [getSession]);
-  const login = useCallback(() => {
-    setSessionInfo((info) => ({ authenticated: true, demo: info?.demo ?? false }));
-  }, []);
-  const logout = useCallback(() => {
-    setSessionInfo((info) => ({ authenticated: false, demo: info?.demo ?? false }));
-    navigate('/');
-  }, []);
-  if (!sessionInfo) return <main className="login-page"><div className="login-card">
+  useEffect(() => { void connect(); }, [connect]);
+  if (!config) return <main className="connection-page"><div className="connection-card">
     <Mark size={58} />
     <h1>Halo</h1>
     <Notice error={error} />
-    {error ? <button className="button primary" onClick={() => void getSession()}>重试连接</button>
+    {error ? <button className="button primary" onClick={() => void connect()}>重试连接</button>
       : <p role="status">正在连接工作台…</p>}
   </div></main>;
-  return sessionInfo.authenticated ? <Workspace onLogout={logout} demo={sessionInfo.demo} />
-    : <Login onLogin={login} demo={sessionInfo.demo} />;
+  return <Workspace demo={config.demo} />;
 }
 
 const root = document.getElementById('root');

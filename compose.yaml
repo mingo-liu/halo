@@ -3,7 +3,6 @@ services:
     build: .
     restart: unless-stopped
     environment:
-      HALO_OWNER_PASSWORD: ${HALO_OWNER_PASSWORD:?Set HALO_OWNER_PASSWORD in .env}
       HALO_DEMO: ${HALO_DEMO:-0}
       HALO_MODEL: ${HALO_MODEL:-gpt-6-sol}
       HALO_MODEL_API: ${HALO_MODEL_API:-responses}

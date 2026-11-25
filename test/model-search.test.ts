@@ -38,7 +38,7 @@ test('real mode uses the model endpoint for web search and accepts only returned
   const address = fixture.address();
   assert.ok(address && typeof address === 'object');
   const config = readConfig({
-    HALO_OWNER_PASSWORD: 'test-password-123', HALO_DEMO: '0', HALO_MODEL: 'gpt-6-sol',
+    HALO_DEMO: '0', HALO_MODEL: 'gpt-6-sol',
     OPENAI_API_KEY: 'fixture-token', OPENAI_BASE_URL: `http://127.0.0.1:${address.port}/v1/`,
   });
   assert.equal(config.demo, false);
