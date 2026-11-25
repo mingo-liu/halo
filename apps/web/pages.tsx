@@ -1,4 +1,4 @@
-import { ArrowUp, Bell, CalendarDays, Clock3, FileText, Globe, ListTodo, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { ArrowUp, Bell, CalendarDays, Clock3, ListTodo, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
@@ -8,12 +8,8 @@ import type { History, InboxItem, Note, Preferences, Run, Schedule, Thread, Time
 import { api, errorMessage, success } from './api.ts';
 import { Link, navigate } from './navigation.tsx';
 import { RunControls, RunSummary, Timeline, useRunView } from './run-view.tsx';
-import { Blank, dateText, Mark, Markdown, Notice, PageTitle, Status } from './ui.tsx';
+import { Blank, dateText, Markdown, Notice, PageTitle, Status } from './ui.tsx';
 
-const suggestions = [
-  { title: '追踪开源更新', detail: '查阅官方发布记录，整理一份摘要', text: '追踪近一周 SQLite 和 Node.js 的官方发布更新，生成带来源的中文简报。', icon: Globe },
-  { title: '做一份主题简报', detail: '搜索公开资料并生成 Markdown', text: '查阅官方资料，解释 SQLite WAL 的工作方式，并生成一份带来源的 Markdown 简报。', icon: FileText },
-];
 const activeStatus = (run: Run) => !isTerminal(run.status);
 const triggerNames: Record<Run['trigger'], string> = { manual: '对话', schedule: '定时', trial: '试跑' };
 
@@ -34,7 +30,6 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef<{ text: string; key: string; threadId: string }>(undefined);
-  const input = useRef<HTMLTextAreaElement>(null);
   const conversation = useRef<HTMLDivElement>(null);
   const followBottom = useRef(true);
   const current = localRun && (!latest || localRun.createdAt >= latest.createdAt) ? localRun : latest;
@@ -92,20 +87,12 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
     if (area && followBottom.current) area.scrollTop = area.scrollHeight;
   }, [view?.partial, view?.items, state.items]);
   if (!selected && !current) return <div className="chat chat-home">
-    <section className="welcome">
-      <Mark size={58} />
-      <h1>今天想交给 Halo 什么任务？</h1>
-      <p>调研、整理资料，或把经常做的事设为定时任务。</p>
-    </section>
     <form className="composer" onSubmit={(event) => void submit(event)}>
       <label className="sr-only" htmlFor="message">任务内容</label>
-      <textarea id="message" ref={input} placeholder="描述你的任务…" value={message} onChange={(event) => setMessage(event.target.value)} maxLength={12000} required />
-      <div className="composer-bottom"><span>任务可在后台继续执行</span><button className="icon-button primary" type="submit" disabled={!message.trim() || sending} aria-label="提交任务"><ArrowUp size={20} aria-hidden /></button></div>
+      <textarea id="message" rows={1} placeholder="描述你的任务…" value={message} onChange={(event) => setMessage(event.target.value)} maxLength={12000} required />
+      <div className="composer-bottom"><button className="icon-button primary" type="submit" disabled={!message.trim() || sending} aria-label="提交任务"><ArrowUp size={20} aria-hidden /></button></div>
     </form>
     <Notice error={error} />
-    <div className="suggestions">{suggestions.map(({ title, detail, text, icon: Icon }) => <button key={title} className="suggestion" onClick={() => { setMessage(text); input.current?.focus(); }}>
-      <span className="suggestion-icon"><Icon size={18} aria-hidden /></span><span><strong>{title}</strong><small>{detail}</small></span>
-    </button>)}</div>
   </div>;
 
   return <div className="chat chat-active">

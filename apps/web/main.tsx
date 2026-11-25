@@ -109,7 +109,7 @@ function Workspace({ demo, onLogout }: { demo: boolean; onLogout: () => void }) 
       <Link className="rail-account" href="/settings" aria-label="个人设置" title="个人设置"><CircleUserRound size={23} strokeWidth={1.5} aria-hidden /></Link>
     </aside>
     <aside className="sidebar" aria-label="会话列表">
-      <div className="thread-heading"><span>Halo</span><span className="muted">个人空间</span>
+      <div className="thread-heading"><span>Halo</span>
         <button className="icon-button mobile-close" aria-label="关闭会话列表" onClick={() => setMobileThreads(false)}><X size={18} /></button>
       </div>
       <label className="thread-search"><Search size={17} aria-hidden /><span className="sr-only">搜索对话</span>
@@ -119,7 +119,7 @@ function Workspace({ demo, onLogout }: { demo: boolean; onLogout: () => void }) 
         <MessageSquare size={17} strokeWidth={1.6} aria-hidden />新对话<Plus size={17} aria-hidden />
       </Link>
       <div className="sidebar-history">
-        <div className="history-heading"><h2>最近对话</h2><Link href="/" aria-label="创建对话"><Plus size={17} /></Link></div>
+        <div className="history-heading"><h2>最近对话</h2></div>
         {threads.length === 0 ? <p>{query ? '没有匹配的对话' : '从一条消息开始。'}</p> : <ul>{threads.map((item) => <li key={item.id}>
           <Link title={item.title} href={`/?thread=${item.id}`} onClick={() => setMobileThreads(false)}
             aria-current={threadId === item.id && url.pathname === '/' ? 'page' : undefined}>
@@ -127,15 +127,16 @@ function Workspace({ demo, onLogout }: { demo: boolean; onLogout: () => void }) 
           </Link>
         </li>)}</ul>}
       </div>
-      <Link className="sidebar-footer" href="/schedules"><CalendarClock size={17} aria-hidden />定时任务<span>{data.schedules.filter((item) => item.enabled).length}</span></Link>
     </aside>
     <main id="main" tabIndex={-1} className="main">
       <header className="topbar">
         <button className="icon-button threads-toggle" aria-label="打开会话列表" aria-expanded={mobileThreads} onClick={() => { setMobileThreads(!mobileThreads); setContextOpen(false); }}><Menu size={20} /></button>
-        <div className="topbar-title"><strong>{url.pathname === '/' ? thread?.title ?? 'Halo' : page?.title}</strong>
-          <span>{url.pathname === '/' ? '你的个人助理' : '个人空间'}</span></div>
+        <div className="topbar-title">
+          {(thread || url.pathname !== '/') && <strong>{url.pathname === '/' ? thread?.title : page?.title}</strong>}
+          {url.pathname !== '/' && <span>个人空间</span>}
+        </div>
         {demo && <span className="demo-label">演示模式</span>}
-        <div className="topbar-actions"><Link href="/" className="button secondary"><Plus size={16} aria-hidden />新对话</Link>
+        <div className="topbar-actions">
           <button className="icon-button context-toggle" aria-label="打开助理面板" aria-expanded={contextOpen} onClick={() => { setContextOpen(!contextOpen); setMobileThreads(false); }}><PanelRight size={20} /></button></div>
       </header>
       <div className="main-content">
@@ -152,7 +153,7 @@ function Workspace({ demo, onLogout }: { demo: boolean; onLogout: () => void }) 
     </main>
     <aside className="context-panel" aria-label="助理面板">
       <button className="icon-button close-context" aria-label="关闭助理面板" onClick={() => setContextOpen(false)}><X size={19} /></button>
-      <div className="assistant-profile"><Mark size={58} /><h2>Halo</h2><p>和你一起，把事情做好。</p><Link href="/settings" className="profile-settings"><SettingsIcon size={14} aria-hidden />助理偏好</Link></div>
+      <div className="assistant-profile"><Mark size={58} /><h2>Halo</h2></div>
       <div className="context-tabs" role="group" aria-label="助理信息">
         <button aria-pressed={contextTab === 'activity'} onClick={() => setContextTab('activity')}><ListTodo size={16} aria-hidden />动态</button>
         <button aria-pressed={contextTab === 'notes'} onClick={() => setContextTab('notes')}><CheckCheck size={16} aria-hidden />笔记</button>
@@ -163,13 +164,13 @@ function Workspace({ demo, onLogout }: { demo: boolean; onLogout: () => void }) 
             : data.schedules.filter((item) => item.enabled).slice(0, 3).map((item) => <button className="context-item" key={item.id} onClick={() => goTo('/schedules')}>
               <span className="context-icon"><CalendarClock size={18} aria-hidden /></span><span><strong>{item.title}</strong><small>{item.nextRunAt ? dateText(item.nextRunAt) : item.time}</small></span></button>)}
         </section>
-        <section className="context-section"><div className="context-heading"><h3>{thread ? '会话动态' : '最近动态'}</h3><Link href="/runs" onClick={() => setContextOpen(false)}>查看全部</Link></div>
+        <section className="context-section context-scroll"><div className="context-heading"><h3>{thread ? '会话动态' : '最近动态'}</h3><Link href="/runs" onClick={() => setContextOpen(false)}>查看全部</Link></div>
           {recent.length === 0 ? <p className="context-empty-text">任务的进展和结果会显示在这里。</p> : recent.map((item) => <button key={item.id} className="context-item" onClick={() => goTo(`/runs?run=${item.id}`)}>
             <span className="context-icon"><CheckCircle2 size={18} strokeWidth={1.5} aria-hidden /></span>
             <span><strong>{item.prompt}</strong><small>{statusNames[item.status]} · {dateText(item.updatedAt)}</small></span>
           </button>)}
         </section>
-      </> : <section className="context-section"><div className="context-heading"><h3>个人笔记</h3><Link href="/settings" onClick={() => setContextOpen(false)}>查看全部</Link></div>
+      </> : <section className="context-section context-scroll"><div className="context-heading"><h3>个人笔记</h3><Link href="/settings" onClick={() => setContextOpen(false)}>查看全部</Link></div>
         {data.notes.length === 0 ? <p className="context-empty-text">将任务报告存为笔记，方便下次使用。</p> : data.notes.slice(0, 8).map((item) => <button className="context-item" key={item.id} onClick={() => goTo('/settings')}>
           <span className="context-icon"><CheckCheck size={18} aria-hidden /></span><span><strong>{item.title}</strong><small>{dateText(item.updatedAt)}</small></span>
         </button>)}
