@@ -1,6 +1,6 @@
 import { ArrowUp, Bell, CalendarDays, Clock3, ListTodo, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import type { FormEvent, KeyboardEvent } from 'react';
 import {
   history, isTerminal, note, preferences, run, schedule, scheduleInput, thread,
 } from '../../packages/contracts/index.ts';
@@ -94,6 +94,13 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
     finally { setSending(false); }
   }
 
+  function sendOnEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key !== 'Enter' || event.shiftKey) return;
+    event.preventDefault();
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.repeat || sending || busy || !message.trim()) return;
+    event.currentTarget.form?.requestSubmit();
+  }
+
   const items = mergeTimeline(state.items, view?.items ?? []);
   const activeInputId = busy ? (view?.items.find((item) => item.kind === 'message' && item.role === 'user')?.id
     ?? items.findLast((item) => item.kind === 'message' && item.role === 'user' && item.text === current?.prompt)?.id) : undefined;
@@ -105,7 +112,7 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
   if (!selected && !current) return <div className="chat chat-home">
     <form className="composer" onSubmit={(event) => void submit(event)}>
       <label className="sr-only" htmlFor="message">任务内容</label>
-      <textarea id="message" rows={1} placeholder="描述你的任务…" value={message} onChange={(event) => setMessage(event.target.value)} maxLength={12000} required />
+      <textarea id="message" rows={1} placeholder="描述你的任务…" value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={sendOnEnter} maxLength={12000} required />
       <div className="composer-bottom"><button className="icon-button primary" type="submit" disabled={!message.trim() || sending} aria-label="提交任务"><ArrowUp size={20} aria-hidden /></button></div>
     </form>
     <Notice error={error} />
@@ -128,7 +135,7 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
     </div>
     <form className="composer followup" onSubmit={(event) => void submit(event)}>
       <label className="sr-only" htmlFor="followup">追问内容</label>
-      <textarea id="followup" placeholder={busy ? '可以先写下追问，当前任务结束后发送…' : '继续追问'} value={message} onChange={(event) => setMessage(event.target.value)} maxLength={12000} required />
+      <textarea id="followup" placeholder={busy ? '可以先写下追问，当前任务结束后发送…' : '继续追问'} value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={sendOnEnter} maxLength={12000} required />
       <div className="composer-bottom"><span>{busy ? '等待当前任务结束' : '发送到当前会话'}</span>
         {busy && current ? <RunControls item={view?.run ?? current} refresh={refresh} compact />
           : <button className="icon-button primary" type="submit" disabled={!message.trim() || sending} aria-label="发送追问"><ArrowUp size={20} aria-hidden /></button>}
