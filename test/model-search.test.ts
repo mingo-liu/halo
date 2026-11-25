@@ -63,3 +63,46 @@ test('real mode uses the model endpoint for web search and accepts only returned
   });
   await assert.rejects(searchWithModel(config, 'Try again.'), /未完成原生网页搜索/);
 });
+
+test('DeepSeek Flash enables its documented web tools on the Responses endpoint', async (t) => {
+  const url = 'https://sqlite.org/wal.html';
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    assert.equal(input, 'https://api.deepseek.com/responses');
+    const body: unknown = JSON.parse(String(init?.body));
+    assert.partialDeepStrictEqual(body, {
+      model: 'deepseek-flash', input: 'Find SQLite official documentation.',
+      tools: [{ type: 'deepseek_web_search' }, { type: 'deepseek_read_url' }],
+      tool_choice: 'auto',
+    });
+    return Response.json({ status: 'completed', output: [
+      { type: 'web_search_call', status: 'completed', kind: 'search', action: {
+        type: 'search', queries: ['SQLite WAL'], sources: [{ type: 'url', url, title: 'SQLite WAL' }],
+      } },
+      { type: 'message', content: [{ type: 'output_text', text: 'SQLite WAL supports concurrent reads.', annotations: [] }] },
+    ] });
+  });
+  const config = readConfig({
+    HALO_MODEL: 'deepseek-flash', HALO_MODEL_API: 'chat-completions',
+    OPENAI_API_KEY: 'fixture-key', OPENAI_BASE_URL: 'https://api.deepseek.com',
+  });
+  assert.equal(config.demo, false);
+  const findings = await searchWithModel(config, 'Find SQLite official documentation.');
+  assert.equal(findings.text, 'SQLite WAL supports concurrent reads.');
+  assert.deepEqual(findings.sources.map(({ url, title }) => ({ url, title })), [{ url, title: 'SQLite WAL' }]);
+});
+
+test('DeepSeek page reads retain the completed call page as a source without answer annotations', async (t) => {
+  const url = 'https://sqlite.org/wal.html';
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ status: 'completed', output: [
+    { type: 'web_search_call', status: 'completed', kind: 'read_link',
+      action: { type: 'open_page', url }, page: { url, title: 'SQLite WAL', published_at: null }, signature: 'fixture',
+    },
+    { type: 'message', content: [{ type: 'output_text', text: 'SQLite WAL page contents.', annotations: [] }] },
+  ] }));
+  const config = readConfig({
+    HALO_MODEL: 'deepseek-flash', OPENAI_API_KEY: 'fixture-key', OPENAI_BASE_URL: 'https://api.deepseek.com/v1',
+  });
+  assert.equal(config.demo, false);
+  const findings = await searchWithModel(config, `Open and read this exact public page: ${url}`);
+  assert.deepEqual(findings.sources.map(({ url, title }) => ({ url, title })), [{ url, title: 'SQLite WAL' }]);
+});
