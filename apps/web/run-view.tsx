@@ -7,6 +7,7 @@ import { navigate } from './navigation.tsx';
 import { dateText, Markdown, Notice, Status, toolNames } from './ui.tsx';
 import { UserMessage } from './user-message.tsx';
 import { MessageActions } from './message-actions.tsx';
+import { AccessRequestCard } from './access-request-card.tsx';
 
 export function useRunView(id: string | undefined) {
   const [view, setView] = useState<RunView>();
@@ -183,6 +184,7 @@ export function RunSummary({ view, refresh }: { view: RunView; refresh: () => vo
     <div className="row between summary-heading"><h2>任务详情</h2><Status run={view.run} /></div>
     <RunControls key={view.run.id} item={view.run} refresh={refresh} />
     <Notice error={view.run.error ?? ''} />
+    {view.accessRequests.map((item) => <AccessRequestCard key={item.id} item={item} refresh={refresh} />)}
     {view.approvals.map((item) => <ApprovalCard key={item.id} item={item} refresh={refresh} />)}
     {view.artifacts.map((item) => <ReportCard key={item.id} item={item} />)}
   </section>;

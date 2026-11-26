@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { attachment } from './attachments.ts';
+import { accessRequest } from './permissions.ts';
 export * from './attachments.ts';
 export * from './github.ts';
+export * from './permissions.ts';
 
 export const id = z.uuid();
 export const prompt = z.string().trim().min(1).max(12_000);
@@ -62,6 +64,7 @@ export const history = z.object({ items: z.array(timelineItem), cursor: z.string
 export const runView = z.object({
   run, items: z.array(timelineItem), partial: z.string(), artifacts: z.array(artifact.omit({ markdown: true })),
   approvals: z.array(approval), cursor: z.string().nullable(),
+  accessRequests: accessRequest.array().default([]),
 });
 
 export type Thread = z.infer<typeof thread>;

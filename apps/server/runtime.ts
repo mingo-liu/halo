@@ -290,7 +290,7 @@ export class AgentRuntime {
       });
       return;
     }
-    const waiting = this.#store.approvalsForRun(item.id).some((approval) => approval.status === 'pending');
+    const waiting = [...this.#store.approvalsForRun(item.id), ...this.#store.accessRequestsForRun(item.id)].some((approval) => approval.status === 'pending');
     this.#store.markWaiting(item.id, waiting);
   }
 
@@ -323,6 +323,7 @@ export class AgentRuntime {
     return {
       run: run.parse(current), items: timeline(entries, live), partial,
       approvals: this.#store.approvalsForRun(item.id), cursor: null,
+      accessRequests: this.#store.accessRequestsForRun(item.id),
       artifacts: this.#store.artifactsForRun(item.id).map(({ markdown: _markdown, ...artifact }) => artifact),
     };
   }

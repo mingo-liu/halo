@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { defineExtension, defineSignal, defineTool, hook, ToolTask } from '@earendil-works/pi-durable';
 import { bool, int, obj, oneOf, str } from '@earendil-works/pi-schema';
 import { z } from 'zod';
+import { accessRequest } from '../../packages/contracts/index.ts';
+import type { AccessRequest } from '../../packages/contracts/index.ts';
 import type { Config } from './config.ts';
 import { HttpError, required } from './errors.ts';
 import { publicSourceUrl, searchWithModel } from './model-search.ts';
@@ -24,6 +26,13 @@ function result(text: string) {
 }
 
 export function haloTools(store: Store, config: Config, github = new GitHubConnector(store, config.dataDir)) {
+  async function permitted<T>(group: AccessRequest['group'], taskId: number, action: () => Promise<T>): Promise<T> {
+    if (store.getPermissions()[group] === 'deny') throw new HttpError(403, '权限中心已禁止此操作。');
+    const value = await action();
+    if (store.getPermissions()[group] === 'deny') throw new HttpError(403, '此操作的权限已被撤回，结果未交给模型。');
+    store.markAccessApplied(taskId);
+    return value;
+  }
   function currentRun(conversationId: number) {
     const run = required(store.activeByPiId(conversationId), '当前任务已经结束。');
     if (run.cancelRequested) throw new HttpError(409, '任务正在停止。');
@@ -43,10 +52,10 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
     parameters: obj({ query: str({ minLength: 1, maxLength: 500 }) }),
     async execute({ query }, api, context) {
       const run = currentRun(api.conversationId);
-      const findings = config.demo ? {
+      const findings = await permitted('web', api.taskId, async () => config.demo ? {
         text: '演示来源。SQLite WAL 允许读写并发。',
         sources: [{ title: 'SQLite Write-Ahead Logging', url: demoUrl, accessedAt: Date.now() }],
-      } : await searchWithModel(config, query, context.abortSignal);
+      } : searchWithModel(config, query, context.abortSignal));
       store.storeSources(run.id, findings.sources);
       return result(JSON.stringify(findings));
     },
@@ -58,10 +67,10 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
     async execute({ url }, api, context) {
       const run = currentRun(api.conversationId);
       const choice = required(store.findSource(run.id, publicSourceUrl(url) ?? ''), '请先通过公开搜索获得此链接。');
-      const findings = config.demo ? {
+      const findings = await permitted('web', api.taskId, async () => config.demo ? {
         text: '演示正文。WAL 文件保存尚未写回数据库主文件的更改。',
         sources: [{ ...choice, accessedAt: Date.now() }],
-      } : await searchWithModel(config, `Open and read this exact public page. Summarize its contents and cite the page: ${choice.url}`, context.abortSignal);
+      } : searchWithModel(config, `Open and read this exact public page. Summarize its contents and cite the page: ${choice.url}`, context.abortSignal));
       const matched = findings.sources.find((item) => item.url === choice.url);
       if (!matched || !findings.text) return { ...result(`模型未能读取公开来源 ${choice.title}`), isError: true };
       store.storeSources(run.id, [matched]);
@@ -138,7 +147,7 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
     parameters: obj({ resource: oneOf(['repositories', 'issues']), owner: str({ maxLength: 100 }), repository: str({ maxLength: 100 }), page: int({ minimum: 1, maximum: 100 }) }),
     async execute(args, api, context) {
       currentRun(api.conversationId);
-      return result(JSON.stringify(await github.read(args, context.abortSignal)));
+      return result(JSON.stringify(await permitted('github', api.taskId, () => github.read(args, context.abortSignal))));
     },
   });
 
@@ -150,7 +159,26 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
         if (store.toolReceipt(api.taskId) !== undefined) return undefined;
         const run = currentRun(api.conversationId);
         if (!store.reserveTool(run.id, api.taskId)) return { block: '本任务的工具调用预算已用完。' };
+        const tool = accessRequest.shape.tool.safeParse(call.name);
+        if (tool.success) {
+          const group = tool.data === 'github_read' ? 'github' : 'web';
+          const policy = store.getPermissions()[group];
+          if (policy === 'deny') return { block: '权限中心已禁止此操作。' };
+          const existing = store.accessForTask(api.taskId);
+          if (policy === 'allow' && !existing) return undefined;
+          const digest = createHash('sha256').update(JSON.stringify([call.name, call.arguments,
+            group === 'github' ? store.getGitHubConnection()?.encryptedToken ?? null : null])).digest('hex');
+          const decision = existing ?? store.createAccessRequest({
+            runId: run.id, taskId: api.taskId, group, tool: tool.data, scope: JSON.stringify(call.arguments),
+            digest, expiresAt: Date.now() + 86_400_000,
+          });
+          if (decision.digest !== digest || decision.expiresAt <= Date.now()) return { block: '此授权已失效，请重新发起任务。' };
+          if (decision.status === 'approved' || decision.status === 'applied') return undefined;
+          if (decision.status !== 'pending') return { block: '用户未批准此操作。' };
+          return { sleep: { signals: [approvalSignal.key(approvalKey)], until: decision.expiresAt } };
+        }
         if (call.name !== 'replace_note') return undefined;
+        if (store.getPermissions().notes === 'deny') return { block: '权限中心已禁止覆盖笔记。' };
         const args = replacement.parse(call.arguments);
         const target = required(store.getNote(args.noteId), '找不到要覆盖的笔记。');
         const existing = store.approvalForTask(api.taskId);

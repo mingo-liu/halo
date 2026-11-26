@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
+import { test } from 'node:test';
+import { accessRequest, permissions, run, runView, thread } from '../packages/contracts/index.ts';
+import type { RunView } from '../packages/contracts/index.ts';
+import { createServer } from '../apps/server/http.ts';
+import { Store } from '../apps/server/store.ts';
+
+test('permission requests enforce expiry, cancellation, revocation and conversation deletion', () => {
+  const store = new Store(':memory:');
+  try {
+    assert.deepEqual(store.getPermissions(), { web: 'allow', github: 'ask', notes: 'ask' });
+    const item = store.createRun({ prompt: '读取仓库', requestKey: randomUUID(), trigger: 'manual' });
+    store.markDispatched(item.id, 1);
+    const draft = { runId: item.id, group: 'github', tool: 'github_read', scope: '{"resource":"repositories"}', digest: 'exact-arguments-and-connection', expiresAt: Date.now() + 60_000 } satisfies Omit<Parameters<Store['createAccessRequest']>[0], 'taskId'>;
+    const first = store.createAccessRequest({ ...draft, taskId: 1 });
+    assert.equal(store.createAccessRequest({ ...draft, taskId: 1 }).id, first.id);
+    store.decideAccessRequest(first.id, 'approved');
+    assert.equal(store.pendingSignals()[0]?.id, first.id);
+    store.markSignalSent(first.id);
+    store.markAccessApplied(1);
+    assert.equal(store.decideAccessRequest(first.id, 'approved').status, 'applied');
+    const expired = store.createAccessRequest({ ...draft, taskId: 2, expiresAt: Date.now() - 1 });
+    assert.throws(() => store.decideAccessRequest(expired.id, 'approved'), /过期/);
+    const revoked = store.createAccessRequest({ ...draft, taskId: 3 });
+    store.setPermissions({ web: 'allow', github: 'deny', notes: 'ask' });
+    assert.equal(store.accessForTask(3)?.status, 'rejected');
+    assert.throws(() => store.decideAccessRequest(revoked.id, 'approved'), /已处理/);
+    assert.ok(store.pendingSignals().some((signal) => signal.id === revoked.id));
+    const stopped = store.createAccessRequest({ ...draft, taskId: 4 });
+    store.requestCancel(item.id);
+    assert.throws(() => store.decideAccessRequest(stopped.id, 'approved'), /停止/);
+    store.finishRun(item, 'cancelled', null);
+    assert.equal(store.accessForTask(4)?.status, 'cancelled');
+    store.deleteThread(item.threadId);
+    assert.deepEqual(store.listAccessRequests(), []);
+  } finally { store.close(); }
+});
+
+test('tool gates park before execution, survive restart, and enforce denied policies', { timeout: 25_000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'halo-permissions-'));
+  const config = { dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined, model: 'faux-1' } satisfies Parameters<typeof createServer>[0];
+  let server = await createServer(config);
+  const headers = { 'x-halo-request': '1' };
+  async function waitFor(id: string, predicate: (view: RunView) => boolean) {
+    for (let attempt = 0; attempt < 150; attempt += 1) {
+      const view = runView.parse((await server.inject({ url: `/api/runs/${id}` })).json());
+      assert.notEqual(view.run.status, 'failed');
+      if (predicate(view)) return view;
+      await setTimeout(50);
+    }
+    throw new Error('Task did not reach permission state');
+  }
+  async function submit() {
+    const created = thread.parse((await server.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: '权限测试' } })).json());
+    return run.parse((await server.inject({ method: 'POST', url: `/api/threads/${created.id}/runs`, headers, payload: { prompt: '调研 SQLite WAL', key: randomUUID() } })).json());
+  }
+  try {
+    assert.equal((await server.inject({ method: 'PUT', url: '/api/permissions', payload: { web: 'deny' } })).statusCode, 403);
+    for (const payload of [{ notes: 'allow' }, { web: 'invalid' }, { unknown: true }]) {
+      assert.equal((await server.inject({ method: 'PUT', url: '/api/permissions', headers, payload })).statusCode, 400);
+    }
+    assert.equal((await server.inject({ method: 'PUT', url: '/api/permissions', headers, payload: { web: 'ask', github: 'ask', notes: 'ask' } })).statusCode, 200);
+    const item = await submit();
+    const parked = await waitFor(item.id, (view) => view.accessRequests.some((entry) => entry.status === 'pending'));
+    assert.equal(parked.run.status, 'waiting_approval');
+    assert.equal(parked.artifacts.length, 0);
+    assert.ok(!parked.items.some((entry) => entry.kind === 'tool' && entry.state === 'done'));
+    const first = parked.accessRequests[0];
+    assert.ok(first);
+    assert.equal((await server.inject({ method: 'POST', url: `/api/access-requests/${first.id}/decision`, payload: { decision: 'approved' } })).statusCode, 403);
+    await server.close();
+    server = await createServer(config);
+    assert.equal(permissions.parse((await server.inject({ url: '/api/permissions' })).json()).web, 'ask');
+    const approved = await server.inject({ method: 'POST', url: `/api/access-requests/${first.id}/decision`, headers, payload: { decision: 'approved' } });
+    assert.equal(approved.statusCode, 200);
+    const next = await waitFor(item.id, (view) => view.accessRequests.some((entry) => entry.tool === 'read_source' && entry.status === 'pending'));
+    const second = next.accessRequests.find((entry) => entry.tool === 'read_source');
+    assert.ok(second);
+    await server.inject({ method: 'POST', url: `/api/access-requests/${second.id}/decision`, headers, payload: { decision: 'approved' } });
+    const done = await waitFor(item.id, (view) => view.run.status === 'succeeded');
+    assert.equal(done.artifacts.length, 1);
+    assert.ok(done.accessRequests.every((entry) => entry.status === 'applied'));
+    const revokedRun = await submit();
+    await waitFor(revokedRun.id, (view) => view.accessRequests.some((entry) => entry.status === 'pending'));
+    await server.inject({ method: 'PUT', url: '/api/permissions', headers, payload: { web: 'deny', github: 'deny', notes: 'deny' } });
+    const revoked = await waitFor(revokedRun.id, (view) => view.run.status === 'succeeded');
+    assert.equal(revoked.artifacts.length, 0);
+    assert.equal(revoked.accessRequests[0]?.status, 'rejected');
+    assert.ok(revoked.items.some((entry) => entry.kind === 'tool' && entry.state === 'error'));
+    const deniedRun = await submit();
+    const denied = await waitFor(deniedRun.id, (view) => view.run.status === 'succeeded');
+    assert.equal(denied.accessRequests.length, 0);
+    assert.equal(denied.artifacts.length, 0);
+    assert.ok(accessRequest.array().parse((await server.inject({ url: '/api/access-requests' })).json()).length >= 3);
+  } finally { await server.close(); await rm(directory, { recursive: true, force: true }); }
+});

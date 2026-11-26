@@ -1,8 +1,8 @@
 import { Archive, Bell, CalendarClock, CheckCheck, CheckCircle2, CircleUserRound, ListTodo, Menu, MessageSquare, PanelRight, Plus, Search, Settings as SettingsIcon, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { inboxItem, isTerminal, preferences } from '../../packages/contracts/index.ts';
-import type { InboxItem, Note, Preferences, Run, Schedule, Thread } from '../../packages/contracts/index.ts';
+import { accessRequest, inboxItem, isTerminal, preferences } from '../../packages/contracts/index.ts';
+import type { AccessRequest, InboxItem, Note, Preferences, Run, Schedule, Thread } from '../../packages/contracts/index.ts';
 import { api, appConfig, errorMessage } from './api.ts';
 import { Link, navigate, useLocation } from './navigation.tsx';
 import { Chat, Inbox, Schedules, Settings, Tasks, schemas } from './pages.tsx';
@@ -19,8 +19,8 @@ const nav = [
   { href: '/settings', title: '设置', icon: SettingsIcon },
 ];
 const defaultPreferences: Preferences = { language: '简体中文', format: '', topics: '' };
-type WorkspaceData = { threads: Thread[]; runs: Run[]; inbox: InboxItem[]; schedules: Schedule[]; notes: Note[]; prefs: Preferences };
-const initialData: WorkspaceData = { threads: [], runs: [], inbox: [], schedules: [], notes: [], prefs: defaultPreferences };
+type WorkspaceData = { threads: Thread[]; runs: Run[]; inbox: InboxItem[]; schedules: Schedule[]; notes: Note[]; prefs: Preferences; requests: AccessRequest[] };
+const initialData: WorkspaceData = { threads: [], runs: [], inbox: [], schedules: [], notes: [], prefs: defaultPreferences, requests: [] };
 
 function Workspace({ demo }: { demo: boolean }) {
   useEffect(() => {
@@ -42,12 +42,13 @@ function Workspace({ demo }: { demo: boolean }) {
   const [keyboardFocus, setKeyboardFocus] = useState(true);
   const refresh = useCallback(async (signal?: AbortSignal) => {
     try {
-      const [threads, runs, inbox, schedules, notes, prefs] = await Promise.all([
+      const [threads, runs, inbox, schedules, notes, prefs, requests] = await Promise.all([
         api('/threads', schemas.threads, { signal }), api('/runs', schemas.runs, { signal }),
         api('/inbox', inboxItem.array(), { signal }), api('/schedules', schemas.schedules, { signal }),
         api('/notes', schemas.notes, { signal }), api('/preferences', preferences, { signal }),
+        api('/access-requests', accessRequest.array(), { signal }),
       ]);
-      setData({ threads, runs, inbox, schedules, notes, prefs });
+      setData({ threads, runs, inbox, schedules, notes, prefs, requests });
       setPrefsLoaded(true);
       setError('');
     } catch (cause) {
@@ -63,7 +64,7 @@ function Workspace({ demo }: { demo: boolean }) {
     return () => { clearInterval(timer); controller.abort(); };
   }, [refresh]);
   const reload = () => { void refresh(); };
-  const unread = data.inbox.filter((item) => !item.read).length;
+  const unread = data.inbox.filter((item) => !item.read).length + data.requests.filter((item) => item.status === 'pending').length;
   const threadId = url.searchParams.get('thread');
   const thread = data.threads.find((item) => item.id === threadId);
   const itemFrom = data.runs.find((item) => item.id === url.searchParams.get('from'));
@@ -124,10 +125,10 @@ function Workspace({ demo }: { demo: boolean }) {
       <div className="main-content">
         <Notice error={error} />
         {url.pathname === '/runs' ? <Tasks runs={data.runs} selected={url.searchParams.get('run') ?? undefined} refresh={reload} />
-          : url.pathname === '/inbox' ? <Inbox items={data.inbox} runs={data.runs} refresh={reload} />
+          : url.pathname === '/inbox' ? <Inbox items={data.inbox} runs={data.runs} requests={data.requests} refresh={reload} />
           : url.pathname === '/schedules' ? <Schedules items={data.schedules} origin={itemFrom} refresh={reload} />
           : url.pathname === '/settings' ? (prefsLoaded
-            ? <Settings value={data.prefs} notes={data.notes} refresh={reload} />
+            ? <Settings value={data.prefs} notes={data.notes} requests={data.requests} refresh={reload} />
             : <p className="loading" role="status">正在加载设置…</p>)
           : threadId && !thread && !prefsLoaded ? <p className="loading" role="status">正在加载对话…</p>
           : <Chat key={threadId ?? 'new'} selected={thread} runs={data.runs} refresh={reload} />}
