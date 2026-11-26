@@ -31,6 +31,7 @@ const fileRow = attachment.extend({
   pdfScanPages: z.string().transform((value) => documentContent.shape.pdfScanPages.parse(JSON.parse(value))),
 });
 const receipt = z.object({ result: z.string() });
+const githubRow = z.object({ login: z.string(), encryptedToken: z.string(), checkedAt: z.number(), message: z.string() });
 export type StoredRun = z.infer<typeof runRow>;
 export type StoredApproval = z.infer<typeof approvalRow>;
 export type StoredThread = z.infer<typeof threadRow>;
@@ -99,6 +100,10 @@ const schema = `
     runId TEXT NOT NULL REFERENCES runs(id), url TEXT NOT NULL, title TEXT NOT NULL, accessedAt INTEGER NOT NULL,
     PRIMARY KEY (runId, url)
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS github_connection (
+    id INTEGER PRIMARY KEY CHECK (id = 1), login TEXT NOT NULL, encryptedToken TEXT NOT NULL,
+    checkedAt INTEGER NOT NULL, message TEXT NOT NULL
+  ) STRICT;
   INSERT OR IGNORE INTO preferences VALUES (1, '简体中文', '', '');
 `;
 
@@ -122,6 +127,15 @@ export class Store {
   }
 
   close(): void { this.#db.close(); }
+
+  getGitHubConnection() { return this.#one(githubRow, 'SELECT * FROM github_connection WHERE id = 1'); }
+  saveGitHubConnection(value: z.infer<typeof githubRow>) {
+    this.#db.prepare(`INSERT INTO github_connection VALUES (1, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET login = excluded.login, encryptedToken = excluded.encryptedToken,
+      checkedAt = excluded.checkedAt, message = excluded.message`)
+      .run(value.login, value.encryptedToken, value.checkedAt, value.message);
+  }
+  deleteGitHubConnection() { this.#db.prepare('DELETE FROM github_connection').run(); }
 
   #one<T>(parser: z.ZodType<T>, sql: string, ...bindings: SQLInputValue[]): T | undefined {
     const result = this.#db.prepare(sql).get(...bindings);

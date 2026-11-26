@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { acquireDataLock } from './data-lock.ts';
@@ -14,6 +15,10 @@ try {
     const db = new DatabaseSync(join(data, name), { readOnly: true });
     try { await backup(db, join(working, name)); }
     finally { db.close(); }
+  }
+  if (existsSync(join(data, 'connector.key'))) {
+    await copyFile(join(data, 'connector.key'), join(working, 'connector.key'));
+    await chmod(join(working, 'connector.key'), 0o600);
   }
   const output = join(destination, new Date().toISOString().replaceAll(/[:.]/g, '-') + '-' + working.slice(-6));
   await rename(working, output);
