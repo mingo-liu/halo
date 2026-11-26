@@ -11,8 +11,9 @@ test('appearance rejects invalid stored values and restores a valid browser choi
   const saved = JSON.stringify({ mode: 'dark', color: 'purple' });
   assert.deepEqual(parseAppearance(saved), { mode: 'dark', color: 'purple' });
   const html = readFileSync(new URL('../apps/web/index.html', import.meta.url), 'utf8');
-  const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
-  assert.ok(script);
+  assert.match(html, /<script src="\/appearance.js"><\/script>/);
+  assert.doesNotMatch(html, /<script>/);
+  const script = readFileSync(new URL('../apps/web/public/appearance.js', import.meta.url), 'utf8');
   const meta = { content: 'light dark' };
   const dataset: Record<string, string> = {};
   runInNewContext(script, { localStorage: { getItem: () => saved }, document: { querySelector: () => meta, documentElement: { dataset } } });
