@@ -4,7 +4,7 @@ import type { FormEvent, KeyboardEvent } from 'react';
 import {
   history, isTerminal, note, preferences, run, schedule, scheduleInput, thread,
 } from '../../packages/contracts/index.ts';
-import type { Attachment, History, InboxItem, Note, Preferences, Run, Schedule, Thread, TimelineItem } from '../../packages/contracts/index.ts';
+import type { AccessRequest, Attachment, History, InboxItem, Note, Preferences, Run, Schedule, Thread, TimelineItem } from '../../packages/contracts/index.ts';
 import { api, errorMessage, success } from './api.ts';
 import { Link, navigate } from './navigation.tsx';
 import { RunControls, RunSummary, Timeline, useRunView } from './run-view.tsx';
@@ -12,6 +12,8 @@ import { Blank, dateText, Markdown, Notice, PageTitle, Status } from './ui.tsx';
 import { encodeFile, FilePicker } from './file-picker.tsx';
 import { AppearanceSettings } from './appearance-settings.tsx';
 import { GitHubSettings } from './github-settings.tsx';
+import { PermissionSettings } from './permission-settings.tsx';
+import { AccessRequestCard } from './access-request-card.tsx';
 
 const activeStatus = (run: Run) => !isTerminal(run.status);
 const triggerNames: Record<Run['trigger'], string> = { manual: '对话', schedule: '定时', trial: '试跑' };
@@ -154,7 +156,7 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
         <span className="sr-only">{connection === 'reconnecting' ? '正在重新连接任务进度…' : 'Halo 正在回复…'}</span>
         <span className="typing-dots" aria-hidden="true"><span /><span /><span /></span>
       </div>}
-      {view && (!busy || view.run.status === 'waiting_approval') && (view.artifacts.length > 0 || view.approvals.length > 0 || view.run.error) && <RunSummary view={view} refresh={refresh} />}
+      {view && (!busy || view.run.status === 'waiting_approval') && (view.artifacts.length > 0 || view.approvals.length > 0 || view.accessRequests.length > 0 || view.run.error) && <RunSummary view={view} refresh={refresh} />}
       {view && !busy && view.artifacts.length === 0 && view.approvals.length === 0 && !view.run.error
         && <div className="chat-run-actions"><RunControls item={view.run} refresh={refresh} /></div>}
     </div>
@@ -197,7 +199,7 @@ export function Tasks({ runs, selected, refresh }: { runs: Run[]; selected?: str
   </div>;
 }
 
-export function Inbox({ items, runs, refresh }: { items: InboxItem[]; runs: Run[]; refresh: () => void }) {
+export function Inbox({ items, runs, requests, refresh }: { items: InboxItem[]; runs: Run[]; requests: AccessRequest[]; refresh: () => void }) {
   const [error, setError] = useState('');
   const labels: Record<InboxItem['kind'], string> = { approval: '等待你确认', result: '定时任务已完成', failure: '定时任务未完成', skipped: '已跳过' };
   async function read(item: InboxItem) {
@@ -209,7 +211,8 @@ export function Inbox({ items, runs, refresh }: { items: InboxItem[]; runs: Run[
   }
   return <div className="page"><PageTitle title="收件箱" description="处理确认事项，查看定时任务交付。" />
     <Notice error={error} />
-    {items.length === 0 ? <Blank title="收件箱已清空" text="需要你确认的操作和定时任务结果会汇集在这里。" /> :
+    {requests.filter((item) => item.status === 'pending').map((item) => <AccessRequestCard key={item.id} item={item} refresh={refresh} />)}
+    {items.length === 0 && !requests.some((item) => item.status === 'pending') ? <Blank title="收件箱已清空" text="需要你确认的操作和定时任务结果会汇集在这里。" /> :
       <ul className="entry-list">{items.map((item) => <li key={item.id}><button className="entry" onClick={() => void read(item)}>
         <span className="entry-icon"><Bell size={18} aria-hidden /></span><span className="entry-text">
           <strong>{labels[item.kind]}{!item.read && <span className="unread" aria-label="未读" />}</strong>
@@ -303,7 +306,7 @@ export function Schedules({ items, origin, refresh }: { items: Schedule[]; origi
   </div>;
 }
 
-export function Settings({ value, notes, refresh }: { value: Preferences; notes: Note[]; refresh: () => void }) {
+export function Settings({ value, notes, requests, refresh }: { value: Preferences; notes: Note[]; requests: AccessRequest[]; refresh: () => void }) {
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
@@ -328,6 +331,7 @@ export function Settings({ value, notes, refresh }: { value: Preferences; notes:
     <PageTitle title="设置" />
     <AppearanceSettings />
     <GitHubSettings />
+    <PermissionSettings requests={requests} refresh={refresh} />
     <form className="panel-form" onSubmit={(event) => void save(event)}>
       <h2><Sparkles size={18} aria-hidden />个人偏好</h2>
       <label>首选语言<input name="language" maxLength={60} defaultValue={value.language} /></label>

@@ -492,6 +492,7 @@ html:has(.workspace), .sidebar-history, .main-content { scrollbar-width: none; }
 .appearance-options label { display: inline-flex; align-items: center; gap: .4rem; min-height: 2rem; }
 .appearance-options input { width: 1rem; min-height: 1rem; margin: 0; }
 .connector-form { border: 0; padding: 0; margin: 0; }
+.permission-scope { max-height: 10rem; overflow: auto; font-size: .85rem; }
 
 @media (forced-colors: active) {
   :root { --surface: Canvas; --surface-soft: Canvas; --ink: CanvasText; --muted: CanvasText; --line: ButtonBorder; --control-line: ButtonBorder; --link: LinkText; --accent: Highlight; --focus: Highlight; }

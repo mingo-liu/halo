@@ -3,9 +3,10 @@ import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 import { z } from 'zod';
 import {
-  approval, artifact, attachment, inboxItem, isTerminal, note, preferences, run, schedule, source, thread,
+  accessRequest, approval, artifact, attachment, inboxItem, isTerminal, note, permissions, preferences, run, schedule, source, thread,
 } from '../../packages/contracts/index.ts';
 import type { Artifact, Preferences, Run, RunStatus, Schedule, ScheduleInput, Source, ThreadUpdate } from '../../packages/contracts/index.ts';
+import type { AccessRequest, Permissions } from '../../packages/contracts/index.ts';
 import { HttpError, required } from './errors.ts';
 import { nextOccurrence } from './schedules.ts';
 import type { ParsedFile } from './attachments.ts';
@@ -32,6 +33,7 @@ const fileRow = attachment.extend({
 });
 const receipt = z.object({ result: z.string() });
 const githubRow = z.object({ login: z.string(), encryptedToken: z.string(), checkedAt: z.number(), message: z.string() });
+const accessRow = accessRequest.extend({ taskId: z.number(), digest: z.string(), signalPending: sqlBoolean });
 export type StoredRun = z.infer<typeof runRow>;
 export type StoredApproval = z.infer<typeof approvalRow>;
 export type StoredThread = z.infer<typeof threadRow>;
@@ -104,6 +106,15 @@ const schema = `
     id INTEGER PRIMARY KEY CHECK (id = 1), login TEXT NOT NULL, encryptedToken TEXT NOT NULL,
     checkedAt INTEGER NOT NULL, message TEXT NOT NULL
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS permissions (
+    id INTEGER PRIMARY KEY CHECK (id = 1), web TEXT NOT NULL, github TEXT NOT NULL, notes TEXT NOT NULL
+  ) STRICT;
+  INSERT OR IGNORE INTO permissions VALUES (1, 'allow', 'ask', 'ask');
+  CREATE TABLE IF NOT EXISTS access_requests (
+    id TEXT PRIMARY KEY, runId TEXT NOT NULL REFERENCES runs(id), taskId INTEGER NOT NULL UNIQUE,
+    "group" TEXT NOT NULL, tool TEXT NOT NULL, scope TEXT NOT NULL, digest TEXT NOT NULL,
+    expiresAt INTEGER NOT NULL, status TEXT NOT NULL, signalPending INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
   INSERT OR IGNORE INTO preferences VALUES (1, '简体中文', '', '');
 `;
 
@@ -136,6 +147,48 @@ export class Store {
       .run(value.login, value.encryptedToken, value.checkedAt, value.message);
   }
   deleteGitHubConnection() { this.#db.prepare('DELETE FROM github_connection').run(); }
+
+  getPermissions() { return permissions.parse(this.#db.prepare('SELECT web, github, notes FROM permissions WHERE id = 1').get()); }
+  setPermissions(value: Permissions) {
+    return this.#transaction(() => {
+      this.#db.prepare('UPDATE permissions SET web = ?, github = ?, notes = ? WHERE id = 1').run(value.web, value.github, value.notes);
+      for (const group of ['web', 'github'] satisfies AccessRequest['group'][]) {
+        if (value[group] === 'deny') this.#db.prepare(`UPDATE access_requests SET status = 'rejected', signalPending = 1 WHERE "group" = ? AND status IN ('pending', 'approved')`).run(group);
+      }
+      if (value.notes === 'deny') this.#db.prepare("UPDATE approvals SET status = 'rejected', signalPending = 1 WHERE status IN ('pending', 'approved')").run();
+      return this.getPermissions();
+    });
+  }
+  accessForTask(taskId: number) { return this.#one(accessRow, 'SELECT * FROM access_requests WHERE taskId = ?', taskId); }
+  accessRequestsForRun(runId: string) { return this.#all(accessRequest, 'SELECT * FROM access_requests WHERE runId = ? ORDER BY rowid', runId); }
+  listAccessRequests() { return this.#all(accessRequest, 'SELECT * FROM access_requests ORDER BY rowid DESC LIMIT 200'); }
+  createAccessRequest(input: Omit<z.infer<typeof accessRow>, 'id' | 'status' | 'signalPending'>) {
+    return this.#transaction(() => {
+      const existing = this.accessForTask(input.taskId);
+      if (existing) return existing;
+      this.#db.prepare(`INSERT INTO access_requests (id, runId, taskId, "group", tool, scope, digest, expiresAt, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')`)
+        .run(randomUUID(), input.runId, input.taskId, input.group, input.tool, input.scope, input.digest, input.expiresAt);
+      this.markWaiting(input.runId, true);
+      return required(this.accessForTask(input.taskId));
+    });
+  }
+  decideAccessRequest(id: string, decision: 'approved' | 'rejected', now = Date.now()) {
+    this.expireApprovals(now);
+    return this.#transaction(() => {
+      const item = required(this.#one(accessRow, 'SELECT * FROM access_requests WHERE id = ?', id));
+      if (item.status === decision || (item.status === 'applied' && decision === 'approved')) return accessRequest.parse(item);
+      if (item.status !== 'pending') throw new HttpError(409, '此授权已处理或已过期。');
+      const parent = required(this.getRun(item.runId));
+      if (parent.cancelRequested || isTerminal(parent.status)) throw new HttpError(409, '任务正在停止或已经结束。');
+      if (decision === 'approved' && this.getPermissions()[item.group] === 'deny') throw new HttpError(403, '权限中心已禁止此操作。');
+      this.#db.prepare('UPDATE access_requests SET status = ?, signalPending = 1 WHERE id = ?').run(decision, id);
+      return accessRequest.parse(required(this.accessForTask(item.taskId)));
+    });
+  }
+  markAccessApplied(taskId: number) {
+    this.#db.prepare("UPDATE access_requests SET status = 'applied', signalPending = 0 WHERE taskId = ? AND status = 'approved'").run(taskId);
+  }
 
   #one<T>(parser: z.ZodType<T>, sql: string, ...bindings: SQLInputValue[]): T | undefined {
     const result = this.#db.prepare(sql).get(...bindings);
@@ -186,6 +239,7 @@ export class Store {
       const runs = 'SELECT id FROM runs WHERE threadId = ?';
       this.#db.prepare(`DELETE FROM inbox WHERE runId IN (${runs})`).run(id);
       this.#db.prepare(`DELETE FROM approvals WHERE runId IN (${runs})`).run(id);
+      this.#db.prepare(`DELETE FROM access_requests WHERE runId IN (${runs})`).run(id);
       this.#db.prepare(`DELETE FROM sources WHERE runId IN (${runs})`).run(id);
       this.#db.prepare(`DELETE FROM artifacts WHERE runId IN (${runs})`).run(id);
       this.#db.prepare(`DELETE FROM tool_receipts WHERE taskId IN (SELECT taskId FROM tool_budget WHERE runId IN (${runs}))`).run(id);
@@ -269,6 +323,8 @@ export class Store {
       if (!changed.changes) return;
       this.#db.prepare(`UPDATE approvals SET status = 'cancelled', signalPending = 0 WHERE runId = ?
         AND status IN ('pending', 'approved')`).run(item.id);
+      this.#db.prepare(`UPDATE access_requests SET status = 'cancelled', signalPending = 0 WHERE runId = ?
+        AND status IN ('pending', 'approved')`).run(item.id);
       this.#db.prepare('UPDATE threads SET updatedAt = ? WHERE id = ?').run(now, item.threadId);
       if (item.trigger !== 'manual') this.#notify(item.id, state === 'succeeded' ? 'result' : 'failure', now);
     });
@@ -334,10 +390,15 @@ export class Store {
   approvalsForRun(runId: string) {
     return this.#all(approval, 'SELECT * FROM approvals WHERE runId = ? ORDER BY expiresAt', runId);
   }
-  pendingSignals() { return this.#all(approvalRow, 'SELECT * FROM approvals WHERE signalPending = 1'); }
-  markSignalSent(id: string) { this.#db.prepare('UPDATE approvals SET signalPending = 0 WHERE id = ?').run(id); }
+  pendingSignals() { return [...this.#all(approvalRow, 'SELECT * FROM approvals WHERE signalPending = 1'), ...this.#all(accessRow, 'SELECT * FROM access_requests WHERE signalPending = 1')]; }
+  markSignalSent(id: string) {
+    this.#db.prepare('UPDATE approvals SET signalPending = 0 WHERE id = ?').run(id);
+    this.#db.prepare('UPDATE access_requests SET signalPending = 0 WHERE id = ?').run(id);
+  }
   expireApprovals(now = Date.now()) {
     this.#db.prepare(`UPDATE approvals SET status = 'expired', signalPending = 0
+      WHERE status IN ('pending', 'approved') AND expiresAt <= ?`).run(now);
+    this.#db.prepare(`UPDATE access_requests SET status = 'expired', signalPending = 0
       WHERE status IN ('pending', 'approved') AND expiresAt <= ?`).run(now);
   }
   createApproval({ runId, taskId, note: target, after, digest, expiresAt }: {
@@ -433,6 +494,7 @@ export class Store {
     return this.#transaction(() => {
       const existing = this.toolReceipt(taskId);
       if (existing !== undefined) return existing;
+      if (this.getPermissions().notes === 'deny') throw new HttpError(403, '权限中心已禁止覆盖笔记。');
       const item = required(this.approvalForTask(taskId));
       const parent = required(this.getRun(runId));
       if (item.status !== 'approved' || item.runId !== runId || item.digest !== digest

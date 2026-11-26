@@ -154,6 +154,7 @@ test('Agent calls the real GitHub connector without disclosing the access token 
   const headers = { 'x-halo-request': '1' };
   try {
     assert.equal((await server.inject({ method: 'PUT', url: '/api/connectors/github', headers, payload: { token } })).statusCode, 200);
+    assert.equal((await server.inject({ method: 'PUT', url: '/api/permissions', headers, payload: { web: 'allow', github: 'allow', notes: 'ask' } })).statusCode, 200);
     const created = thread.parse((await server.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: '仓库列表' } })).json());
     const item = run.parse((await server.inject({ method: 'POST', url: `/api/threads/${created.id}/runs`, headers, payload: { key: randomUUID(), prompt: '列出我的 GitHub 仓库' } })).json());
     let succeeded = false;

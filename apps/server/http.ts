@@ -7,7 +7,7 @@ import fastifyStatic from '@fastify/static';
 import { z } from 'zod';
 import type { ConversationView, ConversationWatch } from '@earendil-works/pi-durable';
 import {
-  approval, id, isTerminal, MAX_FILES, preferences, prompt, run, scheduleInput, threadUpdate, title, uploadFile,
+  accessRequest, approval, id, isTerminal, MAX_FILES, permissions, preferences, prompt, run, scheduleInput, threadUpdate, title, uploadFile,
 } from '../../packages/contracts/index.ts';
 import type { Config } from './config.ts';
 import { acquireDataLock } from './data-lock.ts';
@@ -275,6 +275,19 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   server.put('/api/connectors/github', async (request) => github.connect(request.body));
   server.post('/api/connectors/github/check', async () => github.check());
   server.delete('/api/connectors/github', async () => github.disconnect());
+  server.get('/api/permissions', async () => store.getPermissions());
+  server.put('/api/permissions', async (request) => {
+    const result = store.setPermissions(permissions.parse(request.body));
+    void runtime.tick();
+    return result;
+  });
+  server.get('/api/access-requests', async () => store.listAccessRequests());
+  server.post('/api/access-requests/:id/decision', async (request) => {
+    const { decision } = z.object({ decision: z.enum(['approved', 'rejected']) }).strict().parse(request.body);
+    const result = store.decideAccessRequest(routeId.parse(request.params).id, decision);
+    void runtime.tick();
+    return accessRequest.parse(result);
+  });
 
   if (existsSync(join(clientDirectory, 'index.html'))) {
     await server.register(fastifyStatic, { root: clientDirectory, wildcard: false });
