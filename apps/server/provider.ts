@@ -19,7 +19,7 @@ export function modelProvider(config: Extract<Config, { demo: false }>) {
     },
     models: [{
       id: config.model, name: config.model, provider: 'openai', api: apiName,
-      input: ['text'], reasoning: false, contextWindow: 32_768, maxTokens: 4096,
+      input: ['text', 'image'], reasoning: false, contextWindow: 32_768, maxTokens: 4096,
       // Custom endpoints do not provide a reliable price catalog. Token counts remain available.
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       ...known, baseUrl,

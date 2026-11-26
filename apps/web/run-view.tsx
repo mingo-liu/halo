@@ -1,7 +1,7 @@
 import { ArrowDownToLine, Check, ExternalLink, FileText, RotateCcw, Square, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { approval, isTerminal, note, run, runView } from '../../packages/contracts/index.ts';
-import type { Approval, Run, RunView, TimelineItem } from '../../packages/contracts/index.ts';
+import type { Approval, Attachment, Run, RunView, TimelineItem } from '../../packages/contracts/index.ts';
 import { api, errorMessage } from './api.ts';
 import { navigate } from './navigation.tsx';
 import { dateText, Markdown, Notice, Status, toolNames } from './ui.tsx';
@@ -59,7 +59,7 @@ function AssistantMessage({ text, expanded, toggle }: { text: string; expanded: 
   </article>;
 }
 
-export function Timeline({ items, partial, onEdit }: { items: TimelineItem[]; partial: string; onEdit?: (text: string) => void }) {
+export function Timeline({ items, partial, onEdit }: { items: TimelineItem[]; partial: string; onEdit?: (text: string, attachments?: Attachment[]) => void }) {
   const [expanded, setExpanded] = useState<number>();
   useEffect(() => {
     if (expanded === undefined) return;
@@ -72,9 +72,9 @@ export function Timeline({ items, partial, onEdit }: { items: TimelineItem[]; pa
   return <div className="timeline">
     {items.map((item) => item.kind === 'message'
       ? item.role === 'user'
-        ? <UserMessage key={`message:${item.id}`} text={item.text} expanded={expanded === item.id}
+        ? <UserMessage key={`message:${item.id}`} text={item.text} attachments={item.attachments} expanded={expanded === item.id}
           toggle={() => setExpanded((previous) => previous === item.id ? undefined : item.id)}
-          onEdit={onEdit ? (text) => { onEdit(text); setExpanded(undefined); } : undefined} />
+          onEdit={onEdit ? (text) => { onEdit(text, item.attachments); setExpanded(undefined); } : undefined} />
         : <AssistantMessage key={`message:${item.id}`} text={item.text} expanded={expanded === item.id}
           toggle={() => setExpanded((previous) => previous === item.id ? undefined : item.id)} />
       : <div className={`tool-line tool-${item.state}`} key={`tool:${item.id}:${item.callId}`}>

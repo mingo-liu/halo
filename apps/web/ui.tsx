@@ -11,6 +11,8 @@ export const statusNames: Record<RunStatus, string> = {
   succeeded: '已完成', failed: '失败', cancelled: '已停止',
 };
 export const toolNames: Record<string, string> = {
+  read_attachment: '读取上传的文件',
+  analyze_pdf: '分析 PDF 页面与图表',
   search_web: '搜索公开资料', read_source: '阅读来源', create_report: '生成 Markdown 报告', replace_note: '修改笔记',
 };
 export function Mark({ size = 38 }: { size?: number }) {

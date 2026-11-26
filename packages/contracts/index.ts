@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { attachment } from './attachments.ts';
+export * from './attachments.ts';
 
 export const id = z.uuid();
 export const prompt = z.string().trim().min(1).max(12_000);
@@ -52,7 +54,7 @@ export const scheduleInput = z.object({
 });
 export const schedule = scheduleInput.extend({ id, nextRunAt: z.number().nullable() });
 export const timelineItem = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('message'), id: z.number(), role: z.enum(['user', 'assistant']), text: z.string() }),
+  z.object({ kind: z.literal('message'), id: z.number(), role: z.enum(['user', 'assistant']), text: z.string(), attachments: attachment.array().optional() }),
   z.object({ kind: z.literal('tool'), id: z.number(), callId: z.string(), name: z.string(), state: z.enum(['running', 'waiting', 'done', 'error']), text: z.string() }),
 ]);
 export const history = z.object({ items: z.array(timelineItem), cursor: z.string().nullable() });

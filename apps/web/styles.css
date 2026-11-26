@@ -273,7 +273,9 @@ html:has(.workspace), .sidebar-history, .main-content { scrollbar-width: none; }
 .composer-bottom { font-size: .75rem; color: #858984; }
 .composer .icon-button { border-radius: 50%; background: #e5ede6; color: #2c493a; border: 0; width: 2.3rem; min-height: 2.3rem; }
 .composer .icon-button:hover:not(:disabled) { background: #cfded1; }
-.chat-home .composer { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .75rem; min-height: 3.6rem; border: 0; border-radius: 2rem; padding: .45rem .65rem .45rem 1.25rem; box-shadow: 0 3px 15px #00000012; }
+.chat-home .composer { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "files files files" "add message send"; align-items: center; gap: 0 .5rem; min-height: 3.6rem; border: 0; border-radius: 2rem; padding: .45rem .65rem; box-shadow: 0 3px 15px #00000012; }
+.chat-home .composer textarea { grid-area: message; }
+.chat-home .composer-bottom { grid-area: send; }
 .keyboard-focus .chat-home .composer:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
 .chat-home .composer textarea { min-height: 2.6rem; max-height: 9rem; resize: none; padding: .5rem 0; font-size: 1rem; line-height: 1.6; }
 .chat-home .composer textarea::placeholder { color: #a0a3aa; opacity: 1; }
@@ -420,7 +422,21 @@ html:has(.workspace), .sidebar-history, .main-content { scrollbar-width: none; }
   .composer-bottom > span { font-size: .7rem; }
   .context-toggle { width: 2rem; }
 }
-.followup { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: .5rem; padding: .7rem .8rem .7rem 1.15rem; border-radius: 1.6rem; }
-.followup textarea { grid-column: 1; min-height: 2.4rem; max-height: 9rem; resize: none; padding-block: .45rem; }
-.followup .composer-bottom { grid-column: 2; min-height: 2.4rem; }
+.followup { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "files files files" "add message send"; align-items: end; gap: 0 .5rem; padding: .7rem .8rem; border-radius: 1.6rem; }
+.followup textarea { grid-area: message; min-height: 2.4rem; max-height: 9rem; resize: none; padding-block: .45rem; }
+.followup .composer-bottom { grid-area: send; min-height: 2.4rem; }
 .followup .composer-bottom > span { display: none; }
+.composer .attachment-add { grid-area: add; align-self: center; background: transparent; color: #454b48; }
+.composer .attachment-add:hover:not(:disabled) { background: #f0f2f1; }
+.composer-attachments { grid-area: files; display: flex; flex-wrap: wrap; gap: .5rem; min-inline-size: 0; max-block-size: 17rem; overflow-y: auto; padding: .4rem .25rem .75rem; }
+.attachment-card { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: .2rem; inline-size: 8rem; min-block-size: 7.5rem; max-inline-size: 100%; padding: .5rem; border: 1px solid #e0e2df; border-radius: 1rem; color: var(--ink); background: #fff; text-align: start; text-decoration: none; }
+.attachment-card:hover { text-decoration: none; }
+.attachment-file-icon { align-self: center; margin: auto; color: #737a75; }
+.attachment-preview { inline-size: 100%; block-size: 4.25rem; object-fit: cover; border-radius: .5rem; }
+.attachment-name { display: block; margin-block-start: auto; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .75rem; }
+.attachment-size, .attachment-upload-status { color: var(--muted); font-size: .65rem; }
+.attachment-upload-status { flex-basis: 100%; }
+.composer > .attachment-upload-status { grid-area: files; padding: .4rem .25rem; }
+.attachment-remove { position: absolute; inset-block-start: .25rem; inset-inline-end: .25rem; display: grid; place-items: center; min-inline-size: 1.5rem; min-block-size: 1.5rem; padding: .2rem; border: 0; border-radius: 50%; background: #f2f3f1; }
+.message-attachments { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; margin-block-end: .5rem; }
+@media (pointer: coarse) { .composer .attachment-add { min-inline-size: 3rem; min-block-size: 3rem; } }

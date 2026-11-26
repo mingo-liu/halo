@@ -7,17 +7,19 @@ import fastifyStatic from '@fastify/static';
 import { z } from 'zod';
 import type { ConversationView, ConversationWatch } from '@earendil-works/pi-durable';
 import {
-  approval, id, isTerminal, preferences, prompt, run, scheduleInput, threadUpdate, title,
+  approval, id, isTerminal, MAX_FILES, preferences, prompt, run, scheduleInput, threadUpdate, title, uploadFile,
 } from '../../packages/contracts/index.ts';
 import type { Config } from './config.ts';
 import { acquireDataLock } from './data-lock.ts';
 import { HttpError, required } from './errors.ts';
 import { AgentRuntime } from './runtime.ts';
 import { Store } from './store.ts';
+import { parseFiles } from './attachments.ts';
+import { modelProvider } from './provider.ts';
 
 const clientDirectory = fileURLToPath(new URL('../../dist/web', import.meta.url));
 const routeId = z.object({ id });
-const manualInput = z.object({ prompt, key: id });
+const manualInput = z.object({ prompt, key: id, files: uploadFile.array().max(MAX_FILES).default([]) });
 const keyed = z.object({ key: id });
 const scheduleParams = z.object({ scheduleId: id });
 const empty = { ok: true };
@@ -47,6 +49,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   }
 
   const streams = new Set<() => void>();
+  const acceptsImages = config.demo || modelProvider(config).getModels().some((model) => model.input.includes('image'));
   server.addHook('preClose', async () => { for (const stop of streams) stop(); });
   server.addHook('onClose', async () => {
     try { await runtime.close(); }
@@ -74,7 +77,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   server.addHook('onRequest', async (request, reply) => {
     reply.header('x-content-type-options', 'nosniff');
     reply.header('referrer-policy', 'no-referrer');
-    reply.header('content-security-policy', "default-src 'self'; object-src 'none'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    reply.header('content-security-policy', "default-src 'self'; object-src 'none'; img-src 'self' data: blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     const path = request.url.split('?')[0];
     if (!path?.startsWith('/api/')) return;
     reply.header('cache-control', 'no-store');
@@ -109,10 +112,13 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     store.deleteThread(routeId.parse(request.params).id);
     return empty;
   });
-  server.post('/api/threads/:id/runs', async (request, reply) => {
+  server.post('/api/threads/:id/runs', { bodyLimit: 28 * 1024 * 1024 }, async (request, reply) => {
     const { id: threadId } = routeId.parse(request.params);
+    required(store.getThread(threadId));
     const input = manualInput.parse(request.body);
-    const item = store.createRun({ threadId, prompt: input.prompt, requestKey: input.key, trigger: 'manual' });
+    const files = await parseFiles(input.files);
+    if (!acceptsImages && files.some((file) => file.mediaType.startsWith('image/'))) throw new HttpError(415, '当前模型不支持图片，请配置支持图片的模型后重试。');
+    const item = store.createRun({ threadId, prompt: input.prompt, requestKey: input.key, trigger: 'manual', files });
     void runtime.tick();
     return reply.code(202).send(run.parse(item));
   });
@@ -123,6 +129,13 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     return runtime.history(threadId, before);
   });
   server.get('/api/runs', async () => store.listRuns().map((item) => run.parse(item)));
+  server.get('/api/attachments/:id', async (request, reply) => {
+    const file = required(store.getFile(routeId.parse(request.params).id));
+    const { inline } = z.object({ inline: z.literal('1').optional() }).parse(request.query);
+    const display = inline && file.mediaType.startsWith('image/') ? 'inline' : 'attachment';
+    const filename = encodeURIComponent(file.name).replaceAll(/['()*]/g, (character) => `%${character.charCodeAt(0).toString(16)}`);
+    return reply.type(file.mediaType).header('content-disposition', `${display}; filename="halo-file"; filename*=UTF-8''${filename}`).send(file.data);
+  });
   server.get('/api/runs/:id', async (request) => {
     const { id: runId } = routeId.parse(request.params);
     return runtime.view(required(store.getRun(runId)));
@@ -139,7 +152,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     if (previous.status !== 'failed' && previous.status !== 'cancelled') throw new HttpError(409, '此任务当前无法重试。');
     const { key } = keyed.parse(request.body);
     const item = store.createRun({
-      threadId: previous.threadId, prompt: previous.prompt, requestKey: key, trigger: 'manual', retryOf: previousId,
+      threadId: previous.threadId, prompt: previous.prompt, requestKey: key, trigger: 'manual', retryOf: previousId, files: store.filesForRun(previousId),
     });
     void runtime.tick();
     return reply.code(202).send(run.parse(item));

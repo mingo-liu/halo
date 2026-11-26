@@ -3,11 +3,13 @@ import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 import { z } from 'zod';
 import {
-  approval, artifact, inboxItem, isTerminal, note, preferences, run, schedule, source, thread,
+  approval, artifact, attachment, inboxItem, isTerminal, note, preferences, run, schedule, source, thread,
 } from '../../packages/contracts/index.ts';
 import type { Artifact, Preferences, Run, RunStatus, Schedule, ScheduleInput, Source, ThreadUpdate } from '../../packages/contracts/index.ts';
 import { HttpError, required } from './errors.ts';
 import { nextOccurrence } from './schedules.ts';
+import type { ParsedFile } from './attachments.ts';
+import { documentContent } from './attachments.ts';
 
 const active = "('queued', 'running', 'waiting_approval')";
 const sqlBoolean = z.union([z.literal(0), z.literal(1)]).transform(Boolean);
@@ -24,6 +26,10 @@ const scheduleRow = schedule.omit({ period: true }).extend({
 const inboxRow = inboxItem.extend({ read: sqlBoolean });
 const jsonSources = z.string().transform((value) => source.array().parse(JSON.parse(value)));
 const artifactRow = artifact.extend({ sources: jsonSources });
+const fileRow = attachment.extend({
+  runId: z.uuid(), threadId: z.uuid(), data: z.instanceof(Uint8Array).transform((value) => Buffer.from(value)), text: z.string(), digest: z.string(),
+  pdfScanPages: z.string().transform((value) => documentContent.shape.pdfScanPages.parse(JSON.parse(value))),
+});
 const receipt = z.object({ result: z.string() });
 export type StoredRun = z.infer<typeof runRow>;
 export type StoredApproval = z.infer<typeof approvalRow>;
@@ -35,6 +41,7 @@ type RunDraft = {
   trigger: Run['trigger'];
   retryOf?: string;
   scheduleId?: string;
+  files?: ParsedFile[];
 };
 
 const schema = `
@@ -51,6 +58,12 @@ const schema = `
     error TEXT, retryOf TEXT REFERENCES runs(id), scheduleId TEXT, firstEntry INTEGER, lastEntry INTEGER
   ) STRICT;
   CREATE UNIQUE INDEX IF NOT EXISTS runs_one_active_thread ON runs(threadId) WHERE status IN ${active};
+  CREATE TABLE IF NOT EXISTS attachments (
+    id TEXT PRIMARY KEY, runId TEXT NOT NULL REFERENCES runs(id), name TEXT NOT NULL,
+    mediaType TEXT NOT NULL, size INTEGER NOT NULL, data BLOB NOT NULL, text TEXT NOT NULL, digest TEXT NOT NULL,
+    pdfScanPages TEXT NOT NULL DEFAULT '[]'
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS attachments_run ON attachments(runId);
   CREATE TABLE IF NOT EXISTS schedules (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, prompt TEXT NOT NULL, time TEXT NOT NULL,
     cadence TEXT NOT NULL, weekday INTEGER, timezone TEXT NOT NULL, enabled INTEGER NOT NULL, nextRunAt INTEGER
@@ -96,6 +109,10 @@ export class Store {
     this.#db = new DatabaseSync(path);
     this.#db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;');
     this.#db.exec(schema);
+    const fileColumns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(attachments)').all());
+    if (!fileColumns.some(({ name }) => name === 'pdfScanPages')) {
+      this.#db.exec("ALTER TABLE attachments ADD COLUMN pdfScanPages TEXT NOT NULL DEFAULT '[]'");
+    }
     const columns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(threads)').all());
     for (const column of ['pinned', 'archived']) {
       if (!columns.some(({ name }) => name === column)) {
@@ -159,6 +176,7 @@ export class Store {
       this.#db.prepare(`DELETE FROM artifacts WHERE runId IN (${runs})`).run(id);
       this.#db.prepare(`DELETE FROM tool_receipts WHERE taskId IN (SELECT taskId FROM tool_budget WHERE runId IN (${runs}))`).run(id);
       this.#db.prepare(`DELETE FROM tool_budget WHERE runId IN (${runs})`).run(id);
+      this.#db.prepare(`DELETE FROM attachments WHERE runId IN (${runs})`).run(id);
       this.#db.prepare(`UPDATE runs SET retryOf = NULL WHERE retryOf IN (${runs})`).run(id);
       this.#db.prepare('DELETE FROM runs WHERE threadId = ?').run(id);
       this.#db.prepare('DELETE FROM threads WHERE id = ?').run(id);
@@ -167,6 +185,12 @@ export class Store {
 
   listRuns() { return this.#all(runRow, 'SELECT * FROM runs ORDER BY createdAt DESC LIMIT 200'); }
   getRun(id: string) { return this.#one(runRow, 'SELECT * FROM runs WHERE id = ?', id); }
+  filesForRun(runId: string) {
+    return this.#all(fileRow, 'SELECT a.*, r.threadId FROM attachments a JOIN runs r ON r.id = a.runId WHERE a.runId = ? ORDER BY a.rowid', runId);
+  }
+  getFile(id: string) {
+    return this.#one(fileRow, 'SELECT a.*, r.threadId FROM attachments a JOIN runs r ON r.id = a.runId WHERE a.id = ?', id);
+  }
   activeByPiId(piId: number) {
     return this.#one(runRow, `SELECT r.* FROM runs r JOIN threads t ON t.id = r.threadId
       WHERE t.piId = ? AND r.status IN ${active}`, piId);
@@ -179,7 +203,8 @@ export class Store {
     if (existing) {
       if (existing.prompt !== draft.prompt || (draft.threadId && existing.threadId !== draft.threadId)
         || existing.trigger !== draft.trigger || existing.retryOf !== (draft.retryOf ?? null)
-        || existing.scheduleId !== (draft.scheduleId ?? null)) {
+        || existing.scheduleId !== (draft.scheduleId ?? null)
+        || JSON.stringify(this.filesForRun(existing.id).map(({ name, digest }) => ({ name, digest }))) !== JSON.stringify((draft.files ?? []).map(({ name, digest }) => ({ name, digest })))) {
         throw new HttpError(409, '此提交标识已用于另一项任务。');
       }
       return existing;
@@ -194,6 +219,10 @@ export class Store {
       (id, threadId, prompt, requestKey, status, trigger, createdAt, updatedAt, retryOf, scheduleId)
       VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)`)
       .run(id, threadId, draft.prompt, draft.requestKey, draft.trigger, now, now, draft.retryOf ?? null, draft.scheduleId ?? null);
+    for (const file of draft.files ?? []) {
+      this.#db.prepare('INSERT INTO attachments (id, runId, name, mediaType, size, data, text, digest, pdfScanPages) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(randomUUID(), id, file.name, file.mediaType, file.size, file.data, file.text, file.digest, JSON.stringify(file.pdfScanPages));
+    }
     this.#db.prepare('UPDATE threads SET updatedAt = ? WHERE id = ?').run(now, threadId);
     return required(this.getRun(id));
   }

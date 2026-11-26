@@ -14,6 +14,14 @@ npm start
 
 打开 http://127.0.0.1:8788，直接进入个人工作台，无需登录。默认使用真实模型。把报告存为笔记后，可在设置里复制笔记编号，在对话中输入 `更新笔记 <编号> <新内容>`，再从任务页或收件箱审批。
 
+输入框左侧的“＋”支持添加 PDF、Word（DOCX）、UTF-8 文本/代码和 PNG、JPEG、WebP、GIF 图片；可以只发送附件。每条消息最多 5 个文件，单个文件不超过 5 MB，总计不超过 20 MB。PDF 最多 500 页，提取后的文档文字最多 100 万字符，较长文件可由 Halo 分段读取。附件随消息保存在 `app.sqlite`，可从消息卡片下载，删除会话时一并清理，现有数据库备份也会包含附件。
+
+普通文字、代码、DOCX 和 PDF 正文由 Halo 后端提取并保存，模型通过 `read_attachment` 分段读取。PDF 会记录未提取到文字的页码（可能是扫描页，也可能是空白页），Agent 通过 `analyze_pdf` 将原始 PDF 发给供应商分析。需要分析 PDF 图表、图片或布局时，即使已有正文，也使用这个工具；可直接提问“分析附件第 2 页的图表”。供应商返回的是针对问题的分析，不会替换 Halo 保存的提取文字。解析失败或超出供应商限制时会说明，无法读取的视觉内容不会当作已读取。DOCX 的本地解析仅含文字，需要查看其中图片或图表时请改传 PDF 或图片。
+
+PDF 分析沿用当前模型、API 地址和密钥，独立调用 `/responses`，因此供应商或代理必须支持 Responses API 的 PDF 文件输入，普通聊天仍可使用 Chat Completions。OpenAI 兼容接口直接接收内联 PDF；DeepSeek 官方的 `deepseek-flash` 先通过 Files API 做图文混排解析，再引用文件编号。DeepSeek 文件设置 1 小时有效期，分析结束后请求删除；取消或清理失败时仍依赖有效期清除。演示模式不调用供应商分析 PDF。独立 PDF 分析和上传解析费用以供应商账单为准，目前不计入主会话的 token 统计。[OpenAI 文件输入](https://developers.openai.com/api/docs/guides/file-inputs)、[DeepSeek 文件解析](https://api-docs.deepseek.com/zh-cn/guides/document_parsing/)
+
+图片直接交给支持视觉的模型识别，Halo 不先做 OCR。DeepSeek Flash 使用其当前的[原生视觉能力](https://api-docs.deepseek.com/guides/vision/)。使用远程模型时，本地提取的文字仍会发送给供应商；PDF 视觉分析则发送原文件。
+
 接入真实服务时设置 `HALO_DEMO=0` 和 `OPENAI_API_KEY`。`HALO_MODEL` 填写服务支持的模型 ID，默认是 `gpt-6-sol`。用 `OPENAI_BASE_URL` 指定 API 地址，例如 `https://api.openai.com/v1`。默认 `HALO_MODEL_API=responses`，Chat Completions 兼容服务设置为 `HALO_MODEL_API=chat-completions`。自定义模型的费用统计仅记录 token 用量，金额需以供应商账单为准。网页搜索通过同一模型服务的 `/responses` 接口执行，服务需要支持搜索工具并返回来源。默认使用原生 `web_search` 工具。 [OpenAI 网页搜索文档](https://developers.openai.com/api/docs/guides/tools-web-search)
 
 DeepSeek 官方 API 使用 `OPENAI_BASE_URL=https://api.deepseek.com`、`HALO_MODEL=deepseek-flash` 和 `HALO_MODEL_API=chat-completions`。Halo 会为该服务和模型自动声明 `deepseek_web_search` 与 `deepseek_read_url`，普通对话仍使用配置的 Chat Completions 接口。DeepSeek Flash 的联网工具由服务端模型决定是否调用；Halo 仍要求返回已完成的工具调用及公开来源，才视为搜索成功。此适配按官方域名和模型 ID 识别；代理服务需支持默认的 `web_search` 协议。[DeepSeek 联网工具文档](https://api-docs.deepseek.com/guides/web_tools/)

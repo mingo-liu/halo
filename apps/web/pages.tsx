@@ -4,11 +4,12 @@ import type { FormEvent, KeyboardEvent } from 'react';
 import {
   history, isTerminal, note, preferences, run, schedule, scheduleInput, thread,
 } from '../../packages/contracts/index.ts';
-import type { History, InboxItem, Note, Preferences, Run, Schedule, Thread, TimelineItem } from '../../packages/contracts/index.ts';
+import type { Attachment, History, InboxItem, Note, Preferences, Run, Schedule, Thread, TimelineItem } from '../../packages/contracts/index.ts';
 import { api, errorMessage, success } from './api.ts';
 import { Link, navigate } from './navigation.tsx';
 import { RunControls, RunSummary, Timeline, useRunView } from './run-view.tsx';
 import { Blank, dateText, Markdown, Notice, PageTitle, Status } from './ui.tsx';
+import { encodeFile, FilePicker } from './file-picker.tsx';
 
 const activeStatus = (run: Run) => !isTerminal(run.status);
 const triggerNames: Record<Run['trigger'], string> = { manual: '对话', schedule: '定时', trial: '试跑' };
@@ -25,11 +26,13 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
   const latest = selected && runs.find((item) => item.threadId === selected.id);
   const [localRun, setLocalRun] = useState<Run>();
   const [message, setMessage] = useState('');
+  const [files, setFiles] = useState<File[]>([]);
+  const [preparingFiles, setPreparingFiles] = useState(false);
   const [state, setState] = useState<History>({ items: [], cursor: null });
   const [sending, setSending] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [error, setError] = useState('');
-  const pending = useRef<{ text: string; key: string; threadId: string }>(undefined);
+  const pending = useRef<{ text: string; key: string; threadId: string; files: File[] }>(undefined);
   const conversation = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const composerLayer = useRef<HTMLDivElement>(null);
@@ -60,24 +63,25 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const text = message.trim();
-    if (!text || sending || busy) return;
+    const text = message.trim() || (files.length ? '请阅读上传的文件。' : '');
+    if (!text || sending || busy || preparingFiles) return;
     setSending(true);
     setError('');
     try {
-      if (pending.current?.text !== text) {
+      if (pending.current?.text !== text || pending.current.files.length !== files.length || pending.current.files.some((file, index) => file !== files[index])) {
         const target = selected ?? await api('/threads', thread, {
-          method: 'POST', body: { title: [...text].slice(0, 42).join('') },
+          method: 'POST', body: { title: [...(message.trim() || files[0]?.name || text)].slice(0, 42).join('') },
         });
-        pending.current = { text, key: crypto.randomUUID(), threadId: target.id };
+        pending.current = { text, key: crypto.randomUUID(), threadId: target.id, files };
       }
       const submission = pending.current;
       const item = await api(`/threads/${submission.threadId}/runs`, run, {
-        method: 'POST', body: { key: submission.key, prompt: text },
+        method: 'POST', body: { key: submission.key, prompt: text, files: await Promise.all(files.map(encodeFile)) },
       });
       setLocalRun(item);
       pending.current = undefined;
       setMessage('');
+      setFiles([]);
       refresh();
       if (!selected) navigate(`/?thread=${submission.threadId}`);
     } catch (cause) { setError(errorMessage(cause)); }
@@ -87,7 +91,7 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
   function sendOnEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key !== 'Enter' || event.shiftKey) return;
     event.preventDefault();
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.repeat || sending || busy || !message.trim()) return;
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.repeat || sending || busy || preparingFiles || (!message.trim() && !files.length)) return;
     event.currentTarget.form?.requestSubmit();
   }
 
@@ -112,9 +116,10 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
   }, [selected?.id, current?.id]);
   if (!selected && !current) return <div className="chat chat-home">
     <form className="composer" onSubmit={(event) => void submit(event)}>
+      <FilePicker files={files} onChange={setFiles} onError={setError} disabled={sending} />
       <label className="sr-only" htmlFor="message">任务内容</label>
-      <textarea id="message" rows={1} placeholder="描述你的任务…" value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={sendOnEnter} maxLength={12000} required />
-      <div className="composer-bottom"><button className="icon-button primary" type="submit" disabled={!message.trim() || sending} aria-label="提交任务"><ArrowUp size={20} aria-hidden /></button></div>
+      <textarea id="message" rows={1} placeholder="描述你的任务…" value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={sendOnEnter} maxLength={12000} required={!files.length} disabled={sending} />
+      <div className="composer-bottom"><button className="icon-button primary" type="submit" disabled={(!message.trim() && !files.length) || sending} aria-label="提交任务"><ArrowUp size={20} aria-hidden /></button></div>
     </form>
     <Notice error={error} />
   </div>;
@@ -125,9 +130,23 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
       followBottom.current = area.scrollHeight - area.scrollTop - area.clientHeight < 80;
     }}>
       {state.cursor && <button className="button subtle" disabled={loadingEarlier} onClick={() => void loadEarlier()}>加载较早消息</button>}
-      <Timeline items={messages} partial={view?.partial ?? ''} onEdit={(text) => {
+      <Timeline items={messages} partial={view?.partial ?? ''} onEdit={async (text, attachments: Attachment[] = []) => {
+        if (sending || preparingFiles) return;
+        setError('');
         setMessage(text);
+        setFiles([]);
         composer.current?.focus();
+        if (!attachments.length) return;
+        setPreparingFiles(true);
+        try {
+          const originals = await Promise.all(attachments.map(async (file) => {
+            const response = await fetch(`/api/attachments/${file.id}`);
+            if (!response.ok) throw new Error('Attachment unavailable');
+            return new File([await response.blob()], file.name, { type: file.mediaType });
+          }));
+          setFiles(originals);
+        } catch { setError('无法加载原消息的附件，请重新添加后发送。'); }
+        finally { setPreparingFiles(false); requestAnimationFrame(() => composer.current?.focus()); }
       }} />
       {waiting && <div className="typing-indicator" role="status">
         <span className="sr-only">{connection === 'reconnecting' ? '正在重新连接任务进度…' : 'Halo 正在回复…'}</span>
@@ -139,11 +158,13 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
     </div>
     <div className="composer-layer" ref={composerLayer}>
     <form className="composer followup" onSubmit={(event) => void submit(event)}>
+      {preparingFiles && <p className="attachment-upload-status" role="status">正在准备原消息附件…</p>}
+      <FilePicker files={files} onChange={setFiles} onError={setError} disabled={sending || preparingFiles} />
       <label className="sr-only" htmlFor="followup">追问内容</label>
-      <textarea ref={composer} id="followup" placeholder={busy ? '可以先写下追问，当前任务结束后发送…' : '继续追问'} value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={sendOnEnter} maxLength={12000} required />
+      <textarea ref={composer} id="followup" placeholder={busy ? '可以先写下追问，当前任务结束后发送…' : '继续追问'} value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={sendOnEnter} maxLength={12000} required={!files.length} disabled={sending || preparingFiles} />
       <div className="composer-bottom"><span>{busy ? '等待当前任务结束' : '发送到当前会话'}</span>
         {busy && current ? <RunControls item={view?.run ?? current} refresh={refresh} compact />
-          : <button className="icon-button primary" type="submit" disabled={!message.trim() || sending} aria-label="发送追问"><ArrowUp size={20} aria-hidden /></button>}
+          : <button className="icon-button primary" type="submit" disabled={(!message.trim() && !files.length) || sending || preparingFiles} aria-label="发送追问"><ArrowUp size={20} aria-hidden /></button>}
       </div>
     </form>
     <Notice error={error || viewError} />
