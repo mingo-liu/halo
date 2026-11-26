@@ -1,11 +1,12 @@
-import { Bell, CalendarClock, CheckCheck, CheckCircle2, CircleUserRound, ListTodo, Menu, MessageSquare, PanelRight, Plus, Search, Settings as SettingsIcon, X } from 'lucide-react';
+import { Archive, Bell, CalendarClock, CheckCheck, CheckCircle2, CircleUserRound, ListTodo, Menu, MessageSquare, PanelRight, Plus, Search, Settings as SettingsIcon, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { inboxItem, preferences } from '../../packages/contracts/index.ts';
+import { inboxItem, isTerminal, preferences } from '../../packages/contracts/index.ts';
 import type { InboxItem, Note, Preferences, Run, Schedule, Thread } from '../../packages/contracts/index.ts';
 import { api, appConfig, errorMessage } from './api.ts';
 import { Link, navigate, useLocation } from './navigation.tsx';
 import { Chat, Inbox, Schedules, Settings, Tasks, schemas } from './pages.tsx';
+import { ThreadItem } from './thread-item.tsx';
 import { dateText, Mark, Notice, statusNames } from './ui.tsx';
 import './styles.css';
 
@@ -26,6 +27,7 @@ function Workspace({ demo }: { demo: boolean }) {
   const [error, setError] = useState('');
   const [prefsLoaded, setPrefsLoaded] = useState(false);
   const [query, setQuery] = useState('');
+  const [showArchived, setShowArchived] = useState(false);
   const [mobileThreads, setMobileThreads] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [contextTab, setContextTab] = useState<'activity' | 'notes'>('activity');
@@ -58,7 +60,7 @@ function Workspace({ demo }: { demo: boolean }) {
   const itemFrom = data.runs.find((item) => item.id === url.searchParams.get('from'));
   const page = nav.find((item) => item.href === url.pathname);
 
-  const threads = data.threads.filter((item) => item.title.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
+  const threads = data.threads.filter((item) => item.archived === showArchived && item.title.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
   const recent = (thread ? data.runs.filter((item) => item.threadId === thread.id) : data.runs).slice(0, 8);
   const goTo = (path: string) => { setMobileThreads(false); setContextOpen(false); navigate(path); };
 
@@ -83,16 +85,18 @@ function Workspace({ demo }: { demo: boolean }) {
         <input placeholder="搜索对话" type="search" value={query} onChange={(event) => setQuery(event.target.value)} />
       </label>
       <Link href="/" className={`main-chat${!threadId && url.pathname === '/' ? ' selected' : ''}`} onClick={() => setMobileThreads(false)}>
-        <MessageSquare size={17} strokeWidth={1.6} aria-hidden />新对话<Plus size={17} aria-hidden />
+        <MessageSquare size={17} strokeWidth={1.6} aria-hidden />新对话
       </Link>
       <div className="sidebar-history">
-        <div className="history-heading"><h2>最近对话</h2></div>
-        {threads.length === 0 ? <p>{query ? '没有匹配的对话' : '从一条消息开始。'}</p> : <ul>{threads.map((item) => <li key={item.id}>
-          <Link title={item.title} href={`/?thread=${item.id}`} onClick={() => setMobileThreads(false)}
-            aria-current={threadId === item.id && url.pathname === '/' ? 'page' : undefined}>
-            <span>{item.title}</span><small>{dateText(item.updatedAt)}</small>
-          </Link>
-        </li>)}</ul>}
+        <div className="history-heading"><h2>{showArchived ? '已归档对话' : '最近对话'}</h2>
+          <button type="button" className="history-toggle" aria-pressed={showArchived} onClick={() => setShowArchived(!showArchived)}><Archive size={13} aria-hidden />{showArchived ? '返回最近' : '已归档'}</button>
+        </div>
+        {threads.length === 0 ? <p>{query ? '没有匹配的对话' : showArchived ? '没有已归档的对话。' : '从一条消息开始。'}</p> : <ul>{threads.map((item) => <ThreadItem key={item.id}
+          item={item} selected={threadId === item.id && url.pathname === '/'} running={data.runs.some((run) => run.threadId === item.id && !isTerminal(run.status))}
+          onSelect={() => setMobileThreads(false)} onChanged={async (hidden) => {
+            if (hidden && threadId === item.id) navigate('/');
+            await refresh();
+          }} />)}</ul>}
       </div>
     </aside>
     <main id="main" tabIndex={-1} className="main">

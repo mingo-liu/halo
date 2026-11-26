@@ -5,14 +5,14 @@ import { z } from 'zod';
 import {
   approval, artifact, inboxItem, isTerminal, note, preferences, run, schedule, source, thread,
 } from '../../packages/contracts/index.ts';
-import type { Artifact, Preferences, Run, RunStatus, Schedule, ScheduleInput, Source } from '../../packages/contracts/index.ts';
+import type { Artifact, Preferences, Run, RunStatus, Schedule, ScheduleInput, Source, ThreadUpdate } from '../../packages/contracts/index.ts';
 import { HttpError, required } from './errors.ts';
 import { nextOccurrence } from './schedules.ts';
 
 const active = "('queued', 'running', 'waiting_approval')";
 const sqlBoolean = z.union([z.literal(0), z.literal(1)]).transform(Boolean);
 const sqliteId = z.number().int().positive().nullable();
-const threadRow = thread.extend({ piId: sqliteId });
+const threadRow = thread.extend({ piId: sqliteId, pinned: sqlBoolean, archived: sqlBoolean });
 const runRow = run.extend({
   cancelRequested: sqlBoolean, submissionId: sqliteId, startedAt: z.number().nullable(), requestKey: z.string(),
   scheduleId: z.string().nullable(), firstEntry: sqliteId, lastEntry: sqliteId,
@@ -40,7 +40,8 @@ type RunDraft = {
 const schema = `
   CREATE TABLE IF NOT EXISTS threads (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, createdAt INTEGER NOT NULL,
-    updatedAt INTEGER NOT NULL, piId INTEGER UNIQUE
+    updatedAt INTEGER NOT NULL, piId INTEGER UNIQUE,
+    pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0
   ) STRICT;
   CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY, threadId TEXT NOT NULL REFERENCES threads(id),
@@ -95,6 +96,12 @@ export class Store {
     this.#db = new DatabaseSync(path);
     this.#db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;');
     this.#db.exec(schema);
+    const columns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(threads)').all());
+    for (const column of ['pinned', 'archived']) {
+      if (!columns.some(({ name }) => name === column)) {
+        this.#db.exec(`ALTER TABLE threads ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
+      }
+    }
   }
 
   close(): void { this.#db.close(); }
@@ -120,16 +127,42 @@ export class Store {
     }
   }
 
-  listThreads() { return this.#all(thread, 'SELECT * FROM threads ORDER BY updatedAt DESC'); }
+  listThreads() { return this.#all(threadRow, 'SELECT * FROM threads ORDER BY pinned DESC, updatedAt DESC').map((item) => thread.parse(item)); }
   getThread(id: string) { return this.#one(threadRow, 'SELECT * FROM threads WHERE id = ?', id); }
   setConversation(threadId: string, piId: number) {
     this.#db.prepare('UPDATE threads SET piId = ? WHERE id = ?').run(piId, threadId);
   }
   createThread(title: string, at = Date.now()) {
-    const result = { id: randomUUID(), title, createdAt: at, updatedAt: at };
+    const result = { id: randomUUID(), title, createdAt: at, updatedAt: at, pinned: false, archived: false };
     this.#db.prepare('INSERT INTO threads (id, title, createdAt, updatedAt) VALUES (?, ?, ?, ?)')
       .run(result.id, result.title, at, at);
     return result;
+  }
+
+  updateThread(id: string, input: ThreadUpdate) {
+    const previous = required(this.getThread(id));
+    this.#db.prepare('UPDATE threads SET title = ?, pinned = ?, archived = ? WHERE id = ?')
+      .run(input.title ?? previous.title, +(input.pinned ?? previous.pinned), +(input.archived ?? previous.archived), id);
+    return thread.parse(required(this.getThread(id)));
+  }
+
+  deleteThread(id: string): void {
+    this.#transaction(() => {
+      required(this.getThread(id));
+      if (this.#db.prepare(`SELECT 1 FROM runs WHERE threadId = ? AND status IN ${active}`).get(id)) {
+        throw new HttpError(409, '请先停止这个会话中正在执行的任务，再删除对话。');
+      }
+      const runs = 'SELECT id FROM runs WHERE threadId = ?';
+      this.#db.prepare(`DELETE FROM inbox WHERE runId IN (${runs})`).run(id);
+      this.#db.prepare(`DELETE FROM approvals WHERE runId IN (${runs})`).run(id);
+      this.#db.prepare(`DELETE FROM sources WHERE runId IN (${runs})`).run(id);
+      this.#db.prepare(`DELETE FROM artifacts WHERE runId IN (${runs})`).run(id);
+      this.#db.prepare(`DELETE FROM tool_receipts WHERE taskId IN (SELECT taskId FROM tool_budget WHERE runId IN (${runs}))`).run(id);
+      this.#db.prepare(`DELETE FROM tool_budget WHERE runId IN (${runs})`).run(id);
+      this.#db.prepare(`UPDATE runs SET retryOf = NULL WHERE retryOf IN (${runs})`).run(id);
+      this.#db.prepare('DELETE FROM runs WHERE threadId = ?').run(id);
+      this.#db.prepare('DELETE FROM threads WHERE id = ?').run(id);
+    });
   }
 
   listRuns() { return this.#all(runRow, 'SELECT * FROM runs ORDER BY createdAt DESC LIMIT 200'); }

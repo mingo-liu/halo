@@ -22,6 +22,8 @@ DeepSeek 官方 API 使用 `OPENAI_BASE_URL=https://api.deepseek.com`、`HALO_MO
 
 每次任务开始时，Halo 都会向模型提供服务器当前时间、时区、本地日期和星期，供日期与时间问题直接使用；同一会话的新任务也会刷新时间。默认时区跟随服务器运行环境，可通过 `TZ` 环境变量配置，例如 `TZ=Asia/Singapore`。
 
+最近对话右侧的菜单支持置顶、重命名、归档和删除。通过侧栏的“已归档”入口查看或恢复归档对话。删除需确认，并要求先停止该会话的活跃任务；删除会清理 Halo 中的会话、相关任务和报告，保留已存为笔记的内容。Pi Durable 当前没有逐会话清除接口，其底层运行日志仍保留在 `pi.sqlite` 中。
+
 开发时可分别运行 `npm run dev` 和 `npm run dev:web`，通过 Vite 的开发地址打开网页。运行 `npm run check` 和 `npm test` 验证类型、接口和任务恢复。
 
 ## 单机部署与备份

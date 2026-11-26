@@ -7,7 +7,7 @@ import fastifyStatic from '@fastify/static';
 import { z } from 'zod';
 import type { ConversationView, ConversationWatch } from '@earendil-works/pi-durable';
 import {
-  approval, id, isTerminal, preferences, prompt, run, scheduleInput, title,
+  approval, id, isTerminal, preferences, prompt, run, scheduleInput, threadUpdate, title,
 } from '../../packages/contracts/index.ts';
 import type { Config } from './config.ts';
 import { acquireDataLock } from './data-lock.ts';
@@ -101,6 +101,13 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   server.post('/api/threads', async (request, reply) => {
     const input = z.object({ title }).parse(request.body);
     return reply.code(201).send(store.createThread(input.title));
+  });
+  server.patch('/api/threads/:id', async (request) => {
+    return store.updateThread(routeId.parse(request.params).id, threadUpdate.parse(request.body));
+  });
+  server.delete('/api/threads/:id', async (request) => {
+    store.deleteThread(routeId.parse(request.params).id);
+    return empty;
   });
   server.post('/api/threads/:id/runs', async (request, reply) => {
     const { id: threadId } = routeId.parse(request.params);

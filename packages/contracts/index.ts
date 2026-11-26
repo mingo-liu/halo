@@ -10,7 +10,13 @@ export function isTerminal(status: RunStatus): boolean {
   return status === 'succeeded' || status === 'failed' || status === 'cancelled';
 }
 
-export const thread = z.object({ id, title, createdAt: z.number(), updatedAt: z.number() });
+export const thread = z.object({
+  id, title, createdAt: z.number(), updatedAt: z.number(),
+  pinned: z.boolean().default(false), archived: z.boolean().default(false),
+});
+export const threadUpdate = z.object({
+  title: title.optional(), pinned: z.boolean().optional(), archived: z.boolean().optional(),
+}).strict().refine((value) => Object.keys(value).length > 0, '请选择要修改的会话属性。');
 export const run = z.object({
   id, threadId: id, prompt, status: runStatus, createdAt: z.number(), updatedAt: z.number(),
   cancelRequested: z.boolean(), error: z.string().nullable(), retryOf: id.nullable(),
@@ -56,6 +62,7 @@ export const runView = z.object({
 });
 
 export type Thread = z.infer<typeof thread>;
+export type ThreadUpdate = z.infer<typeof threadUpdate>;
 export type Run = z.infer<typeof run>;
 export type Source = z.infer<typeof source>;
 export type Artifact = z.infer<typeof artifact>;
