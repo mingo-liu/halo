@@ -5,7 +5,9 @@ import { accessRequest, inboxItem, isTerminal, preferences } from '../../package
 import type { AccessRequest, InboxItem, Note, Preferences, Run, Schedule, Thread } from '../../packages/contracts/index.ts';
 import { api, appConfig, errorMessage } from './api.ts';
 import { Link, navigate, useLocation } from './navigation.tsx';
-import { Chat, Inbox, Schedules, Settings, Tasks, schemas } from './pages.tsx';
+import { Chat, Inbox, Schedules, Tasks, schemas } from './pages.tsx';
+import { SettingsDialog } from './settings-dialog.tsx';
+import type { SettingsSection } from './settings-dialog.tsx';
 import { ThreadItem } from './thread-item.tsx';
 import { dateText, Mark, Notice, statusNames } from './ui.tsx';
 import './styles.css';
@@ -40,6 +42,13 @@ function Workspace({ demo }: { demo: boolean }) {
   const [contextOpen, setContextOpen] = useState(false);
   const [contextTab, setContextTab] = useState<'activity' | 'notes'>('activity');
   const [keyboardFocus, setKeyboardFocus] = useState(true);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>();
+  useEffect(() => { setSettingsSection(undefined); }, [url.pathname, url.search]);
+  function openSettings(section: SettingsSection = 'general') {
+    setMobileThreads(false);
+    setContextOpen(false);
+    setSettingsSection(section);
+  }
   const refresh = useCallback(async (signal?: AbortSignal) => {
     try {
       const [threads, runs, inbox, schedules, notes, prefs, requests] = await Promise.all([
@@ -81,13 +90,15 @@ function Workspace({ demo }: { demo: boolean }) {
     <aside className="nav-rail">
       <Link href="/" className="rail-brand" aria-label="Halo 首页"><Mark /><span className="rail-brand-name">Halo</span></Link>
       <nav aria-label="工作台导航">
-        {nav.map(({ href, title, icon: Icon }) => <Link key={href} href={href} title={title} aria-label={title}
+        {nav.map(({ href, title, icon: Icon }) => href === '/settings'
+          ? <button key={href} type="button" title={title} aria-label={title} aria-haspopup="dialog" onClick={() => openSettings()}><Icon size={21} strokeWidth={1.7} aria-hidden /></button>
+          : <Link key={href} href={href} title={title} aria-label={title}
           aria-current={url.pathname === href ? 'page' : undefined} onClick={() => { setMobileThreads(false); setContextOpen(false); }}>
           <Icon size={21} strokeWidth={1.7} aria-hidden />{href === '/inbox' && unread > 0 && <span className="rail-count">{unread}</span>}
         </Link>)}
       </nav>
       <Link className="rail-new" href="/" title="新对话" aria-label="新对话"><Plus size={22} aria-hidden /></Link>
-      <Link className="rail-account" href="/settings" aria-label="个人设置" title="个人设置"><CircleUserRound size={23} strokeWidth={1.5} aria-hidden /></Link>
+      <button type="button" className="rail-account" aria-label="个人设置" title="个人设置" aria-haspopup="dialog" onClick={() => openSettings()}><CircleUserRound size={23} strokeWidth={1.5} aria-hidden /></button>
     </aside>
     <aside className="sidebar" aria-label="会话列表">
       <div className="thread-heading">
@@ -127,9 +138,6 @@ function Workspace({ demo }: { demo: boolean }) {
         {url.pathname === '/runs' ? <Tasks runs={data.runs} selected={url.searchParams.get('run') ?? undefined} refresh={reload} />
           : url.pathname === '/inbox' ? <Inbox items={data.inbox} runs={data.runs} requests={data.requests} refresh={reload} />
           : url.pathname === '/schedules' ? <Schedules items={data.schedules} origin={itemFrom} refresh={reload} />
-          : url.pathname === '/settings' ? (prefsLoaded
-            ? <Settings value={data.prefs} notes={data.notes} requests={data.requests} refresh={reload} />
-            : <p className="loading" role="status">正在加载设置…</p>)
           : threadId && !thread && !prefsLoaded ? <p className="loading" role="status">正在加载对话…</p>
           : <Chat key={threadId ?? 'new'} selected={thread} runs={data.runs} refresh={reload} />}
       </div>
@@ -153,13 +161,16 @@ function Workspace({ demo }: { demo: boolean }) {
             <span><strong>{item.prompt}</strong><small>{statusNames[item.status]} · {dateText(item.updatedAt)}</small></span>
           </button>)}
         </section>
-      </> : <section className="context-section context-scroll"><div className="context-heading"><h3>个人笔记</h3><Link href="/settings" onClick={() => setContextOpen(false)}>查看全部</Link></div>
-        {data.notes.length === 0 ? <p className="context-empty-text">将任务报告存为笔记，方便下次使用。</p> : data.notes.slice(0, 8).map((item) => <button className="context-item" key={item.id} onClick={() => goTo('/settings')}>
+      </> : <section className="context-section context-scroll"><div className="context-heading"><h3>个人笔记</h3><Link href="/settings" onClick={(event) => { event.preventDefault(); openSettings('notes'); }}>查看全部</Link></div>
+        {data.notes.length === 0 ? <p className="context-empty-text">将任务报告存为笔记，方便下次使用。</p> : data.notes.slice(0, 8).map((item) => <button className="context-item" key={item.id} onClick={() => openSettings('notes')}>
           <span className="context-icon"><CheckCheck size={18} aria-hidden /></span><span><strong>{item.title}</strong><small>{dateText(item.updatedAt)}</small></span>
         </button>)}
       </section>}
     </aside>
     {(mobileThreads || contextOpen) && <button className="panel-scrim" aria-label="关闭侧栏" onClick={() => { setMobileThreads(false); setContextOpen(false); }} />}
+    {(settingsSection !== undefined || url.pathname === '/settings') && <SettingsDialog initialSection={settingsSection ?? 'general'}
+      value={data.prefs} notes={data.notes} requests={data.requests} loaded={prefsLoaded} loadError={error} refresh={reload}
+      onClose={() => { setSettingsSection(undefined); if (url.pathname === '/settings') navigate('/'); }} />}
   </div>;
 }
 
