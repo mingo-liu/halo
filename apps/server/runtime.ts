@@ -114,6 +114,7 @@ export class AgentRuntime {
   #timer: ReturnType<typeof setInterval> | undefined;
   #cycle: Promise<void> | undefined;
   #stopping = false;
+  #admissionPaused = false;
 
   constructor(harness: Harness, store: Store, config: Config, report: (error: unknown, runId?: string) => void, onCompletion: (completion: Completion) => void) {
     this.#harness = harness;
@@ -164,8 +165,18 @@ export class AgentRuntime {
     await this.#harness.close(context);
   }
 
+  async pauseAdmission(): Promise<void> {
+    this.#admissionPaused = true;
+    await this.#cycle;
+  }
+
+  resumeAdmission(): void {
+    this.#admissionPaused = false;
+    void this.tick();
+  }
+
   tick(): Promise<void> {
-    if (this.#stopping) return Promise.resolve();
+    if (this.#stopping || this.#admissionPaused) return Promise.resolve();
     if (this.#cycle) return this.#cycle;
     this.#cycle = this.#pump().catch(this.#report).finally(() => { this.#cycle = undefined; });
     return this.#cycle;

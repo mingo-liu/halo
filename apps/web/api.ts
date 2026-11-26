@@ -34,3 +34,18 @@ export async function api<T>(path: string, schema: z.ZodType<T>, options?: {
 export function errorMessage(error: unknown): string {
   return error instanceof ApiError ? error.message : '请求暂时失败，请重试。';
 }
+
+export async function download(path: string, filename: string): Promise<void> {
+  const response = await fetch(`/api${path}`, { headers: { 'x-halo-request': '1' } });
+  if (!response.ok) {
+    const value: unknown = await response.json().catch(() => undefined);
+    const parsed = errorBody.safeParse(value);
+    throw new ApiError(response.status, parsed.success ? parsed.data.error : '下载失败，请稍后重试。');
+  }
+  const url = URL.createObjectURL(await response.blob());
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

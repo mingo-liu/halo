@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { rm } from 'node:fs/promises';
+import { Readable } from 'node:stream';
 import fastify from 'fastify';
 import type { FastifyInstance } from 'fastify';
 import fastifyStatic from '@fastify/static';
@@ -17,6 +19,8 @@ import { Store } from './store.ts';
 import { parseFiles } from './attachments.ts';
 import { modelProvider } from './provider.ts';
 import { GitHubConnector } from './github.ts';
+import { MAX_MEMORY_IMPORT_BYTES, memoryArchive, memoryImport } from '../../packages/contracts/data.ts';
+import { restoreWorkspace, stageWorkspace, WorkspaceRecoveryError } from './data-files.ts';
 
 const clientDirectory = fileURLToPath(new URL('../../dist/web', import.meta.url));
 const routeId = z.object({ id });
@@ -32,26 +36,32 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   let store: Store;
   let runtime: AgentRuntime;
   let github: GitHubConnector;
-  try {
-    store = new Store(join(config.dataDir, 'app.sqlite'));
-    github = new GitHubConnector(store, config.dataDir);
+  async function openWorkspace() {
+    const nextStore = new Store(join(config.dataDir, 'app.sqlite'));
+    const nextGitHub = new GitHubConnector(nextStore, config.dataDir);
     try {
-      runtime = await AgentRuntime.open(store, config, {
+      const nextRuntime = await AgentRuntime.open(nextStore, config, {
         report(error, runId) {
           server.log.warn({ runId, errorType: error instanceof Error ? error.name : 'runtime_report' }, 'Agent runtime event');
         },
         completion(event) { server.log.info(event, 'Agent task finished'); },
-      }, github);
+      }, nextGitHub);
+      return { store: nextStore, runtime: nextRuntime, github: nextGitHub };
     } catch (error) {
-      store.close();
+      nextStore.close();
       throw error;
     }
+  }
+  try {
+    ({ store, runtime, github } = await openWorkspace());
   } catch (error) {
     release();
     throw error;
   }
 
   const streams = new Set<() => void>();
+  const mutations = new Set<string>();
+  let maintenance = false;
   const acceptsImages = config.demo || modelProvider(config).getModels().some((model) => model.input.includes('image'));
   server.addHook('preClose', async () => { for (const stop of streams) stop(); });
   server.addHook('onClose', async () => {
@@ -84,22 +94,43 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     const path = request.url.split('?')[0];
     if (!path?.startsWith('/api/')) return;
     reply.header('cache-control', 'no-store');
+    if (maintenance) throw new HttpError(503, '正在导出或重置工作台，请稍后重试。');
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       const expectedOrigin = config.origin ?? `${request.protocol}://${request.host}`;
       const origin = request.headers.origin;
       if (request.headers['x-halo-request'] !== '1' || (origin !== undefined && origin !== expectedOrigin)) {
         throw new HttpError(403, '请求来源无效。');
       }
+      if (path !== '/api/data/reset') mutations.add(request.id);
     }
   });
+  server.addHook('onResponse', async (request) => { mutations.delete(request.id); });
 
   let healthy = true;
-  void runtime.closed.then((end) => {
-    if (end.kind !== 'failed') return;
-    healthy = false;
-    server.log.error('Agent storage closed after a failure');
-    options.onFatal?.(server);
-  });
+  function watchRuntime(current: AgentRuntime) {
+    void current.closed.then((end) => {
+      if (end.kind !== 'failed') return;
+      healthy = false;
+      server.log.error('Agent storage closed after a failure');
+      options.onFatal?.(server);
+    });
+  }
+  watchRuntime(runtime);
+  async function beginMaintenance() {
+    if (maintenance || mutations.size) throw new HttpError(409, '有数据操作正在处理，请稍后重试。');
+    maintenance = true;
+    await runtime.pauseAdmission();
+    if (store.activeRuns().length) {
+      maintenance = false;
+      runtime.resumeAdmission();
+      throw new HttpError(409, '请先等待或停止所有活跃任务，再导出或重置工作台。');
+    }
+  }
+  function endMaintenance() {
+    if (!healthy) return;
+    maintenance = false;
+    runtime.resumeAdmission();
+  }
   server.get('/health', async (_request, reply) => healthy ? empty : reply.code(503).send({ ok: false }));
   server.get('/api/config', async () => ({ demo: config.demo }));
 
@@ -287,6 +318,90 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     const result = store.decideAccessRequest(routeId.parse(request.params).id, decision);
     void runtime.tick();
     return accessRequest.parse(result);
+  });
+  server.get('/api/data/summary', async () => store.dataSummary());
+  server.get('/api/data/memory', async (_request, reply) => {
+    const data = memoryArchive.safeParse(store.exportMemory());
+    if (!data.success) throw new HttpError(413, '记忆超过单次导入上限，请使用业务数据导出。');
+    const output = JSON.stringify(data.data, null, 2);
+    if (Buffer.byteLength(output) > MAX_MEMORY_IMPORT_BYTES) throw new HttpError(413, '记忆超过 8 MB，请使用业务数据导出。');
+    return reply.type('application/json').header('content-disposition', 'attachment; filename="halo-memory.json"').send(output);
+  });
+  server.post('/api/data/memory', { bodyLimit: MAX_MEMORY_IMPORT_BYTES + 1024 }, async (request) => {
+    const input = memoryImport.parse(request.body);
+    return store.importMemory(input.memory, input.key);
+  });
+  server.get('/api/data/export', async (request, reply) => {
+    if (request.headers['x-halo-request'] !== '1') throw new HttpError(403, '请求来源无效。');
+    await beginMaintenance();
+    let released = false;
+    function releaseExport() {
+      if (released) return;
+      released = true;
+      endMaintenance();
+    }
+    async function* records() {
+      try {
+        yield JSON.stringify({ kind: 'manifest', version: 1, exportedAt: new Date().toISOString(), format: 'halo-ndjson' }) + '\n';
+        for (const record of store.exportRecords()) yield JSON.stringify(record) + '\n';
+        yield JSON.stringify({ kind: 'githubConnection', value: github.status() }) + '\n';
+        for (const item of store.listThreads()) {
+          let before: number | undefined;
+          do {
+            const page = await runtime.history(item.id, before);
+            for (const entry of page.items) yield JSON.stringify({ kind: 'history', threadId: item.id, value: entry }) + '\n';
+            before = page.cursor === null ? undefined : Number(page.cursor);
+          } while (before !== undefined);
+        }
+        yield JSON.stringify({ kind: 'end', completed: true }) + '\n';
+      } finally { releaseExport(); }
+    }
+    const stream = Readable.from(records());
+    stream.once('close', releaseExport);
+    return reply.type('application/x-ndjson').header('content-disposition', 'attachment; filename="halo-data.ndjson"').send(stream);
+  });
+  server.post('/api/data/reset', async (request) => {
+    z.object({ confirmation: z.literal('重置 Halo') }).strict().parse(request.body);
+    await beginMaintenance();
+    let staged: string | undefined;
+    let replacement: Awaited<ReturnType<typeof openWorkspace>> | undefined;
+    try {
+      try {
+        try { await runtime.close(); } finally { store.close(); }
+        staged = await stageWorkspace(config.dataDir);
+        replacement = await openWorkspace();
+        await replacement.runtime.pauseAdmission();
+        await replacement.runtime.start();
+      } catch (error) {
+        if (error instanceof WorkspaceRecoveryError) {
+          healthy = false;
+          server.log.error(error.message);
+          options.onFatal?.(server);
+          throw new HttpError(503, '重置文件恢复失败，服务已停止接收数据操作，请检查数据目录中的 .reset- 文件夹。');
+        }
+        if (replacement) { try { await replacement.runtime.close(); } finally { replacement.store.close(); } }
+        try {
+          if (staged) await restoreWorkspace(config.dataDir, staged);
+          ({ store, runtime, github } = await openWorkspace());
+          await runtime.pauseAdmission();
+          await runtime.start();
+          watchRuntime(runtime);
+        } catch {
+          healthy = false;
+          options.onFatal?.(server);
+          throw new HttpError(503, '重置和恢复启动失败，服务已停止接收数据操作，请检查服务日志和数据目录。');
+        }
+        server.log.error({ errorType: error instanceof Error ? error.name : 'unknown' }, 'Workspace reset rolled back');
+        throw new HttpError(500, '重置失败，原工作台已恢复。');
+      }
+      ({ store, runtime, github } = replacement);
+      watchRuntime(runtime);
+      if (staged) {
+        try { await rm(staged, { recursive: true }); }
+        catch { throw new HttpError(500, '新工作台已启动，但旧数据清理失败，请检查数据目录中的 .reset- 文件夹。'); }
+      }
+      return empty;
+    } finally { endMaintenance(); }
   });
 
   if (existsSync(join(clientDirectory, 'index.html'))) {
