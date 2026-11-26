@@ -1,10 +1,12 @@
 import { ArrowDownToLine, Check, ExternalLink, FileText, RotateCcw, Square, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { approval, isTerminal, note, run, runView } from '../../packages/contracts/index.ts';
 import type { Approval, Run, RunView, TimelineItem } from '../../packages/contracts/index.ts';
 import { api, errorMessage } from './api.ts';
 import { navigate } from './navigation.tsx';
 import { dateText, Markdown, Notice, Status, toolNames } from './ui.tsx';
+import { UserMessage } from './user-message.tsx';
+import { MessageActions } from './message-actions.tsx';
 
 export function useRunView(id: string | undefined) {
   const [view, setView] = useState<RunView>();
@@ -39,13 +41,42 @@ export function useRunView(id: string | undefined) {
   return { view: view?.run.id === id ? view : undefined, connection, error };
 }
 
-export function Timeline({ items, partial }: { items: TimelineItem[]; partial: string }) {
+function AssistantMessage({ text, expanded, toggle }: { text: string; expanded: boolean; toggle: () => void }) {
+  const id = useId();
+  const disclosure = useRef<HTMLButtonElement>(null);
+  return <article className="assistant-message" onKeyDown={(event) => {
+    if (event.key === 'Escape' && expanded) { event.stopPropagation(); disclosure.current?.focus(); toggle(); }
+  }}>
+    <h2 className="sr-only">Halo</h2>
+    <div id={id} className="message assistant" onClick={(event) => {
+      if (!(event.target instanceof Element) || window.getSelection()?.isCollapsed === false) return;
+      const control = event.target.closest('a, button, input, textarea, select, summary, [tabindex]');
+      if (control && event.currentTarget.contains(control)) return;
+      toggle();
+    }}><Markdown>{text}</Markdown></div>
+    <button ref={disclosure} type="button" className="sr-only message-disclosure" aria-expanded={expanded} aria-controls={`${id}-actions`} onClick={toggle}>Halo 回复操作</button>
+    <MessageActions text={text} targetId={id} hidden={!expanded} />
+  </article>;
+}
+
+export function Timeline({ items, partial, onEdit }: { items: TimelineItem[]; partial: string; onEdit?: (text: string) => void }) {
+  const [expanded, setExpanded] = useState<number>();
+  useEffect(() => {
+    if (expanded === undefined) return;
+    const closeOutside = (event: PointerEvent) => {
+      if (event.target instanceof Element && !event.target.closest('.user-message, .assistant-message')) setExpanded(undefined);
+    };
+    document.addEventListener('pointerdown', closeOutside);
+    return () => document.removeEventListener('pointerdown', closeOutside);
+  }, [expanded]);
   return <div className="timeline">
     {items.map((item) => item.kind === 'message'
-      ? <article key={`message:${item.id}`} className={`message ${item.role}`}>
-        <h2 className="sr-only">{item.role === 'user' ? '你' : 'Halo'}</h2>
-        {item.role === 'user' ? <p className="preserve">{item.text}</p> : <Markdown>{item.text}</Markdown>}
-      </article>
+      ? item.role === 'user'
+        ? <UserMessage key={`message:${item.id}`} text={item.text} expanded={expanded === item.id}
+          toggle={() => setExpanded((previous) => previous === item.id ? undefined : item.id)}
+          onEdit={onEdit ? (text) => { onEdit(text); setExpanded(undefined); } : undefined} />
+        : <AssistantMessage key={`message:${item.id}`} text={item.text} expanded={expanded === item.id}
+          toggle={() => setExpanded((previous) => previous === item.id ? undefined : item.id)} />
       : <div className={`tool-line tool-${item.state}`} key={`tool:${item.id}:${item.callId}`}>
         <span className="tool-dot" aria-hidden />
         {item.text && item.state === 'error'

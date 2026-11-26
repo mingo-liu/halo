@@ -21,18 +21,6 @@ function mergeTimeline(base: TimelineItem[], live: TimelineItem[]): TimelineItem
   return [...flattened.values()].sort((left, right) => left.id - right.id);
 }
 
-function chatMessages(items: TimelineItem[], activeInputId: number | undefined): TimelineItem[] {
-  const messages: TimelineItem[] = [];
-  for (const item of items) {
-    if (item.kind !== 'message') continue;
-    if (item.role === 'assistant' && activeInputId !== undefined && item.id > activeInputId) continue;
-    const previous = messages.at(-1);
-    if (item.role === 'assistant' && previous?.kind === 'message' && previous.role === 'assistant') messages.pop();
-    messages.push(item);
-  }
-  return messages;
-}
-
 export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run[]; refresh: () => void }) {
   const latest = selected && runs.find((item) => item.threadId === selected.id);
   const [localRun, setLocalRun] = useState<Run>();
@@ -43,6 +31,8 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
   const [error, setError] = useState('');
   const pending = useRef<{ text: string; key: string; threadId: string }>(undefined);
   const conversation = useRef<HTMLDivElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const composerLayer = useRef<HTMLDivElement>(null);
   const followBottom = useRef(true);
   const current = localRun && (!latest || localRun.createdAt >= latest.createdAt) ? localRun : latest;
   const { view, connection, error: viewError } = useRunView(current?.id);
@@ -102,13 +92,24 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
   }
 
   const items = mergeTimeline(state.items, view?.items ?? []);
-  const activeInputId = busy ? (view?.items.find((item) => item.kind === 'message' && item.role === 'user')?.id
-    ?? items.findLast((item) => item.kind === 'message' && item.role === 'user' && item.text === current?.prompt)?.id) : undefined;
-  const messages = chatMessages(items, activeInputId);
+  const messages = items.filter((item) => item.kind === 'message');
   useEffect(() => {
     const area = conversation.current;
     if (area && followBottom.current) area.scrollTop = area.scrollHeight;
   }, [view?.partial, view?.items, state.items, waiting]);
+  useEffect(() => {
+    const area = conversation.current;
+    const layer = composerLayer.current;
+    if (!area || !layer) return;
+    const resize = () => {
+      area.style.setProperty('--composer-height', `${layer.getBoundingClientRect().height}px`);
+      if (followBottom.current) area.scrollTop = area.scrollHeight;
+    };
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(layer);
+    return () => observer.disconnect();
+  }, [selected?.id, current?.id]);
   if (!selected && !current) return <div className="chat chat-home">
     <form className="composer" onSubmit={(event) => void submit(event)}>
       <label className="sr-only" htmlFor="message">任务内容</label>
@@ -124,7 +125,10 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
       followBottom.current = area.scrollHeight - area.scrollTop - area.clientHeight < 80;
     }}>
       {state.cursor && <button className="button subtle" disabled={loadingEarlier} onClick={() => void loadEarlier()}>加载较早消息</button>}
-      <Timeline items={messages} partial="" />
+      <Timeline items={messages} partial={view?.partial ?? ''} onEdit={(text) => {
+        setMessage(text);
+        composer.current?.focus();
+      }} />
       {waiting && <div className="typing-indicator" role="status">
         <span className="sr-only">{connection === 'reconnecting' ? '正在重新连接任务进度…' : 'Halo 正在回复…'}</span>
         <span className="typing-dots" aria-hidden="true"><span /><span /><span /></span>
@@ -133,15 +137,17 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
       {view && !busy && view.artifacts.length === 0 && view.approvals.length === 0 && !view.run.error
         && <div className="chat-run-actions"><RunControls item={view.run} refresh={refresh} /></div>}
     </div>
+    <div className="composer-layer" ref={composerLayer}>
     <form className="composer followup" onSubmit={(event) => void submit(event)}>
       <label className="sr-only" htmlFor="followup">追问内容</label>
-      <textarea id="followup" placeholder={busy ? '可以先写下追问，当前任务结束后发送…' : '继续追问'} value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={sendOnEnter} maxLength={12000} required />
+      <textarea ref={composer} id="followup" placeholder={busy ? '可以先写下追问，当前任务结束后发送…' : '继续追问'} value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={sendOnEnter} maxLength={12000} required />
       <div className="composer-bottom"><span>{busy ? '等待当前任务结束' : '发送到当前会话'}</span>
         {busy && current ? <RunControls item={view?.run ?? current} refresh={refresh} compact />
           : <button className="icon-button primary" type="submit" disabled={!message.trim() || sending} aria-label="发送追问"><ArrowUp size={20} aria-hidden /></button>}
       </div>
     </form>
     <Notice error={error || viewError} />
+    </div>
   </div>;
 }
 
@@ -296,7 +302,7 @@ export function Settings({ value, notes, refresh }: { value: Preferences; notes:
     catch { setStatus('可以选中笔记编号手动复制。'); }
   }
   return <div className="page">
-    <PageTitle title="设置" description="管理 Halo 记住的偏好和个人笔记。" />
+    <PageTitle title="设置" />
     <form className="panel-form" onSubmit={(event) => void save(event)}>
       <h2><Sparkles size={18} aria-hidden />个人偏好</h2>
       <label>首选语言<input name="language" maxLength={60} defaultValue={value.language} /></label>

@@ -31,6 +31,7 @@ function Workspace({ demo }: { demo: boolean }) {
   const [mobileThreads, setMobileThreads] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [contextTab, setContextTab] = useState<'activity' | 'notes'>('activity');
+  const [keyboardFocus, setKeyboardFocus] = useState(true);
   const refresh = useCallback(async (signal?: AbortSignal) => {
     try {
       const [threads, runs, inbox, schedules, notes, prefs] = await Promise.all([
@@ -64,10 +65,12 @@ function Workspace({ demo }: { demo: boolean }) {
   const recent = (thread ? data.runs.filter((item) => item.threadId === thread.id) : data.runs).slice(0, 8);
   const goTo = (path: string) => { setMobileThreads(false); setContextOpen(false); navigate(path); };
 
-  return <div className={`workspace${mobileThreads ? ' threads-open' : ''}${contextOpen ? ' context-open' : ''}`}>
+  return <div className={`workspace${mobileThreads ? ' threads-open' : ''}${contextOpen ? ' context-open' : ''}${keyboardFocus ? ' keyboard-focus' : ''}`}
+    onPointerDownCapture={() => setKeyboardFocus(false)}
+    onKeyDownCapture={(event) => { if (event.key === 'Tab') setKeyboardFocus(true); }}>
     <a className="skip-link" href="#main">跳到主要内容</a>
     <aside className="nav-rail">
-      <Link href="/" className="rail-brand" aria-label="Halo 首页"><Mark /></Link>
+      <Link href="/" className="rail-brand" aria-label="Halo 首页"><Mark /><span className="rail-brand-name">Halo</span></Link>
       <nav aria-label="工作台导航">
         {nav.map(({ href, title, icon: Icon }) => <Link key={href} href={href} title={title} aria-label={title}
           aria-current={url.pathname === href ? 'page' : undefined} onClick={() => { setMobileThreads(false); setContextOpen(false); }}>
@@ -78,7 +81,7 @@ function Workspace({ demo }: { demo: boolean }) {
       <Link className="rail-account" href="/settings" aria-label="个人设置" title="个人设置"><CircleUserRound size={23} strokeWidth={1.5} aria-hidden /></Link>
     </aside>
     <aside className="sidebar" aria-label="会话列表">
-      <div className="thread-heading"><span>Halo</span>
+      <div className="thread-heading">
         <button className="icon-button mobile-close" aria-label="关闭会话列表" onClick={() => setMobileThreads(false)}><X size={18} /></button>
       </div>
       <label className="thread-search"><Search size={17} aria-hidden /><span className="sr-only">搜索对话</span>
@@ -103,8 +106,8 @@ function Workspace({ demo }: { demo: boolean }) {
       <header className="topbar">
         <button className="icon-button threads-toggle" aria-label="打开会话列表" aria-expanded={mobileThreads} onClick={() => { setMobileThreads(!mobileThreads); setContextOpen(false); }}><Menu size={20} /></button>
         <div className="topbar-title">
-          {(thread || url.pathname !== '/') && <strong>{url.pathname === '/' ? thread?.title : page?.title}</strong>}
-          {url.pathname !== '/' && <span>个人空间</span>}
+          {url.pathname !== '/settings' && (thread || url.pathname !== '/') && <strong>{url.pathname === '/' ? thread?.title : page?.title}</strong>}
+          {url.pathname !== '/' && url.pathname !== '/settings' && <span>个人空间</span>}
         </div>
         {demo && <span className="demo-label">演示模式</span>}
         <div className="topbar-actions">

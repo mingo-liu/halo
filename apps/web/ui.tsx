@@ -3,6 +3,7 @@ import { isValidElement, useCallback, useEffect, useId, useRef, useState } from 
 import type { ComponentPropsWithoutRef, ReactNode } from 'react';
 import MarkdownRenderer from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
+import remarkGfm from 'remark-gfm';
 import type { Run, RunStatus } from '../../packages/contracts/index.ts';
 
 export const statusNames: Record<RunStatus, string> = {
@@ -24,8 +25,8 @@ export function Status({ run }: { run: Run }) {
   const stopping = run.cancelRequested && (run.status === 'queued' || run.status === 'running' || run.status === 'waiting_approval');
   return <span className={`status status-${run.status}`}><span aria-hidden />{stopping ? '正在停止' : statusNames[run.status]}</span>;
 }
-export function PageTitle({ title, description, action }: { title: string; description: string; action?: ReactNode }) {
-  return <div className="page-title"><div><h1>{title}</h1><p>{description}</p></div>{action}</div>;
+export function PageTitle({ title, description, action }: { title: string; description?: string; action?: ReactNode }) {
+  return <div className="page-title"><div><h1>{title}</h1>{description && <p>{description}</p>}</div>{action}</div>;
 }
 export function Blank({ title, text, children }: { title: string; text: string; children?: ReactNode }) {
   return <section className="blank"><h2>{title}</h2><p>{text}</p>{children}</section>;
@@ -76,9 +77,10 @@ function CodeBlock({ children }: ComponentPropsWithoutRef<'pre'>) {
 }
 
 export function Markdown({ children }: { children: string }) {
-  return <div className="markdown"><MarkdownRenderer skipHtml rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]} components={{
+  return <div className="markdown"><MarkdownRenderer skipHtml remarkPlugins={[remarkGfm]} rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]} components={{
     img: () => null,
     pre: CodeBlock,
+    table: ({ children: cells }: ComponentPropsWithoutRef<'table'>) => <div className="table-wrapper" role="region" aria-label="表格（可横向滚动）" tabIndex={0}><table>{cells}</table></div>,
     a: ({ href, children: label }: ComponentPropsWithoutRef<'a'>) => <a href={href} target="_blank" rel="noreferrer noopener">{label}</a>,
   }}>{children}</MarkdownRenderer></div>;
 }

@@ -1,0 +1,84 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer as createModelServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { readConfig } from '../apps/server/config.ts';
+import { createServer } from '../apps/server/http.ts';
+import { isTerminal, run, runView, thread } from '../packages/contracts/index.ts';
+
+test('SSE delivers partial text before the model finishes, then commits one complete answer', { timeout: 15_000 }, async (t) => {
+  const finish = Promise.withResolvers<void>();
+  const first = '先输出结论。\n\n| 类型 | 租金 |\n| --- | ---: |\n';
+  const rest = '| 一室户 | **2000 元** |\n';
+  const fixture = createModelServer(async (request, response) => {
+    for await (const _chunk of request) { /* Consume the model request. */ }
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    function chunk(content: string, stop: boolean) {
+      response.write(`data: ${JSON.stringify({
+        id: 'chat-stream', object: 'chat.completion.chunk', created: 1, model: 'stream-model',
+        choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: stop ? 'stop' : null }],
+      })}\n\n`);
+    }
+    chunk(first, false);
+    await finish.promise;
+    chunk(rest, true);
+    response.end('data: [DONE]\n\n');
+  });
+  t.after(() => { finish.resolve(); fixture.close(); fixture.closeAllConnections(); });
+  fixture.listen(0, '127.0.0.1');
+  await once(fixture, 'listening');
+  const address = fixture.address();
+  assert.ok(address && typeof address === 'object');
+  const dataDir = await mkdtemp(join(tmpdir(), 'halo-stream-'));
+  const server = await createServer(readConfig({
+    HALO_DATA_DIR: dataDir, HALO_MODEL: 'stream-model', HALO_MODEL_API: 'chat-completions',
+    OPENAI_API_KEY: 'fixture-key', OPENAI_BASE_URL: `http://127.0.0.1:${address.port}/v1`,
+  }));
+  t.after(async () => { finish.resolve(); await server.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const base = await server.listen({ host: '127.0.0.1', port: 0 });
+  const headers = { 'x-halo-request': '1' };
+  const created = thread.parse((await server.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: '流式表格' } })).json());
+  const item = run.parse((await server.inject({
+    method: 'POST', url: `/api/threads/${created.id}/runs`, headers,
+    payload: { key: randomUUID(), prompt: '输出租金表格' },
+  })).json());
+  const response = await fetch(`${base}/api/runs/${item.id}/events`, { signal: AbortSignal.timeout(10_000) });
+  assert.equal(response.status, 200);
+  assert.ok(response.body);
+  let buffer = '';
+  let sawPartial = false;
+  let sawComplete = false;
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    buffer += chunk.value;
+    let boundary: number;
+    while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+      const event = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      const data = event.split('\n').find((line) => line.startsWith('data: '));
+      if (!data) continue;
+      const view = runView.parse(JSON.parse(data.slice(6)));
+      if (view.partial === first) {
+        assert.equal(isTerminal(view.run.status), false);
+        sawPartial = true;
+        finish.resolve();
+      }
+      if (isTerminal(view.run.status)) {
+        assert.equal(view.run.status, 'succeeded');
+        assert.equal(view.partial, '');
+        const answers = view.items.filter((entry) => entry.kind === 'message' && entry.role === 'assistant');
+        assert.equal(answers.length, 1);
+        assert.equal(answers[0]?.text, first + rest);
+        sawComplete = true;
+      }
+    }
+  }
+  assert.ok(sawPartial, 'Must deliver content while the provider is still waiting to finish');
+  assert.ok(sawComplete);
+});
