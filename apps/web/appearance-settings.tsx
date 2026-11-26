@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { appearance, appearanceKey, applyAppearance, defaultAppearance, parseAppearance } from './appearance.ts';
+import { Check, Monitor, Moon, Sun } from 'lucide-react';
+import { appearanceKey, applyAppearance, defaultAppearance, parseAppearance } from './appearance.ts';
 import type { Appearance } from './appearance.ts';
 
 export function AppearanceSettings() {
@@ -22,18 +23,27 @@ export function AppearanceSettings() {
     setValue(next);
     try {
       localStorage.setItem(appearanceKey, JSON.stringify(next));
-      setStatus('外观已保存到当前浏览器。');
+      setStatus('已保存');
     } catch { setStatus('外观已应用，但浏览器禁止保存，刷新后会恢复默认。'); }
   }
-  return <section className="panel-form" aria-labelledby="appearance-heading">
-    <h2 id="appearance-heading">外观</h2>
-    <fieldset className="appearance-options"><legend>显示模式</legend>
-      {([{ mode: 'system', label: '跟随系统' }, { mode: 'light', label: '浅色' }, { mode: 'dark', label: '深色' }] satisfies { mode: Appearance['mode']; label: string }[])
-        .map(({ mode, label }) => <label key={mode}><input type="radio" name="appearance-mode" checked={value.mode === mode} onChange={() => update({ ...value, mode })} />{label}</label>)}
-    </fieldset>
-    <label>主题色<select value={value.color} onChange={(event) => update({ ...value, color: appearance.shape.color.parse(event.target.value) })}>
-      <option value="green">松绿</option><option value="blue">海蓝</option><option value="purple">紫罗兰</option><option value="orange">暖橙</option>
-    </select></label>
-    <p className="live-status" role="status">{status || '立即生效，仅影响当前浏览器。'}</p>
+  return <section className="settings-section" aria-labelledby="appearance-heading">
+    <h3 id="appearance-heading">外观</h3>
+    <div className="settings-card">
+      <div className="settings-row"><span>显示模式</span>
+        <fieldset className="settings-modes"><legend className="sr-only">显示模式</legend>
+          {([{ mode: 'light', label: '浅色', icon: Sun }, { mode: 'dark', label: '深色', icon: Moon }, { mode: 'system', label: '跟随系统', icon: Monitor }] satisfies { mode: Appearance['mode']; label: string; icon: typeof Sun }[])
+            .map(({ mode, label, icon: Icon }) => <label key={mode} title={label}><input className="sr-only" type="radio" name="appearance-mode" checked={value.mode === mode} onChange={() => update({ ...value, mode })} />
+              <span className="settings-mode-icon"><Icon size={21} strokeWidth={1.5} aria-hidden /><span className="sr-only">{label}</span></span></label>)}
+        </fieldset>
+      </div>
+      <div className="settings-row"><span>主题色</span>
+        <fieldset className="settings-colors"><legend className="sr-only">主题色</legend>
+          {([{ color: 'green', label: '松绿', paint: '#3b5d4f' }, { color: 'blue', label: '海蓝', paint: '#2d5e9e' }, { color: 'purple', label: '紫罗兰', paint: '#6a4696' }, { color: 'orange', label: '暖橙', paint: '#99501f' }] satisfies { color: Appearance['color']; label: string; paint: string }[])
+            .map(({ color, label, paint }) => <label key={color} title={label}><input className="sr-only" type="radio" name="appearance-color" checked={value.color === color} onChange={() => update({ ...value, color })} />
+              <span className="settings-color" style={{ backgroundColor: paint }}><Check size={17} strokeWidth={2.5} aria-hidden /><span className="sr-only">{label}</span></span></label>)}
+        </fieldset>
+      </div>
+    </div>
+    <p className={status === '已保存' ? 'sr-only' : 'live-status'} role="status">{status}</p>
   </section>;
 }
