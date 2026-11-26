@@ -76,7 +76,8 @@ test('business export includes all tasks beyond UI limits, attachments and histo
     const report = done.artifacts[0];
     assert.ok(report);
     await server.inject({ method: 'POST', url: '/api/notes', headers, payload: { artifactId: report.id } });
-    const exported = await server.inject({ url: '/api/data/export' });
+    assert.equal((await server.inject({ url: '/api/data/export' })).statusCode, 403);
+    const exported = await server.inject({ url: '/api/data/export', headers });
     assert.equal(exported.statusCode, 200);
     const records = exported.body.trim().split('\n').map((line) => z.object({ kind: z.string(), value: z.unknown().optional() }).passthrough().parse(JSON.parse(line)));
     assert.equal(records.filter((entry) => entry.kind === 'run').length, 206);
@@ -103,7 +104,7 @@ test('reset requires explicit confirmation and an idle workspace, removes both s
     assert.equal((await server.inject({ method: 'POST', url: '/api/data/reset', payload: { confirmation: '重置 Halo' } })).statusCode, 403);
     assert.equal((await server.inject({ method: 'POST', url: '/api/data/reset', headers, payload: { confirmation: 'reset' } })).statusCode, 400);
     assert.equal((await server.inject({ method: 'POST', url: '/api/data/reset', headers, payload: { confirmation: '重置 Halo' } })).statusCode, 409);
-    assert.equal((await server.inject({ url: '/api/data/export' })).statusCode, 409);
+    assert.equal((await server.inject({ url: '/api/data/export', headers })).statusCode, 409);
     await finished(server, item.id);
     await server.inject({ method: 'PUT', url: '/api/permissions', headers, payload: { web: 'deny', github: 'deny', notes: 'deny' } });
     const reset = await server.inject({ method: 'POST', url: '/api/data/reset', headers, payload: { confirmation: '重置 Halo' } });
@@ -160,7 +161,7 @@ test('export blocks concurrent mutations and resumes admission when the stream f
   });
   try {
     await server.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: '等待导出' } });
-    const exporting = server.inject({ url: '/api/data/export' }).then((response) => response);
+    const exporting = server.inject({ url: '/api/data/export', headers }).then((response) => response);
     await started;
     assert.equal((await server.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: '应被阻止' } })).statusCode, 503);
     assert.equal((await server.inject({ method: 'POST', url: '/api/data/reset', headers, payload: { confirmation: '重置 Halo' } })).statusCode, 503);

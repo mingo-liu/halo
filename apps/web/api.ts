@@ -36,7 +36,7 @@ export function errorMessage(error: unknown): string {
 }
 
 export async function download(path: string, filename: string): Promise<void> {
-  const response = await fetch(`/api${path}`);
+  const response = await fetch(`/api${path}`, { headers: { 'x-halo-request': '1' } });
   if (!response.ok) {
     const value: unknown = await response.json().catch(() => undefined);
     const parsed = errorBody.safeParse(value);

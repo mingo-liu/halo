@@ -331,7 +331,8 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     const input = memoryImport.parse(request.body);
     return store.importMemory(input.memory, input.key);
   });
-  server.get('/api/data/export', async (_request, reply) => {
+  server.get('/api/data/export', async (request, reply) => {
+    if (request.headers['x-halo-request'] !== '1') throw new HttpError(403, '请求来源无效。');
     await beginMaintenance();
     let released = false;
     function releaseExport() {
