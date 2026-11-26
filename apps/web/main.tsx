@@ -9,6 +9,7 @@ import { Chat, Inbox, Schedules, Settings, Tasks, schemas } from './pages.tsx';
 import { ThreadItem } from './thread-item.tsx';
 import { dateText, Mark, Notice, statusNames } from './ui.tsx';
 import './styles.css';
+import { appearanceKey, applyAppearance, parseAppearance } from './appearance.ts';
 
 const nav = [
   { href: '/', title: '对话', icon: MessageSquare },
@@ -22,6 +23,13 @@ type WorkspaceData = { threads: Thread[]; runs: Run[]; inbox: InboxItem[]; sched
 const initialData: WorkspaceData = { threads: [], runs: [], inbox: [], schedules: [], notes: [], prefs: defaultPreferences };
 
 function Workspace({ demo }: { demo: boolean }) {
+  useEffect(() => {
+    function sync(event: StorageEvent) {
+      if (event.key === appearanceKey || event.key === null) applyAppearance(parseAppearance(event.newValue));
+    }
+    window.addEventListener('storage', sync);
+    return () => window.removeEventListener('storage', sync);
+  }, []);
   const url = useLocation();
   const [data, setData] = useState(initialData);
   const [error, setError] = useState('');
