@@ -11,6 +11,7 @@ import { RunControls, RunSummary, Timeline, useRunView } from './run-view.tsx';
 import { Blank, dateText, Markdown, Notice, PageTitle, Status } from './ui.tsx';
 import { encodeFile, FilePicker } from './file-picker.tsx';
 import { AppearanceSettings } from './appearance-settings.tsx';
+import { GitHubSettings } from './github-settings.tsx';
 
 const activeStatus = (run: Run) => !isTerminal(run.status);
 const triggerNames: Record<Run['trigger'], string> = { manual: '对话', schedule: '定时', trial: '试跑' };
@@ -326,6 +327,7 @@ export function Settings({ value, notes, refresh }: { value: Preferences; notes:
   return <div className="page">
     <PageTitle title="设置" />
     <AppearanceSettings />
+    <GitHubSettings />
     <form className="panel-form" onSubmit={(event) => void save(event)}>
       <h2><Sparkles size={18} aria-hidden />个人偏好</h2>
       <label>首选语言<input name="language" maxLength={60} defaultValue={value.language} /></label>

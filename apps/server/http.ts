@@ -16,6 +16,7 @@ import { AgentRuntime } from './runtime.ts';
 import { Store } from './store.ts';
 import { parseFiles } from './attachments.ts';
 import { modelProvider } from './provider.ts';
+import { GitHubConnector } from './github.ts';
 
 const clientDirectory = fileURLToPath(new URL('../../dist/web', import.meta.url));
 const routeId = z.object({ id });
@@ -30,15 +31,17 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   const server = fastify({ logger: options.logger ?? false, bodyLimit: 128_000, requestTimeout: 30_000 });
   let store: Store;
   let runtime: AgentRuntime;
+  let github: GitHubConnector;
   try {
     store = new Store(join(config.dataDir, 'app.sqlite'));
+    github = new GitHubConnector(store, config.dataDir);
     try {
       runtime = await AgentRuntime.open(store, config, {
         report(error, runId) {
           server.log.warn({ runId, errorType: error instanceof Error ? error.name : 'runtime_report' }, 'Agent runtime event');
         },
         completion(event) { server.log.info(event, 'Agent task finished'); },
-      });
+      }, github);
     } catch (error) {
       store.close();
       throw error;
@@ -268,6 +271,10 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   });
   server.get('/api/preferences', async () => store.getPreferences());
   server.put('/api/preferences', async (request) => store.setPreferences(preferences.parse(request.body)));
+  server.get('/api/connectors/github', async () => github.status());
+  server.put('/api/connectors/github', async (request) => github.connect(request.body));
+  server.post('/api/connectors/github/check', async () => github.check());
+  server.delete('/api/connectors/github', async () => github.disconnect());
 
   if (existsSync(join(clientDirectory, 'index.html'))) {
     await server.register(fastifyStatic, { root: clientDirectory, wildcard: false });

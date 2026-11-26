@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { attachment } from './attachments.ts';
 export * from './attachments.ts';
+export * from './github.ts';
 
 export const id = z.uuid();
 export const prompt = z.string().trim().min(1).max(12_000);
