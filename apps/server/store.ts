@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 import { z } from 'zod';
@@ -11,6 +11,7 @@ import { HttpError, required } from './errors.ts';
 import { nextOccurrence } from './schedules.ts';
 import type { ParsedFile } from './attachments.ts';
 import { documentContent } from './attachments.ts';
+import { dataSummary, memoryArchive, memoryImportResult } from '../../packages/contracts/data.ts';
 
 const active = "('queued', 'running', 'waiting_approval')";
 const sqlBoolean = z.union([z.literal(0), z.literal(1)]).transform(Boolean);
@@ -109,6 +110,9 @@ const schema = `
   CREATE TABLE IF NOT EXISTS permissions (
     id INTEGER PRIMARY KEY CHECK (id = 1), web TEXT NOT NULL, github TEXT NOT NULL, notes TEXT NOT NULL
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS memory_imports (
+    requestKey TEXT PRIMARY KEY, digest TEXT NOT NULL, notes INTEGER NOT NULL, preferences INTEGER NOT NULL
+  ) STRICT;
   INSERT OR IGNORE INTO permissions VALUES (1, 'allow', 'ask', 'ask');
   CREATE TABLE IF NOT EXISTS access_requests (
     id TEXT PRIMARY KEY, runId TEXT NOT NULL REFERENCES runs(id), taskId INTEGER NOT NULL UNIQUE,
@@ -147,6 +151,56 @@ export class Store {
       .run(value.login, value.encryptedToken, value.checkedAt, value.message);
   }
   deleteGitHubConnection() { this.#db.prepare('DELETE FROM github_connection').run(); }
+
+  dataSummary() {
+    return dataSummary.parse(this.#db.prepare(`SELECT
+      (SELECT count(*) FROM threads) AS threads, (SELECT count(*) FROM runs) AS runs,
+      (SELECT count(*) FROM notes) AS notes, (SELECT count(*) FROM attachments) AS attachments,
+      (SELECT count(*) FROM schedules) AS schedules, (SELECT count(*) FROM runs WHERE status IN ${active}) AS activeRuns`).get());
+  }
+
+  exportMemory() {
+    return { version: 1, notes: this.listNotes().map(({ title, markdown }) => ({ title, markdown })), preferences: this.getPreferences() };
+  }
+
+  importMemory(input: z.infer<typeof memoryArchive>, key: string) {
+    return this.#transaction(() => {
+      const digest = createHash('sha256').update(JSON.stringify(input)).digest('hex');
+      const previous = this.#one(z.object({ digest: z.string(), notes: z.number(), preferences: sqlBoolean }), 'SELECT * FROM memory_imports WHERE requestKey = ?', key);
+      if (previous) {
+        if (previous.digest !== digest) throw new HttpError(409, '此导入标识已用于另一份文件。');
+        return memoryImportResult.parse(previous);
+      }
+      const insert = this.#db.prepare('INSERT INTO notes (id, title, markdown, version, updatedAt) VALUES (?, ?, ?, 1, ?)');
+      for (const item of input.notes) insert.run(randomUUID(), item.title, item.markdown, Date.now());
+      if (input.preferences) this.setPreferences(input.preferences);
+      const result = { notes: input.notes.length, preferences: input.preferences !== undefined };
+      this.#db.prepare('INSERT INTO memory_imports VALUES (?, ?, ?, ?)').run(key, digest, result.notes, +result.preferences);
+      return result;
+    });
+  }
+
+  *#exportRows<T>(kind: string, parser: z.ZodType<T>, sql: string) {
+    for (const row of this.#db.prepare(sql).iterate()) yield { kind, value: parser.parse(row) };
+  }
+
+  *exportRecords() {
+    yield { kind: 'preferences', value: this.getPreferences() };
+    yield { kind: 'permissions', value: this.getPermissions() };
+    yield* this.#exportRows('thread', threadRow.transform((value) => thread.parse(value)), 'SELECT * FROM threads ORDER BY createdAt');
+    yield* this.#exportRows('run', runRow.transform((value) => run.parse(value)), 'SELECT * FROM runs ORDER BY createdAt');
+    for (const item of this.listSchedules()) yield { kind: 'schedule', value: item };
+    yield* this.#exportRows('note', note, 'SELECT * FROM notes ORDER BY updatedAt');
+    yield* this.#exportRows('report', artifactRow, 'SELECT * FROM artifacts ORDER BY createdAt');
+    yield* this.#exportRows('source', source.extend({ runId: z.uuid() }), 'SELECT * FROM sources ORDER BY rowid');
+    yield* this.#exportRows('inbox', inboxRow, 'SELECT * FROM inbox ORDER BY time');
+    yield* this.#exportRows('noteApproval', approval, 'SELECT * FROM approvals ORDER BY rowid');
+    yield* this.#exportRows('accessRequest', accessRequest, 'SELECT * FROM access_requests ORDER BY rowid');
+    for (const row of this.#db.prepare('SELECT a.*, r.threadId FROM attachments a JOIN runs r ON r.id = a.runId ORDER BY a.rowid').iterate()) {
+      const item = fileRow.parse(row);
+      yield { kind: 'attachment', value: { ...item, data: item.data.toString('base64') } };
+    }
+  }
 
   getPermissions() { return permissions.parse(this.#db.prepare('SELECT web, github, notes FROM permissions WHERE id = 1').get()); }
   setPermissions(value: Permissions) {

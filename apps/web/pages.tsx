@@ -14,6 +14,7 @@ import { AppearanceSettings } from './appearance-settings.tsx';
 import { GitHubSettings } from './github-settings.tsx';
 import { PermissionSettings } from './permission-settings.tsx';
 import { AccessRequestCard } from './access-request-card.tsx';
+import { DataSettings } from './data-settings.tsx';
 
 const activeStatus = (run: Run) => !isTerminal(run.status);
 const triggerNames: Record<Run['trigger'], string> = { manual: '对话', schedule: '定时', trial: '试跑' };
@@ -329,11 +330,13 @@ export function Settings({ value, notes, requests, refresh }: { value: Preferenc
   }
   return <div className="page">
     <PageTitle title="设置" />
+    <nav className="settings-nav" aria-label="设置分类"><a href="#appearance-heading">外观</a><a href="#github-heading">第三方连接</a><a href="#permission-heading">权限中心</a><a href="#data-heading">数据管理</a><a href="#preferences-heading">回答偏好</a><a href="#notes-heading">笔记</a></nav>
     <AppearanceSettings />
     <GitHubSettings />
     <PermissionSettings requests={requests} refresh={refresh} />
-    <form className="panel-form" onSubmit={(event) => void save(event)}>
-      <h2><Sparkles size={18} aria-hidden />个人偏好</h2>
+    <DataSettings refresh={refresh} />
+    <form key={JSON.stringify(value)} className="panel-form" onSubmit={(event) => void save(event)}>
+      <h2 id="preferences-heading"><Sparkles size={18} aria-hidden />个人偏好</h2>
       <label>首选语言<input name="language" maxLength={60} defaultValue={value.language} /></label>
       <label>输出格式<textarea name="format" rows={2} maxLength={400} defaultValue={value.format} /></label>
       <label>关注主题<textarea name="topics" rows={2} maxLength={400} defaultValue={value.topics} /></label>
@@ -341,7 +344,7 @@ export function Settings({ value, notes, requests, refresh }: { value: Preferenc
     </form>
     <Notice error={error} />
     <p className="live-status" role="status">{status}</p>
-    <section className="cards"><h2>个人笔记</h2>
+    <section className="cards"><h2 id="notes-heading">个人笔记</h2>
       {notes.length === 0 && <p className="muted">可以从任务详情将报告保存为笔记。</p>}
       {notes.map((item) => <details className="schedule-card" key={item.id}>
         <summary>{item.title} · 版本 {item.version}</summary>
