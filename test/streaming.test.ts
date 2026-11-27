@@ -10,7 +10,7 @@ import { readConfig } from '../apps/server/config.ts';
 import { createServer } from '../apps/server/http.ts';
 import { isTerminal, run, runView, thread } from '../packages/contracts/index.ts';
 
-test('SSE delivers partial text before the model finishes, then commits one complete answer', { timeout: 15_000 }, async (t) => {
+test('the main conversation delivers partial text before the model finishes, then commits one complete answer', { timeout: 15_000 }, async (t) => {
   const finish = Promise.withResolvers<void>();
   const first = '先输出结论。\n\n| 类型 | 租金 |\n| --- | ---: |\n';
   const rest = '| 一室户 | **2000 元** |\n';
@@ -41,7 +41,7 @@ test('SSE delivers partial text before the model finishes, then commits one comp
   t.after(async () => { finish.resolve(); await server.close(); await rm(dataDir, { recursive: true, force: true }); });
   const base = await server.listen({ host: '127.0.0.1', port: 0 });
   const headers = { 'x-halo-request': '1' };
-  const created = thread.parse((await server.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: '流式表格' } })).json());
+  const created = thread.parse((await server.inject({ url: '/api/threads/main' })).json());
   const item = run.parse((await server.inject({
     method: 'POST', url: `/api/threads/${created.id}/runs`, headers,
     payload: { key: randomUUID(), prompt: '输出租金表格' },

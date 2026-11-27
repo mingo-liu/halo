@@ -64,7 +64,8 @@ const schema = `
   CREATE TABLE IF NOT EXISTS threads (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, createdAt INTEGER NOT NULL,
     updatedAt INTEGER NOT NULL, piId INTEGER UNIQUE,
-    pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0
+    pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL DEFAULT 'chat' CHECK (kind IN ('chat', 'main'))
   ) STRICT;
   CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY, threadId TEXT NOT NULL REFERENCES threads(id),
@@ -150,40 +151,49 @@ export class Store {
 
   constructor(path: string) {
     this.#db = new DatabaseSync(path);
-    this.#db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;');
-    this.#db.exec(schema);
-    const runColumns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(runs)').all());
-    for (const [name, definition] of [['revision', 'INTEGER NOT NULL DEFAULT 0'], ['appliedRevision', 'INTEGER NOT NULL DEFAULT 0'], ['attemptId', 'INTEGER']]) {
-      if (!runColumns.some((column) => column.name === name)) this.#db.exec(`ALTER TABLE runs ADD COLUMN ${name} ${definition}`);
-    }
-    const fileColumns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(attachments)').all());
-    if (!fileColumns.some(({ name }) => name === 'pdfScanPages')) {
-      this.#db.exec("ALTER TABLE attachments ADD COLUMN pdfScanPages TEXT NOT NULL DEFAULT '[]'");
-    }
-    if (!fileColumns.some(({ name }) => name === 'inputId')) {
-      this.#db.exec('ALTER TABLE attachments ADD COLUMN inputId INTEGER REFERENCES run_inputs(id)');
-    }
-    this.#db.exec(`INSERT OR IGNORE INTO run_inputs (runId, requestKey, prompt, createdAt, afterEntry, submissionId, entryId)
-      SELECT id, requestKey, prompt, createdAt, MAX(COALESCE(firstEntry, 1) - 1, 0), submissionId, firstEntry FROM runs
-      WHERE NOT EXISTS (SELECT 1 FROM run_inputs i WHERE i.requestKey = runs.requestKey) ORDER BY createdAt, rowid;
-      UPDATE attachments SET inputId = (SELECT i.id FROM run_inputs i JOIN runs r ON r.requestKey = i.requestKey WHERE r.id = attachments.runId)
-      WHERE inputId IS NULL;`);
-    this.#db.exec(`UPDATE runs SET revision = (SELECT MAX(i.id) FROM run_inputs i WHERE i.runId = runs.id) WHERE revision = 0;
-      INSERT INTO run_attempts (runId, revision, phase, afterEntry, lastEntry, submissionId, createdAt)
-      SELECT r.id, CASE WHEN r.status IN ${active} THEN i.id ELSE r.revision END,
-        CASE WHEN r.status IN ${active} THEN 'running' ELSE r.status END,
-        MAX(COALESCE(r.firstEntry, 1) - 1, 0), r.lastEntry, r.submissionId, r.createdAt
-      FROM runs r JOIN run_inputs i ON i.requestKey = r.requestKey
-      WHERE r.submissionId IS NOT NULL AND r.attemptId IS NULL;
-      UPDATE runs SET attemptId = (SELECT MAX(a.id) FROM run_attempts a WHERE a.runId = runs.id),
-        appliedRevision = COALESCE((SELECT a.revision FROM run_attempts a WHERE a.runId = runs.id ORDER BY a.id DESC LIMIT 1), 0)
-      WHERE attemptId IS NULL;`);
-    const columns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(threads)').all());
-    for (const column of ['pinned', 'archived']) {
-      if (!columns.some(({ name }) => name === column)) {
-        this.#db.exec(`ALTER TABLE threads ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
+    this.#db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
+    this.#transaction(() => {
+      this.#db.exec(schema);
+      const runColumns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(runs)').all());
+      for (const [name, definition] of [['revision', 'INTEGER NOT NULL DEFAULT 0'], ['appliedRevision', 'INTEGER NOT NULL DEFAULT 0'], ['attemptId', 'INTEGER']]) {
+        if (!runColumns.some((column) => column.name === name)) this.#db.exec(`ALTER TABLE runs ADD COLUMN ${name} ${definition}`);
       }
-    }
+      const fileColumns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(attachments)').all());
+      if (!fileColumns.some(({ name }) => name === 'pdfScanPages')) {
+        this.#db.exec("ALTER TABLE attachments ADD COLUMN pdfScanPages TEXT NOT NULL DEFAULT '[]'");
+      }
+      if (!fileColumns.some(({ name }) => name === 'inputId')) {
+        this.#db.exec('ALTER TABLE attachments ADD COLUMN inputId INTEGER REFERENCES run_inputs(id)');
+      }
+      this.#db.exec(`INSERT OR IGNORE INTO run_inputs (runId, requestKey, prompt, createdAt, afterEntry, submissionId, entryId)
+        SELECT id, requestKey, prompt, createdAt, MAX(COALESCE(firstEntry, 1) - 1, 0), submissionId, firstEntry FROM runs
+        WHERE NOT EXISTS (SELECT 1 FROM run_inputs i WHERE i.requestKey = runs.requestKey) ORDER BY createdAt, rowid;
+        UPDATE attachments SET inputId = (SELECT i.id FROM run_inputs i JOIN runs r ON r.requestKey = i.requestKey WHERE r.id = attachments.runId)
+        WHERE inputId IS NULL;`);
+      this.#db.exec(`UPDATE runs SET revision = (SELECT MAX(i.id) FROM run_inputs i WHERE i.runId = runs.id) WHERE revision = 0;
+        INSERT INTO run_attempts (runId, revision, phase, afterEntry, lastEntry, submissionId, createdAt)
+        SELECT r.id, CASE WHEN r.status IN ${active} THEN i.id ELSE r.revision END,
+          CASE WHEN r.status IN ${active} THEN 'running' ELSE r.status END,
+          MAX(COALESCE(r.firstEntry, 1) - 1, 0), r.lastEntry, r.submissionId, r.createdAt
+        FROM runs r JOIN run_inputs i ON i.requestKey = r.requestKey
+        WHERE r.submissionId IS NOT NULL AND r.attemptId IS NULL;
+        UPDATE runs SET attemptId = (SELECT MAX(a.id) FROM run_attempts a WHERE a.runId = runs.id),
+          appliedRevision = COALESCE((SELECT a.revision FROM run_attempts a WHERE a.runId = runs.id ORDER BY a.id DESC LIMIT 1), 0)
+        WHERE attemptId IS NULL;`);
+      const columns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(threads)').all());
+      for (const column of ['pinned', 'archived']) {
+        if (!columns.some(({ name }) => name === column)) {
+          this.#db.exec(`ALTER TABLE threads ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
+        }
+      }
+      if (!columns.some(({ name }) => name === 'kind')) {
+        this.#db.exec("ALTER TABLE threads ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat' CHECK (kind IN ('chat', 'main'))");
+      }
+      this.#db.exec("CREATE UNIQUE INDEX IF NOT EXISTS threads_one_main ON threads(kind) WHERE kind = 'main'");
+      const now = Date.now();
+      this.#db.prepare(`INSERT INTO threads (id, title, createdAt, updatedAt, kind)
+        VALUES (?, '主会话', ?, ?, 'main') ON CONFLICT DO NOTHING`).run(randomUUID(), now, now);
+    });
   }
 
   close(): void { this.#db.close(); }
@@ -313,12 +323,13 @@ export class Store {
   }
 
   listThreads() { return this.#all(threadRow, 'SELECT * FROM threads ORDER BY pinned DESC, updatedAt DESC').map((item) => thread.parse(item)); }
+  getMainThread() { return thread.parse(required(this.#one(threadRow, "SELECT * FROM threads WHERE kind = 'main'"))); }
   getThread(id: string) { return this.#one(threadRow, 'SELECT * FROM threads WHERE id = ?', id); }
   setConversation(threadId: string, piId: number) {
     this.#db.prepare('UPDATE threads SET piId = ? WHERE id = ?').run(piId, threadId);
   }
   createThread(title: string, at = Date.now()) {
-    const result = { id: randomUUID(), title, createdAt: at, updatedAt: at, pinned: false, archived: false };
+    const result = thread.parse({ id: randomUUID(), title, createdAt: at, updatedAt: at });
     this.#db.prepare('INSERT INTO threads (id, title, createdAt, updatedAt) VALUES (?, ?, ?, ?)')
       .run(result.id, result.title, at, at);
     return result;
@@ -326,6 +337,7 @@ export class Store {
 
   updateThread(id: string, input: ThreadUpdate) {
     const previous = required(this.getThread(id));
+    if (previous.kind === 'main' && input.archived === true) throw new HttpError(409, '主会话不能归档。');
     this.#db.prepare('UPDATE threads SET title = ?, pinned = ?, archived = ? WHERE id = ?')
       .run(input.title ?? previous.title, +(input.pinned ?? previous.pinned), +(input.archived ?? previous.archived), id);
     return thread.parse(required(this.getThread(id)));
@@ -333,7 +345,7 @@ export class Store {
 
   deleteThread(id: string): void {
     this.#transaction(() => {
-      required(this.getThread(id));
+      if (required(this.getThread(id)).kind === 'main') throw new HttpError(409, '主会话不能删除。');
       if (this.#db.prepare(`SELECT 1 FROM runs WHERE threadId = ? AND status IN ${active}`).get(id)) {
         throw new HttpError(409, '请先停止这个会话中正在执行的任务，再删除对话。');
       }

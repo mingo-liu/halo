@@ -177,7 +177,7 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
       {preparingFiles && <p className="attachment-upload-status" role="status">正在准备原消息附件…</p>}
       <FilePicker files={files} onChange={setFiles} onError={setError} disabled={sending || preparingFiles} />
       <label className="sr-only" htmlFor="followup">追问内容</label>
-      <textarea ref={composer} id="followup" placeholder={busy ? '补充要求或调整方向…' : '继续追问'} value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={sendOnEnter} enterKeyHint="send" maxLength={12000} required={!files.length} disabled={sending || preparingFiles} />
+      <textarea ref={composer} id="followup" placeholder={busy ? '补充要求或调整方向…' : current ? '继续追问' : '描述你的任务…'} value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={sendOnEnter} enterKeyHint="send" maxLength={12000} required={!files.length} disabled={sending || preparingFiles} />
       <div className="composer-bottom"><span>{busy ? '可以继续发送消息' : '发送到当前会话'}</span>
         {busy && current && <RunControls item={view?.run ?? current} refresh={refresh} compact />}
         {(!busy || message.trim() || files.length > 0) && <button className="icon-button primary" type="submit" disabled={(!message.trim() && !files.length) || sending || preparingFiles} aria-label="发送消息"><ArrowUp size={20} aria-hidden /></button>}
@@ -191,7 +191,7 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
 export function Tasks({ runs, selected, refresh }: { runs: Run[]; selected?: string; refresh: () => void }) {
   const { view, connection, error } = useRunView(selected);
   return <div className="page">
-    <PageTitle title="任务" description="查看后台执行、结果与遇到的问题。" action={<Link className="button primary" href="/"><Plus size={16} aria-hidden />新建任务</Link>} />
+    <PageTitle title="任务" description="查看后台执行、结果与遇到的问题。" action={<Link className="button primary" href="/?new=1"><Plus size={16} aria-hidden />新建任务</Link>} />
     <Notice error={error} />
     {selected && view && <section className="selected-run">
       <div className="row between"><h2>{view.run.prompt}</h2><Link href={`/?thread=${view.run.threadId}`}>打开对话</Link></div>

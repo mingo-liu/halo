@@ -135,6 +135,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   server.get('/api/config', async () => ({ demo: config.demo }));
 
   server.get('/api/threads', async () => store.listThreads());
+  server.get('/api/threads/main', async () => store.getMainThread());
   server.post('/api/threads', async (request, reply) => {
     const input = z.object({ title }).parse(request.body);
     return reply.code(201).send(store.createThread(input.title));

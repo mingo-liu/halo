@@ -70,7 +70,9 @@ test('SQLite-backed API completes a report and resumes a parked approval after r
     assert.equal((await server.inject({
       method: 'POST', url: '/api/threads', headers: { ...mutation, origin: 'https://another.example' }, payload: { title: '跨站请求' },
     })).statusCode, 403);
-    assert.deepEqual((await server.inject({ url: '/api/threads' })).json(), []);
+    const initialThreads = thread.array().parse((await server.inject({ url: '/api/threads' })).json());
+    assert.equal(initialThreads.length, 1);
+    assert.equal(initialThreads[0]?.kind, 'main');
 
     async function request(method: InjectOptions['method'], url: string, payload?: object) {
       assert.ok(server);

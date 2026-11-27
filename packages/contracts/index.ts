@@ -17,6 +17,7 @@ export function isTerminal(status: RunStatus): boolean {
 
 export const thread = z.object({
   id, title, createdAt: z.number(), updatedAt: z.number(),
+  kind: z.enum(['chat', 'main']).default('chat'),
   pinned: z.boolean().default(false), archived: z.boolean().default(false),
 });
 export const threadUpdate = z.object({

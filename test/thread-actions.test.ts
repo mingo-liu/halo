@@ -21,15 +21,20 @@ test('existing databases gain persistent pin, rename and archive support without
   try {
     assert.equal(store.getThread(originalId)?.title, '原有对话');
     assert.equal(store.getThread(originalId)?.pinned, false);
+    assert.equal(store.getThread(originalId)?.kind, 'chat');
+    const main = store.getMainThread();
+    assert.equal(main.kind, 'main');
+    assert.notEqual(main.id, originalId);
     const newer = store.createThread('新对话', 2);
-    assert.equal(store.listThreads()[0]?.id, newer.id);
+    assert.equal(store.listThreads().filter((item) => item.kind === 'chat')[0]?.id, newer.id);
     store.updateThread(originalId, { title: '重命名后', pinned: true, archived: true });
     assert.equal(store.listThreads()[0]?.id, originalId);
     store.close();
     store = new Store(path);
+    assert.equal(store.getMainThread().id, main.id);
     assert.partialDeepStrictEqual(store.getThread(originalId), { title: '重命名后', pinned: true, archived: true });
     store.updateThread(originalId, { pinned: false, archived: false });
-    assert.equal(store.listThreads()[0]?.id, newer.id);
+    assert.equal(store.listThreads().filter((item) => item.kind === 'chat')[0]?.id, newer.id);
     assert.equal(store.getThread(originalId)?.archived, false);
   } finally {
     store.close();
@@ -89,7 +94,9 @@ test('conversation action APIs validate updates, enforce request protections and
     assert.partialDeepStrictEqual(persisted[0], { title: '新标题', pinned: true, archived: true });
     assert.equal((await server.inject({ method: 'DELETE', url })).statusCode, 403);
     assert.equal((await server.inject({ method: 'DELETE', url, headers })).statusCode, 200);
-    assert.deepEqual((await server.inject({ url: '/api/threads' })).json(), []);
+    const remaining = thread.array().parse((await server.inject({ url: '/api/threads' })).json());
+    assert.equal(remaining.length, 1);
+    assert.equal(remaining[0]?.kind, 'main');
     assert.equal((await server.inject({ url: `${url}/messages` })).statusCode, 404);
     assert.equal((await server.inject({ method: 'POST', url: `${url}/runs`, headers, payload: { key: randomUUID(), prompt: '已删除对话' } })).statusCode, 404);
   } finally {

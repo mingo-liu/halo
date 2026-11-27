@@ -181,7 +181,8 @@ html:has(.chat-active), html:has(.chat-active) body { overflow: hidden; overscro
 .keyboard-focus .thread-search:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
 .thread-search input { width: 100%; min-width: 0; border: 0; background: transparent; font-size: .875rem; outline: none; }
 .main-chat { display: flex; gap: .55rem; align-items: center; padding: .72rem .7rem; border-radius: .65rem; font-size: .88rem; }
-.main-chat:hover, .main-chat.selected { background: var(--hover); text-decoration: none; }
+.main-chat:hover, .main-chat[aria-current="page"] { background: var(--hover); text-decoration: none; }
+.main-chat[aria-current="page"] { font-weight: 600; box-shadow: inset 3px 0 var(--muted); }
 .sidebar-history { border: 0; padding: 0; flex: 1; }
 .history-heading { display: flex; align-items: center; justify-content: space-between; padding: 0 .6rem .6rem; }
 .sidebar-history h2 { color: var(--muted); font-size: .75rem; font-weight: 500; margin: 0; }

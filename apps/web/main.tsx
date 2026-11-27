@@ -74,12 +74,14 @@ function Workspace({ demo }: { demo: boolean }) {
   }, [refresh]);
   const reload = () => { void refresh(); };
   const unread = data.inbox.filter((item) => !item.read).length + data.requests.filter((item) => item.status === 'pending').length;
-  const threadId = url.searchParams.get('thread');
+  const mainThread = data.threads.find((item) => item.kind === 'main');
+  const newChat = url.searchParams.get('new') === '1' && !url.searchParams.has('thread');
+  const threadId = url.searchParams.get('thread') ?? (newChat ? undefined : mainThread?.id);
   const thread = data.threads.find((item) => item.id === threadId);
   const itemFrom = data.runs.find((item) => item.id === url.searchParams.get('from'));
   const page = nav.find((item) => item.href === url.pathname);
 
-  const threads = data.threads.filter((item) => item.archived === showArchived && item.title.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
+  const threads = data.threads.filter((item) => item.kind !== 'main' && item.archived === showArchived && item.title.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
   const recent = (thread ? data.runs.filter((item) => item.threadId === thread.id) : data.runs).slice(0, 8);
   const goTo = (path: string) => { setMobileThreads(false); setContextOpen(false); navigate(path); };
 
@@ -97,7 +99,7 @@ function Workspace({ demo }: { demo: boolean }) {
           <Icon size={21} strokeWidth={1.7} aria-hidden />{href === '/inbox' && unread > 0 && <span className="rail-count">{unread}</span>}
         </Link>)}
       </nav>
-      <Link className="rail-new" href="/" title="新对话" aria-label="新对话"><Plus size={22} aria-hidden /></Link>
+      <Link className="rail-new" href="/?new=1" title="新对话" aria-label="新对话" onClick={() => setMobileThreads(false)}><Plus size={22} aria-hidden /></Link>
     </aside>
     <aside className="sidebar" aria-label="会话列表">
       <div className="thread-heading">
@@ -106,8 +108,11 @@ function Workspace({ demo }: { demo: boolean }) {
       <label className="thread-search"><Search size={17} aria-hidden /><span className="sr-only">搜索对话</span>
         <input placeholder="搜索对话" type="search" value={query} onChange={(event) => setQuery(event.target.value)} />
       </label>
-      <Link href="/" className={`main-chat${!threadId && url.pathname === '/' ? ' selected' : ''}`} onClick={() => setMobileThreads(false)}>
-        <MessageSquare size={17} strokeWidth={1.6} aria-hidden />新对话
+      <Link href="/" className="main-chat" aria-current={thread?.kind === 'main' && url.pathname === '/' ? 'page' : undefined} onClick={() => setMobileThreads(false)}>
+        <MessageSquare size={17} strokeWidth={1.6} aria-hidden />主会话
+      </Link>
+      <Link href="/?new=1" className="main-chat" aria-current={newChat && url.pathname === '/' ? 'page' : undefined} onClick={() => setMobileThreads(false)}>
+        <Plus size={17} strokeWidth={1.6} aria-hidden />新对话
       </Link>
       <div className="sidebar-history">
         <div className="history-heading"><h2>{showArchived ? '已归档对话' : '最近对话'}</h2>
@@ -137,7 +142,7 @@ function Workspace({ demo }: { demo: boolean }) {
         {url.pathname === '/runs' ? <Tasks runs={data.runs} selected={url.searchParams.get('run') ?? undefined} refresh={reload} />
           : url.pathname === '/inbox' ? <Inbox items={data.inbox} runs={data.runs} requests={data.requests} refresh={reload} />
           : url.pathname === '/schedules' ? <Schedules items={data.schedules} origin={itemFrom} refresh={reload} />
-          : threadId && !thread && !prefsLoaded ? <p className="loading" role="status">正在加载对话…</p>
+          : !newChat && !thread ? <p className="loading" role="status">{!prefsLoaded ? '正在加载对话…' : '找不到这个会话，请从侧栏选择其他对话。'}</p>
           : <Chat key={threadId ?? 'new'} selected={thread} runs={data.runs} refresh={reload} />}
       </div>
     </main>
