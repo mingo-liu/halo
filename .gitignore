@@ -3,5 +3,6 @@ dist/
 data/
 backups/
 /doc/
+/output/
 .env
 .DS_Store
