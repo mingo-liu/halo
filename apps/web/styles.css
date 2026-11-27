@@ -494,32 +494,32 @@ html:has(.workspace), .sidebar-history, .main-content { scrollbar-width: none; }
 .check-label input { width: 1rem; min-height: 1rem; }
 .panel-form h2 { scroll-margin-top: 6rem; }
 
-.settings-dialog { width: min(68rem, calc(100vw - 3rem)); height: min(48rem, calc(100dvh - 3rem)); max-width: none; max-height: none; padding: 0; border: 0; border-radius: 2rem; background: var(--surface); color: var(--ink); box-shadow: 0 24px 80px #0003; overflow: hidden; }
+.settings-dialog { width: min(56rem, calc(100dvw - 3rem)); height: min(36rem, calc(100dvh - 3rem)); max-width: none; max-height: none; padding: 0; border: 0; border-radius: 1.5rem; background: var(--surface); color: var(--ink); box-shadow: 0 24px 80px #0003; overflow: hidden; }
 .settings-dialog:modal { overscroll-behavior: contain; }
 .settings-dialog::backdrop { background: #1112; backdrop-filter: blur(4px); overflow: hidden; overscroll-behavior: contain; }
-.settings-layout { display: grid; grid-template-columns: 17rem minmax(0, 1fr); height: 100%; }
-.settings-sidebar { padding: 1.9rem 1.2rem; border-right: 1px solid var(--line); }
-.settings-sidebar h1 { padding-inline: .8rem; margin-bottom: 1.7rem; font-size: 1.45rem; font-weight: 600; line-height: 1.5; }
-.settings-sidebar nav { display: grid; gap: .35rem; }
-.settings-sidebar nav button { display: flex; align-items: center; gap: .85rem; min-height: 3rem; padding: .7rem .8rem; border: 0; border-radius: 1rem; background: transparent; text-align: start; font-size: .95rem; }
+.settings-layout { display: grid; grid-template-columns: 13rem minmax(0, 1fr); height: 100%; }
+.settings-sidebar { padding: 1.25rem .8rem; border-right: 1px solid var(--line); }
+.settings-sidebar h1 { padding-inline: .7rem; margin-bottom: 1.1rem; font-size: 1.45rem; font-weight: 600; line-height: 1.5; }
+.settings-sidebar nav { display: grid; gap: .2rem; }
+.settings-sidebar nav button { display: flex; align-items: center; gap: .7rem; min-height: 2.75rem; padding: .55rem .7rem; border: 0; border-radius: .8rem; background: transparent; text-align: start; font-size: .95rem; }
 .settings-sidebar nav button:hover, .settings-sidebar nav button[aria-current] { background: var(--hover); }
 .settings-main { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; }
-.settings-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1.9rem 2rem 1.7rem; }
+.settings-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1.25rem 1.5rem 1rem; }
 .settings-header h2 { font-size: 1.45rem; font-weight: 600; line-height: 1.5; }
 .settings-close { display: grid; place-items: center; flex-shrink: 0; width: 2.6rem; height: 2.6rem; padding: 0; border: 0; border-radius: 50%; background: var(--surface); box-shadow: 0 3px 18px #0001; }
 .settings-close:hover { background: var(--hover); }
-.settings-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 2rem 2rem; scrollbar-width: thin; }
-.settings-section + .settings-section { margin-top: 2rem; }
-.settings-section > h3 { margin-bottom: .7rem; font-size: .9rem; font-weight: 600; color: var(--muted); }
-.settings-card { border-radius: 1.4rem; background: var(--hover); }
+.settings-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 1.5rem 1.5rem; scrollbar-width: thin; }
+.settings-section + .settings-section { margin-top: 1.25rem; }
+.settings-section > h3 { margin-bottom: .5rem; font-size: .9rem; font-weight: 600; color: var(--muted); }
+.settings-card { border-radius: 1rem; background: var(--hover); }
 .settings-card + .settings-card { margin-top: 1rem; }
-.settings-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 4.3rem; padding: 1rem 1.25rem; font-size: .95rem; }
+.settings-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 3.5rem; padding: .65rem 1rem; font-size: .95rem; }
 .settings-row + .settings-row { border-top: 1px solid color-mix(in srgb, var(--ink) 7%, transparent); }
 .settings-row > :is(input, textarea, select) { width: 64%; min-width: 0; min-height: 2rem; padding: .3rem; border: 0; border-radius: .35rem; background: transparent; font-size: .9rem; }
 .settings-row > input, .settings-row > select { text-align: end; }
 .settings-textarea { align-items: flex-start; }
-.settings-textarea > textarea { resize: vertical; min-height: 3.5rem; max-height: 8rem; }
-.settings-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .8rem; margin-top: 1rem; }
+.settings-textarea > textarea { resize: vertical; min-height: 3rem; max-height: 8rem; }
+.settings-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .8rem; margin-top: .75rem; }
 .settings-dialog .button { min-height: 2.5rem; font-weight: 500; }
 .settings-actions .live-status { margin: 0; }
 .settings-modes, .settings-colors { display: flex; flex-shrink: 0; min-width: 0; border: 0; padding: 0; margin: 0; }
@@ -534,11 +534,11 @@ html:has(.workspace), .sidebar-history, .main-content { scrollbar-width: none; }
 .settings-colors input:checked + .settings-color { outline: 2px solid var(--muted); outline-offset: 3px; }
 .settings-colors input:checked + .settings-color svg { visibility: visible; }
 .settings-service { display: flex; align-items: center; gap: .75rem; font-size: 1rem; font-weight: 500; }
-.settings-token-form { margin-top: 1.5rem; }
+.settings-token-form { margin-top: 1rem; }
 .settings-token-form > label { display: grid; gap: .7rem; font-size: .9rem; }
 .settings-token-form input { width: 100%; min-height: 2.8rem; padding: .7rem .85rem; border: 1px solid var(--line); border-radius: .8rem; background: var(--surface); }
 .settings-token-form .settings-actions { justify-content: space-between; font-size: .85rem; }
-.settings-help { margin-top: 1.5rem; color: var(--muted); font-size: .82rem; }
+.settings-help { margin-top: 1rem; color: var(--muted); font-size: .82rem; }
 .settings-help > summary { font-weight: 400; }
 .settings-help > p { margin-top: .7rem; line-height: 1.8; }
 .settings-help .settings-token-form { color: var(--ink); }
@@ -559,16 +559,16 @@ html:has(.workspace), .sidebar-history, .main-content { scrollbar-width: none; }
 .settings-note > .markdown { margin-top: 1rem; }
 .settings-note > .button { margin-top: .75rem; }
 @media (max-width: 700px) {
-  .settings-dialog { width: calc(100vw - 1rem); height: calc(100dvh - 1rem); border-radius: 1.4rem; }
+  .settings-dialog { width: calc(100dvw - 1rem); height: min(36rem, calc(100dvh - 2rem)); border-radius: 1.25rem; }
   .settings-layout { grid-template-columns: 4rem minmax(0, 1fr); }
   .settings-sidebar { padding: 1.25rem .4rem; }
   .settings-sidebar h1 { padding: 0; margin-bottom: 1.5rem; font-size: .9rem; text-align: center; line-height: 2.6rem; }
   .settings-sidebar nav button { justify-content: center; gap: 0; padding: .7rem; }
   .settings-sidebar nav button span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .settings-header { padding: 1.25rem 1rem 1.5rem; }
+  .settings-header { padding: 1rem 1rem .85rem; }
   .settings-header h2 { font-size: 1.2rem; }
   .settings-scroll { padding: 0 1rem 1.5rem; }
-  .settings-row { gap: .5rem; padding: .85rem .9rem; font-size: .85rem; }
+  .settings-row { gap: .5rem; padding: .65rem .9rem; font-size: .85rem; }
   .settings-row > :is(input, textarea, select) { width: 59%; font-size: .85rem; }
   .settings-mode-icon { width: 2rem; height: 2rem; }
   .settings-colors { gap: .55rem; }
