@@ -19,17 +19,17 @@ export function modelProvider(config: Extract<Config, { demo: false }>) {
     },
     models: [{
       id: config.model, name: config.model, provider: 'openai', api: apiName,
-      input: ['text', 'image'], reasoning: false, contextWindow: 32_768, maxTokens: 4096,
+      input: ['text', 'image'], reasoning: false, contextWindow: 32_768, maxTokens: 16_384,
       // Custom endpoints do not provide a reliable price catalog. Token counts remain available.
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      ...known, baseUrl,
+      ...known, ...(config.openai.maxTokens === undefined ? {} : { maxTokens: config.openai.maxTokens }), baseUrl,
     }],
     api: api === 'chat-completions' ? openAICompletionsApi() : openAIResponsesApi(),
   });
   const limited: typeof provider = {
     ...provider,
     streamSimple(model, transcript, options) {
-      return provider.streamSimple(model, transcript, { ...options, maxTokens: Math.min(options?.maxTokens ?? 4096, 4096) });
+      return provider.streamSimple(model, transcript, { ...options, maxTokens: Math.min(options?.maxTokens ?? model.maxTokens, model.maxTokens) });
     },
   };
   return limited;

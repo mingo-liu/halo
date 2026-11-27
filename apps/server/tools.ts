@@ -36,6 +36,7 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
   function currentRun(conversationId: number) {
     const run = required(store.activeByPiId(conversationId), '当前任务已经结束。');
     if (run.cancelRequested) throw new HttpError(409, '任务正在停止。');
+    if (store.isSuperseding(run)) throw new HttpError(409, '正在根据新要求调整任务。');
     return run;
   }
 

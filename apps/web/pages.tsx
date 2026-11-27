@@ -2,7 +2,7 @@ import { ArrowUp, Bell, CalendarDays, Clock3, ListTodo, Plus, Trash2 } from 'luc
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
 import {
-  history, isTerminal, note, run, schedule, scheduleInput, thread,
+  history, isTerminal, note, run, runSubmission, schedule, scheduleInput, thread,
 } from '../../packages/contracts/index.ts';
 import type { AccessRequest, Attachment, History, InboxItem, Run, Schedule, Thread, TimelineItem } from '../../packages/contracts/index.ts';
 import { api, errorMessage, success } from './api.ts';
@@ -18,9 +18,17 @@ const triggerNames: Record<Run['trigger'], string> = { manual: '对话', schedul
 function mergeTimeline(base: TimelineItem[], live: TimelineItem[]): TimelineItem[] {
   const flattened = new Map<string, TimelineItem>();
   for (const item of [...base, ...live]) {
-    flattened.set(item.kind === 'tool' ? `tool:${item.callId}` : `message:${item.id}`, item);
+    const key = item.kind === 'tool' ? `tool:${item.callId}` : item.input ? `input:${item.input.id}` : `message:${item.id}`;
+    const previous = flattened.get(key);
+    if (!previous || item.id > 0 || previous.id <= 0) {
+      flattened.set(key, item.kind === 'message' && previous?.kind === 'message' && previous.superseded ? { ...item, superseded: true } : item);
+    }
   }
-  return [...flattened.values()].sort((left, right) => left.id - right.id);
+  return [...flattened.values()].sort((left, right) => {
+    const a = left.kind === 'message' ? left.input : undefined;
+    const b = right.kind === 'message' ? right.input : undefined;
+    return (a?.after ?? left.id) - (b?.after ?? right.id) || Number(Boolean(a)) - Number(Boolean(b)) || (a?.id ?? left.id) - (b?.id ?? right.id);
+  });
 }
 
 export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run[]; refresh: () => void }) {
@@ -31,6 +39,7 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
   const [preparingFiles, setPreparingFiles] = useState(false);
   const [state, setState] = useState<History>({ items: [], cursor: null });
   const [sending, setSending] = useState(false);
+  const submitting = useRef(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef<{ text: string; key: string; threadId: string; files: File[] }>(undefined);
@@ -38,9 +47,11 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
   const composer = useRef<HTMLTextAreaElement>(null);
   const composerLayer = useRef<HTMLDivElement>(null);
   const followBottom = useRef(true);
-  const current = localRun && (!latest || localRun.createdAt >= latest.createdAt) ? localRun : latest;
-  const { view, connection, error: viewError } = useRunView(current?.id);
-  const busy = view?.run ? activeStatus(view.run) : Boolean(current && activeStatus(current));
+  const current = localRun && (!latest || (localRun.id === latest.id ? localRun.revision >= latest.revision : localRun.createdAt >= latest.createdAt)) ? localRun : latest;
+  const { view, connection, error: viewError } = useRunView(current?.id, current?.revision);
+  const busy = view?.run && view.run.revision >= (current?.revision ?? 0) ? activeStatus(view.run) : Boolean(current && activeStatus(current));
+  const adjusting = busy && Boolean((sending && selected) || view?.adjusting || (current && view && current.revision > view.run.revision));
+  const partial = adjusting ? '' : view?.partial ?? '';
   const waiting = busy && (view?.run.status ?? current?.status) !== 'waiting_approval';
 
   useEffect(() => {
@@ -65,7 +76,8 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = message.trim() || (files.length ? '请阅读上传的文件。' : '');
-    if (!text || sending || busy || preparingFiles) return;
+    if (!text || submitting.current || preparingFiles) return;
+    submitting.current = true;
     setSending(true);
     setError('');
     try {
@@ -76,28 +88,31 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
         pending.current = { text, key: crypto.randomUUID(), threadId: target.id, files };
       }
       const submission = pending.current;
-      const item = await api(`/threads/${submission.threadId}/runs`, run, {
+      const item = await api(`/threads/${submission.threadId}/runs`, runSubmission, {
         method: 'POST', body: { key: submission.key, prompt: text, files: await Promise.all(files.map(encodeFile)) },
       });
       setLocalRun(item);
+      setState((previous) => ({ ...previous, items: mergeTimeline(previous.items.map((entry) =>
+        busy && entry.kind === 'message' && entry.role === 'assistant' && entry.runId === item.id ? { ...entry, superseded: true } : entry), [item.message]) }));
       pending.current = undefined;
       setMessage('');
       setFiles([]);
       refresh();
       if (!selected) navigate(`/?thread=${submission.threadId}`);
     } catch (cause) { setError(errorMessage(cause)); }
-    finally { setSending(false); }
+    finally { submitting.current = false; setSending(false); requestAnimationFrame(() => composer.current?.focus()); }
   }
 
   function sendOnEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key !== 'Enter' || event.shiftKey) return;
     event.preventDefault();
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.repeat || sending || busy || preparingFiles || (!message.trim() && !files.length)) return;
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.repeat || submitting.current || preparingFiles || (!message.trim() && !files.length)) return;
     event.currentTarget.form?.requestSubmit();
   }
 
   const items = mergeTimeline(state.items, view?.items ?? []);
-  const messages = items.filter((item) => item.kind === 'message');
+  const messages = items.filter((item) => item.kind === 'message').map((item) =>
+    adjusting && item.kind === 'message' && item.role === 'assistant' && item.runId === current?.id ? { ...item, superseded: true } : item);
   useEffect(() => {
     const area = conversation.current;
     if (area && followBottom.current) area.scrollTop = area.scrollHeight;
@@ -131,7 +146,7 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
       followBottom.current = area.scrollHeight - area.scrollTop - area.clientHeight < 80;
     }}>
       {state.cursor && <button className="button subtle" disabled={loadingEarlier} onClick={() => void loadEarlier()}>加载较早消息</button>}
-      <Timeline items={messages} partial={view?.partial ?? ''} onEdit={async (text, attachments: Attachment[] = []) => {
+      <Timeline items={messages} partial={partial} onEdit={async (text, attachments: Attachment[] = []) => {
         if (sending || preparingFiles) return;
         setError('');
         setMessage(text);
@@ -150,8 +165,8 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
         finally { setPreparingFiles(false); requestAnimationFrame(() => composer.current?.focus()); }
       }} />
       {waiting && <div className="typing-indicator" role="status">
-        <span className="sr-only">{connection === 'reconnecting' ? '正在重新连接任务进度…' : 'Halo 正在回复…'}</span>
-        <span className="typing-dots" aria-hidden="true"><span /><span /><span /></span>
+        {adjusting ? <span>正在根据新要求调整…</span> : <><span className="sr-only">{connection === 'reconnecting' ? '正在重新连接任务进度…' : 'Halo 正在回复…'}</span>
+          <span className="typing-dots" aria-hidden="true"><span /><span /><span /></span></>}
       </div>}
       {view && (!busy || view.run.status === 'waiting_approval') && (view.artifacts.length > 0 || view.approvals.length > 0 || view.accessRequests.length > 0 || view.run.error) && <RunSummary view={view} refresh={refresh} />}
       {view && !busy && view.artifacts.length === 0 && view.approvals.length === 0 && !view.run.error
@@ -162,10 +177,10 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
       {preparingFiles && <p className="attachment-upload-status" role="status">正在准备原消息附件…</p>}
       <FilePicker files={files} onChange={setFiles} onError={setError} disabled={sending || preparingFiles} />
       <label className="sr-only" htmlFor="followup">追问内容</label>
-      <textarea ref={composer} id="followup" placeholder={busy ? '可以先写下追问，当前任务结束后发送…' : '继续追问'} value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={sendOnEnter} maxLength={12000} required={!files.length} disabled={sending || preparingFiles} />
-      <div className="composer-bottom"><span>{busy ? '等待当前任务结束' : '发送到当前会话'}</span>
-        {busy && current ? <RunControls item={view?.run ?? current} refresh={refresh} compact />
-          : <button className="icon-button primary" type="submit" disabled={(!message.trim() && !files.length) || sending || preparingFiles} aria-label="发送追问"><ArrowUp size={20} aria-hidden /></button>}
+      <textarea ref={composer} id="followup" placeholder={busy ? '补充要求或调整方向…' : '继续追问'} value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={sendOnEnter} enterKeyHint="send" maxLength={12000} required={!files.length} disabled={sending || preparingFiles} />
+      <div className="composer-bottom"><span>{busy ? '可以继续发送消息' : '发送到当前会话'}</span>
+        {busy && current && <RunControls item={view?.run ?? current} refresh={refresh} compact />}
+        {(!busy || message.trim() || files.length > 0) && <button className="icon-button primary" type="submit" disabled={(!message.trim() && !files.length) || sending || preparingFiles} aria-label="发送消息"><ArrowUp size={20} aria-hidden /></button>}
       </div>
     </form>
     <Notice error={error || viewError} />

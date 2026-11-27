@@ -26,6 +26,9 @@ export const run = z.object({
   id, threadId: id, prompt, status: runStatus, createdAt: z.number(), updatedAt: z.number(),
   cancelRequested: z.boolean(), error: z.string().nullable(), retryOf: id.nullable(),
   trigger: z.enum(['manual', 'schedule', 'trial']),
+  revision: z.number().int().nonnegative().default(0),
+  appliedRevision: z.number().int().nonnegative().default(0),
+  attemptId: z.number().int().positive().nullable().default(null),
 });
 export const source = z.object({ title: z.string(), url: z.url({ protocol: /^https?$/ }), accessedAt: z.number() });
 export const artifact = z.object({ id, runId: id, title, markdown: z.string(), sources: z.array(source), createdAt: z.number() });
@@ -57,14 +60,18 @@ export const scheduleInput = z.object({
 });
 export const schedule = scheduleInput.extend({ id, nextRunAt: z.number().nullable() });
 export const timelineItem = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('message'), id: z.number(), role: z.enum(['user', 'assistant']), text: z.string(), attachments: attachment.array().optional() }),
+  z.object({ kind: z.literal('message'), id: z.number(), role: z.enum(['user', 'assistant']), text: z.string(), attachments: attachment.array().optional(),
+    input: z.object({ id: z.number().int().positive(), after: z.number().int().nonnegative() }).optional(),
+    superseded: z.boolean().optional(), runId: id.optional() }),
   z.object({ kind: z.literal('tool'), id: z.number(), callId: z.string(), name: z.string(), state: z.enum(['running', 'waiting', 'done', 'error']), text: z.string() }),
 ]);
 export const history = z.object({ items: z.array(timelineItem), cursor: z.string().nullable() });
+export const runSubmission = run.extend({ message: timelineItem });
 export const runView = z.object({
   run, items: z.array(timelineItem), partial: z.string(), artifacts: z.array(artifact.omit({ markdown: true })),
   approvals: z.array(approval), cursor: z.string().nullable(),
   accessRequests: accessRequest.array().default([]),
+  adjusting: z.boolean().default(false),
 });
 
 export type Thread = z.infer<typeof thread>;

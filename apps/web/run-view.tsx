@@ -9,10 +9,12 @@ import { UserMessage } from './user-message.tsx';
 import { MessageActions } from './message-actions.tsx';
 import { AccessRequestCard } from './access-request-card.tsx';
 
-export function useRunView(id: string | undefined) {
+export function useRunView(id: string | undefined, minimumRevision = 0) {
   const [view, setView] = useState<RunView>();
   const [connection, setConnection] = useState<'connected' | 'reconnecting' | 'connecting'>('connecting');
   const [error, setError] = useState('');
+  const revision = useRef(minimumRevision);
+  revision.current = minimumRevision;
   useEffect(() => {
     setView(undefined);
     setError('');
@@ -20,22 +22,30 @@ export function useRunView(id: string | undefined) {
     if (!id) return;
     const abort = new AbortController();
     let receivedLive = false;
+    let newestRevision = 0;
+    let newestAttempt = 0;
+    function accept(data: RunView): boolean {
+      if (data.run.revision < Math.max(revision.current, newestRevision) || (data.run.attemptId ?? 0) < newestAttempt) return false;
+      newestRevision = data.run.revision;
+      newestAttempt = data.run.attemptId ?? 0;
+      setView(data);
+      return true;
+    }
     const events = new EventSource(`/api/runs/${id}/events`);
     const finish = () => events.close();
     events.addEventListener('snapshot', (event: MessageEvent<string>) => {
       try {
         const data = runView.parse(JSON.parse(event.data));
+        if (!accept(data)) return;
         receivedLive = true;
         setError('');
         setConnection('connected');
-        setView(data);
         if (isTerminal(data.run.status)) finish();
       } catch { setError('暂时无法读取任务进度。'); }
     });
     events.addEventListener('error', () => setConnection('reconnecting'));
     void api(`/runs/${id}`, runView, { signal: abort.signal }).then((data) => {
-      if (!receivedLive) setView(data);
-      if (isTerminal(data.run.status)) finish();
+      if (!receivedLive && accept(data) && isTerminal(data.run.status)) finish();
     }).catch((cause: unknown) => { if (!abort.signal.aborted) setError(errorMessage(cause)); });
     return () => { abort.abort(); events.close(); };
   }, [id]);
@@ -61,7 +71,7 @@ function AssistantMessage({ text, expanded, toggle }: { text: string; expanded: 
 }
 
 export function Timeline({ items, partial, onEdit }: { items: TimelineItem[]; partial: string; onEdit?: (text: string, attachments?: Attachment[]) => void }) {
-  const [expanded, setExpanded] = useState<number>();
+  const [expanded, setExpanded] = useState<string>();
   useEffect(() => {
     if (expanded === undefined) return;
     const closeOutside = (event: PointerEvent) => {
@@ -71,20 +81,26 @@ export function Timeline({ items, partial, onEdit }: { items: TimelineItem[]; pa
     return () => document.removeEventListener('pointerdown', closeOutside);
   }, [expanded]);
   return <div className="timeline">
-    {items.map((item) => item.kind === 'message'
+    {items.map((item) => {
+      const key = item.kind === 'message' && item.input ? `input:${item.input.id}` : `message:${item.id}`;
+      return item.kind === 'message'
+      && item.superseded ? <details className="superseded-message" key={key}>
+        <summary>已被新要求替换的回复</summary><Markdown>{item.text}</Markdown>
+      </details> : item.kind === 'message'
       ? item.role === 'user'
-        ? <UserMessage key={`message:${item.id}`} text={item.text} attachments={item.attachments} expanded={expanded === item.id}
-          toggle={() => setExpanded((previous) => previous === item.id ? undefined : item.id)}
+        ? <UserMessage key={key} text={item.text} attachments={item.attachments} expanded={expanded === key}
+          toggle={() => setExpanded((previous) => previous === key ? undefined : key)}
           onEdit={onEdit ? (text) => { onEdit(text, item.attachments); setExpanded(undefined); } : undefined} />
-        : <AssistantMessage key={`message:${item.id}`} text={item.text} expanded={expanded === item.id}
-          toggle={() => setExpanded((previous) => previous === item.id ? undefined : item.id)} />
+        : <AssistantMessage key={key} text={item.text} expanded={expanded === key}
+          toggle={() => setExpanded((previous) => previous === key ? undefined : key)} />
       : <div className={`tool-line tool-${item.state}`} key={`tool:${item.id}:${item.callId}`}>
         <span className="tool-dot" aria-hidden />
         {item.text && item.state === 'error'
           ? <details><summary>{toolNames[item.name] ?? item.name}</summary><p className="preserve">{item.text}</p></details>
           : <span>{toolNames[item.name] ?? item.name}</span>}
         <span className="muted">{item.state === 'done' ? '完成' : item.state === 'error' ? '未完成' : item.state === 'waiting' ? '等待确认' : '进行中'}</span>
-      </div>)}
+      </div>;
+    })}
     {partial && <article className="message assistant"><h2 className="sr-only">Halo</h2><Markdown>{partial}</Markdown></article>}
   </div>;
 }

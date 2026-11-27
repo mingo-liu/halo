@@ -152,9 +152,10 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     const input = manualInput.parse(request.body);
     const files = await parseFiles(input.files);
     if (!acceptsImages && files.some((file) => file.mediaType.startsWith('image/'))) throw new HttpError(415, '当前模型不支持图片，请配置支持图片的模型后重试。');
-    const item = store.createRun({ threadId, prompt: input.prompt, requestKey: input.key, trigger: 'manual', files });
+    const afterEntry = await runtime.lastEntry(threadId);
+    const item = store.createRun({ threadId, prompt: input.prompt, requestKey: input.key, trigger: 'manual', files, afterEntry });
     void runtime.tick();
-    return reply.code(202).send(run.parse(item));
+    return reply.code(202).send({ ...run.parse(item), message: runtime.inputMessage(required(store.getInput(input.key))) });
   });
   server.get('/api/threads/:id/messages', async (request) => {
     const { id: threadId } = routeId.parse(request.params);
@@ -185,9 +186,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     const previous = required(store.getRun(previousId));
     if (previous.status !== 'failed' && previous.status !== 'cancelled') throw new HttpError(409, '此任务当前无法重试。');
     const { key } = keyed.parse(request.body);
-    const item = store.createRun({
-      threadId: previous.threadId, prompt: previous.prompt, requestKey: key, trigger: 'manual', retryOf: previousId, files: store.filesForRun(previousId),
-    });
+    const item = store.retryRun(previousId, key, await runtime.lastEntry(previous.threadId));
     void runtime.tick();
     return reply.code(202).send(run.parse(item));
   });

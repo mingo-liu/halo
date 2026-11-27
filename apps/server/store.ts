@@ -21,6 +21,15 @@ const runRow = run.extend({
   cancelRequested: sqlBoolean, submissionId: sqliteId, startedAt: z.number().nullable(), requestKey: z.string(),
   scheduleId: z.string().nullable(), firstEntry: sqliteId, lastEntry: sqliteId,
 });
+const inputRow = z.object({
+  id: z.number().int().positive(), runId: z.uuid(), requestKey: z.string(), prompt: z.string(),
+  createdAt: z.number(), afterEntry: z.number(), submissionId: sqliteId, entryId: sqliteId,
+});
+const attemptRow = z.object({
+  id: z.number().int().positive(), runId: z.uuid(), revision: z.number().int().positive(),
+  phase: z.enum(['preparing', 'running', 'superseding', 'superseded', 'succeeded', 'failed', 'cancelled']),
+  afterEntry: z.number(), lastEntry: sqliteId, submissionId: sqliteId, createdAt: z.number(),
+});
 const approvalRow = approval.extend({ taskId: z.number(), digest: z.string(), signalPending: sqlBoolean });
 const scheduleRow = schedule.omit({ period: true }).extend({
   enabled: sqlBoolean, cadence: z.enum(['daily', 'weekly']), weekday: z.number().nullable(),
@@ -36,6 +45,8 @@ const receipt = z.object({ result: z.string() });
 const githubRow = z.object({ login: z.string(), encryptedToken: z.string(), checkedAt: z.number(), message: z.string() });
 const accessRow = accessRequest.extend({ taskId: z.number(), digest: z.string(), signalPending: sqlBoolean });
 export type StoredRun = z.infer<typeof runRow>;
+export type StoredInput = z.infer<typeof inputRow>;
+export type StoredAttempt = z.infer<typeof attemptRow>;
 export type StoredApproval = z.infer<typeof approvalRow>;
 export type StoredThread = z.infer<typeof threadRow>;
 type RunDraft = {
@@ -46,6 +57,7 @@ type RunDraft = {
   retryOf?: string;
   scheduleId?: string;
   files?: ParsedFile[];
+  afterEntry?: number;
 };
 
 const schema = `
@@ -62,10 +74,21 @@ const schema = `
     error TEXT, retryOf TEXT REFERENCES runs(id), scheduleId TEXT, firstEntry INTEGER, lastEntry INTEGER
   ) STRICT;
   CREATE UNIQUE INDEX IF NOT EXISTS runs_one_active_thread ON runs(threadId) WHERE status IN ${active};
+  CREATE TABLE IF NOT EXISTS run_inputs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, runId TEXT NOT NULL REFERENCES runs(id),
+    requestKey TEXT NOT NULL UNIQUE, prompt TEXT NOT NULL, createdAt INTEGER NOT NULL,
+    afterEntry INTEGER NOT NULL, submissionId INTEGER UNIQUE, entryId INTEGER
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS run_inputs_run ON run_inputs(runId, id);
+  CREATE TABLE IF NOT EXISTS run_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, runId TEXT NOT NULL REFERENCES runs(id), revision INTEGER NOT NULL,
+    phase TEXT NOT NULL, afterEntry INTEGER NOT NULL, lastEntry INTEGER, submissionId INTEGER UNIQUE, createdAt INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS run_attempts_run ON run_attempts(runId, id);
   CREATE TABLE IF NOT EXISTS attachments (
     id TEXT PRIMARY KEY, runId TEXT NOT NULL REFERENCES runs(id), name TEXT NOT NULL,
     mediaType TEXT NOT NULL, size INTEGER NOT NULL, data BLOB NOT NULL, text TEXT NOT NULL, digest TEXT NOT NULL,
-    pdfScanPages TEXT NOT NULL DEFAULT '[]'
+    pdfScanPages TEXT NOT NULL DEFAULT '[]', inputId INTEGER REFERENCES run_inputs(id)
   ) STRICT;
   CREATE INDEX IF NOT EXISTS attachments_run ON attachments(runId);
   CREATE TABLE IF NOT EXISTS schedules (
@@ -129,10 +152,32 @@ export class Store {
     this.#db = new DatabaseSync(path);
     this.#db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;');
     this.#db.exec(schema);
+    const runColumns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(runs)').all());
+    for (const [name, definition] of [['revision', 'INTEGER NOT NULL DEFAULT 0'], ['appliedRevision', 'INTEGER NOT NULL DEFAULT 0'], ['attemptId', 'INTEGER']]) {
+      if (!runColumns.some((column) => column.name === name)) this.#db.exec(`ALTER TABLE runs ADD COLUMN ${name} ${definition}`);
+    }
     const fileColumns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(attachments)').all());
     if (!fileColumns.some(({ name }) => name === 'pdfScanPages')) {
       this.#db.exec("ALTER TABLE attachments ADD COLUMN pdfScanPages TEXT NOT NULL DEFAULT '[]'");
     }
+    if (!fileColumns.some(({ name }) => name === 'inputId')) {
+      this.#db.exec('ALTER TABLE attachments ADD COLUMN inputId INTEGER REFERENCES run_inputs(id)');
+    }
+    this.#db.exec(`INSERT OR IGNORE INTO run_inputs (runId, requestKey, prompt, createdAt, afterEntry, submissionId, entryId)
+      SELECT id, requestKey, prompt, createdAt, MAX(COALESCE(firstEntry, 1) - 1, 0), submissionId, firstEntry FROM runs
+      WHERE NOT EXISTS (SELECT 1 FROM run_inputs i WHERE i.requestKey = runs.requestKey) ORDER BY createdAt, rowid;
+      UPDATE attachments SET inputId = (SELECT i.id FROM run_inputs i JOIN runs r ON r.requestKey = i.requestKey WHERE r.id = attachments.runId)
+      WHERE inputId IS NULL;`);
+    this.#db.exec(`UPDATE runs SET revision = (SELECT MAX(i.id) FROM run_inputs i WHERE i.runId = runs.id) WHERE revision = 0;
+      INSERT INTO run_attempts (runId, revision, phase, afterEntry, lastEntry, submissionId, createdAt)
+      SELECT r.id, CASE WHEN r.status IN ${active} THEN i.id ELSE r.revision END,
+        CASE WHEN r.status IN ${active} THEN 'running' ELSE r.status END,
+        MAX(COALESCE(r.firstEntry, 1) - 1, 0), r.lastEntry, r.submissionId, r.createdAt
+      FROM runs r JOIN run_inputs i ON i.requestKey = r.requestKey
+      WHERE r.submissionId IS NOT NULL AND r.attemptId IS NULL;
+      UPDATE runs SET attemptId = (SELECT MAX(a.id) FROM run_attempts a WHERE a.runId = runs.id),
+        appliedRevision = COALESCE((SELECT a.revision FROM run_attempts a WHERE a.runId = runs.id ORDER BY a.id DESC LIMIT 1), 0)
+      WHERE attemptId IS NULL;`);
     const columns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(threads)').all());
     for (const column of ['pinned', 'archived']) {
       if (!columns.some(({ name }) => name === column)) {
@@ -189,6 +234,8 @@ export class Store {
     yield { kind: 'permissions', value: this.getPermissions() };
     yield* this.#exportRows('thread', threadRow.transform((value) => thread.parse(value)), 'SELECT * FROM threads ORDER BY createdAt');
     yield* this.#exportRows('run', runRow.transform((value) => run.parse(value)), 'SELECT * FROM runs ORDER BY createdAt');
+    yield* this.#exportRows('input', inputRow.omit({ requestKey: true, submissionId: true }), 'SELECT * FROM run_inputs ORDER BY id');
+    yield* this.#exportRows('attempt', attemptRow.omit({ submissionId: true }), 'SELECT * FROM run_attempts ORDER BY id');
     for (const item of this.listSchedules()) yield { kind: 'schedule', value: item };
     yield* this.#exportRows('note', note, 'SELECT * FROM notes ORDER BY updatedAt');
     yield* this.#exportRows('report', artifactRow, 'SELECT * FROM artifacts ORDER BY createdAt');
@@ -299,6 +346,8 @@ export class Store {
       this.#db.prepare(`DELETE FROM tool_receipts WHERE taskId IN (SELECT taskId FROM tool_budget WHERE runId IN (${runs}))`).run(id);
       this.#db.prepare(`DELETE FROM tool_budget WHERE runId IN (${runs})`).run(id);
       this.#db.prepare(`DELETE FROM attachments WHERE runId IN (${runs})`).run(id);
+      this.#db.prepare(`DELETE FROM run_inputs WHERE runId IN (${runs})`).run(id);
+      this.#db.prepare(`DELETE FROM run_attempts WHERE runId IN (${runs})`).run(id);
       this.#db.prepare(`UPDATE runs SET retryOf = NULL WHERE retryOf IN (${runs})`).run(id);
       this.#db.prepare('DELETE FROM runs WHERE threadId = ?').run(id);
       this.#db.prepare('DELETE FROM threads WHERE id = ?').run(id);
@@ -309,6 +358,20 @@ export class Store {
   getRun(id: string) { return this.#one(runRow, 'SELECT * FROM runs WHERE id = ?', id); }
   filesForRun(runId: string) {
     return this.#all(fileRow, 'SELECT a.*, r.threadId FROM attachments a JOIN runs r ON r.id = a.runId WHERE a.runId = ? ORDER BY a.rowid', runId);
+  }
+  filesForInput(inputId: number) {
+    return this.#all(fileRow, 'SELECT a.*, r.threadId FROM attachments a JOIN runs r ON r.id = a.runId WHERE a.inputId = ? ORDER BY a.rowid', inputId);
+  }
+  attachmentsForInput(inputId: number) {
+    return this.#all(attachment, 'SELECT id, name, mediaType, size FROM attachments WHERE inputId = ? ORDER BY rowid', inputId);
+  }
+  getInput(key: string) { return this.#one(inputRow, 'SELECT * FROM run_inputs WHERE requestKey = ?', key); }
+  inputsForRun(runId: string) { return this.#all(inputRow, 'SELECT * FROM run_inputs WHERE runId = ? ORDER BY id', runId); }
+  inputsForThread(threadId: string) {
+    return this.#all(inputRow, 'SELECT i.* FROM run_inputs i JOIN runs r ON r.id = i.runId WHERE r.threadId = ? ORDER BY i.id', threadId);
+  }
+  setInputEntry(id: number, entryId: number) {
+    this.#db.prepare('UPDATE run_inputs SET entryId = ? WHERE id = ? AND entryId IS NULL').run(entryId, id);
   }
   getFile(id: string) {
     return this.#one(fileRow, 'SELECT a.*, r.threadId FROM attachments a JOIN runs r ON r.id = a.runId WHERE a.id = ?', id);
@@ -321,43 +384,110 @@ export class Store {
     return this.#all(runRow, `SELECT * FROM runs WHERE status IN ${active} ORDER BY createdAt`);
   }
   #createRun(draft: RunDraft, now: number): StoredRun {
-    const existing = this.#one(runRow, 'SELECT * FROM runs WHERE requestKey = ?', draft.requestKey);
-    if (existing) {
-      if (existing.prompt !== draft.prompt || (draft.threadId && existing.threadId !== draft.threadId)
-        || existing.trigger !== draft.trigger || existing.retryOf !== (draft.retryOf ?? null)
-        || existing.scheduleId !== (draft.scheduleId ?? null)
-        || JSON.stringify(this.filesForRun(existing.id).map(({ name, digest }) => ({ name, digest }))) !== JSON.stringify((draft.files ?? []).map(({ name, digest }) => ({ name, digest })))) {
+    const previousInput = this.getInput(draft.requestKey);
+    if (previousInput) {
+      const existing = required(this.getRun(previousInput.runId));
+      const initial = previousInput.requestKey === existing.requestKey;
+      if (previousInput.prompt !== draft.prompt || (draft.threadId && existing.threadId !== draft.threadId)
+        || (initial ? existing.trigger !== draft.trigger || existing.retryOf !== (draft.retryOf ?? null)
+          || existing.scheduleId !== (draft.scheduleId ?? null) : draft.trigger !== 'manual' || draft.retryOf !== undefined || draft.scheduleId !== undefined)
+        || JSON.stringify(this.filesForInput(previousInput.id).map(({ name, digest }) => ({ name, digest }))) !== JSON.stringify((draft.files ?? []).map(({ name, digest }) => ({ name, digest })))) {
         throw new HttpError(409, '此提交标识已用于另一项任务。');
       }
       return existing;
     }
     const threadId = draft.threadId ?? this.createThread([...draft.prompt].slice(0, 42).join(''), now).id;
     required(this.getThread(threadId));
-    if (this.#db.prepare(`SELECT 1 FROM runs WHERE threadId = ? AND status IN ${active}`).get(threadId)) {
-      throw new HttpError(409, '这个会话已有进行中的任务，请等待或先停止。');
+    const ongoing = this.#one(runRow, `SELECT * FROM runs WHERE threadId = ? AND status IN ${active}`, threadId);
+    if (ongoing) {
+      if (ongoing.cancelRequested || draft.trigger !== 'manual' || draft.retryOf || draft.scheduleId) {
+        throw new HttpError(409, '这个会话的任务正在停止或无法接收新消息，请稍后再发送。');
+      }
+      this.#addInput(ongoing.id, draft, now);
+      this.#db.prepare('UPDATE runs SET updatedAt = ? WHERE id = ?').run(now, ongoing.id);
+      this.#db.prepare('UPDATE threads SET updatedAt = ? WHERE id = ?').run(now, threadId);
+      return required(this.getRun(ongoing.id));
     }
     const id = randomUUID();
     this.#db.prepare(`INSERT INTO runs
       (id, threadId, prompt, requestKey, status, trigger, createdAt, updatedAt, retryOf, scheduleId)
       VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)`)
       .run(id, threadId, draft.prompt, draft.requestKey, draft.trigger, now, now, draft.retryOf ?? null, draft.scheduleId ?? null);
-    for (const file of draft.files ?? []) {
-      this.#db.prepare('INSERT INTO attachments (id, runId, name, mediaType, size, data, text, digest, pdfScanPages) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(randomUUID(), id, file.name, file.mediaType, file.size, file.data, file.text, file.digest, JSON.stringify(file.pdfScanPages));
-    }
+    this.#addInput(id, draft, now);
     this.#db.prepare('UPDATE threads SET updatedAt = ? WHERE id = ?').run(now, threadId);
     return required(this.getRun(id));
+  }
+  #addInput(runId: string, draft: RunDraft, now: number) {
+    this.#db.prepare('INSERT INTO run_inputs (runId, requestKey, prompt, createdAt, afterEntry) VALUES (?, ?, ?, ?, ?)')
+      .run(runId, draft.requestKey, draft.prompt, now, draft.afterEntry ?? 0);
+    const input = required(this.getInput(draft.requestKey));
+    this.#db.prepare('UPDATE runs SET revision = ? WHERE id = ?').run(input.id, runId);
+    for (const file of draft.files ?? []) {
+      this.#db.prepare('INSERT INTO attachments (id, runId, name, mediaType, size, data, text, digest, pdfScanPages, inputId) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(randomUUID(), runId, file.name, file.mediaType, file.size, file.data, file.text, file.digest, JSON.stringify(file.pdfScanPages), input.id);
+    }
   }
   createRun(draft: RunDraft, now = Date.now()) {
     return this.#transaction(() => this.#createRun(draft, now));
   }
+  attemptsForRun(runId: string) { return this.#all(attemptRow, 'SELECT * FROM run_attempts WHERE runId = ? ORDER BY id', runId); }
+  attemptsForThread(threadId: string) {
+    return this.#all(attemptRow, 'SELECT a.* FROM run_attempts a JOIN runs r ON r.id = a.runId WHERE r.threadId = ? ORDER BY a.id', threadId);
+  }
+  currentAttempt(runId: string) { return this.#one(attemptRow, 'SELECT a.* FROM run_attempts a JOIN runs r ON r.attemptId = a.id WHERE r.id = ?', runId); }
+  isSuperseding(item: StoredRun): boolean {
+    const attempt = this.currentAttempt(item.id);
+    return Boolean(attempt && (attempt.revision !== item.revision || attempt.phase === 'superseding'));
+  }
+  createAttempt(runId: string, afterEntry: number): StoredAttempt {
+    return this.#transaction(() => {
+      const item = required(this.getRun(runId));
+      this.#db.prepare("INSERT INTO run_attempts (runId, revision, phase, afterEntry, createdAt) VALUES (?, ?, 'preparing', ?, ?)")
+        .run(runId, item.revision, afterEntry, Date.now());
+      const attempt = required(this.#one(attemptRow, 'SELECT * FROM run_attempts WHERE runId = ? ORDER BY id DESC LIMIT 1', runId));
+      this.#db.prepare('UPDATE runs SET attemptId = ? WHERE id = ?').run(attempt.id, runId);
+      return attempt;
+    });
+  }
+  setAttemptPhase(id: number, phase: StoredAttempt['phase'], lastEntry: number | null = null) {
+    this.#db.prepare('UPDATE run_attempts SET phase = ?, lastEntry = COALESCE(?, lastEntry) WHERE id = ?').run(phase, lastEntry, id);
+  }
+  dispatchAttempt(attempt: StoredAttempt, submissionId: number) {
+    this.#transaction(() => {
+      this.#db.prepare("UPDATE run_attempts SET submissionId = ?, phase = 'running' WHERE id = ?").run(submissionId, attempt.id);
+      this.#db.prepare(`UPDATE runs SET submissionId = ?, appliedRevision = ?, startedAt = COALESCE(startedAt, ?),
+        status = 'running', updatedAt = ? WHERE id = ? AND status IN ${active}`)
+        .run(submissionId, attempt.revision, Date.now(), Date.now(), attempt.runId);
+    });
+  }
+  cancelPendingApprovals(runId: string) {
+    this.#db.prepare("UPDATE approvals SET status = 'cancelled', signalPending = 0 WHERE runId = ? AND status IN ('pending', 'approved')").run(runId);
+    this.#db.prepare("UPDATE access_requests SET status = 'cancelled', signalPending = 0 WHERE runId = ? AND status IN ('pending', 'approved')").run(runId);
+  }
+  retryRun(previousId: string, requestKey: string, afterEntry: number) {
+    return this.#transaction(() => {
+      const previous = required(this.getRun(previousId));
+      const inputs = this.inputsForRun(previousId);
+      const first = required(inputs[0]);
+      const now = Date.now();
+      const item = this.#createRun({ threadId: previous.threadId, prompt: first.prompt, requestKey, trigger: 'manual',
+        retryOf: previousId, files: this.filesForInput(first.id), afterEntry }, now);
+      for (const input of inputs.slice(1)) this.#createRun({ threadId: item.threadId, prompt: input.prompt,
+        requestKey: `${requestKey}:input:${input.id}`, trigger: 'manual', files: this.filesForInput(input.id), afterEntry }, now);
+      return required(this.getRun(item.id));
+    });
+  }
   markDispatched(id: string, submissionId: number, at = Date.now()) {
-    this.#db.prepare(`UPDATE runs SET submissionId = ?, startedAt = COALESCE(startedAt, ?),
-      status = CASE WHEN status = 'queued' THEN 'running' ELSE status END, updatedAt = ?
-      WHERE id = ? AND status IN ${active}`).run(submissionId, at, at, id);
+    this.#transaction(() => {
+      this.#db.prepare(`UPDATE runs SET submissionId = ?, startedAt = COALESCE(startedAt, ?),
+        status = CASE WHEN status = 'queued' THEN 'running' ELSE status END, updatedAt = ?
+        WHERE id = ? AND status IN ${active}`).run(submissionId, at, at, id);
+      this.#db.prepare('UPDATE run_inputs SET submissionId = ? WHERE requestKey = (SELECT requestKey FROM runs WHERE id = ?)').run(submissionId, id);
+    });
   }
   setFirstEntry(id: string, entry: number) {
     this.#db.prepare('UPDATE runs SET firstEntry = ? WHERE id = ? AND firstEntry IS NULL').run(entry, id);
+    this.#db.prepare('UPDATE run_inputs SET entryId = ? WHERE requestKey = (SELECT requestKey FROM runs WHERE id = ?) AND entryId IS NULL').run(entry, id);
   }
   markWaiting(id: string, waiting: boolean, at = Date.now()) {
     const state = waiting ? 'waiting_approval' : 'running';
@@ -552,7 +682,7 @@ export class Store {
       const item = required(this.approvalForTask(taskId));
       const parent = required(this.getRun(runId));
       if (item.status !== 'approved' || item.runId !== runId || item.digest !== digest
-        || item.expiresAt <= Date.now() || parent.cancelRequested || isTerminal(parent.status)) {
+        || item.expiresAt <= Date.now() || parent.cancelRequested || this.isSuperseding(parent) || isTerminal(parent.status)) {
         throw new HttpError(409, '此修改的确认已失效。');
       }
       const now = Date.now();

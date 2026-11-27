@@ -9,6 +9,7 @@ import { modelProvider } from '../apps/server/provider.ts';
 test('custom model uses configured credentials and streams chat completion text', async (t) => {
   let receivedModel: unknown;
   let receivedKey: unknown;
+  let receivedBudget: unknown;
   const fixture = createServer(async (request, response) => {
     request.setEncoding('utf8');
     let input = '';
@@ -16,6 +17,8 @@ test('custom model uses configured credentials and streams chat completion text'
     const body: unknown = JSON.parse(input);
     receivedModel = typeof body === 'object' && body !== null && 'model' in body ? body.model : undefined;
     receivedKey = request.headers.authorization;
+    receivedBudget = typeof body === 'object' && body !== null
+      ? ('max_tokens' in body ? body.max_tokens : 'max_completion_tokens' in body ? body.max_completion_tokens : undefined) : undefined;
     assert.equal(request.url, '/v1/chat/completions');
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     for (const delta of [{ role: 'assistant', content: '' }, { content: '你好，真实模型回复。' }]) {
@@ -51,4 +54,13 @@ test('custom model uses configured credentials and streams chat completion text'
   assert.equal(reply.content.filter((part) => part.type === 'text').map((part) => part.text).join(''), '你好，真实模型回复。');
   assert.equal(receivedModel, 'custom-model');
   assert.equal(receivedKey, 'Bearer fixture-key');
+  assert.equal(receivedBudget, 16_384);
+});
+
+test('model output budget can be configured without the former 4096 token cap', () => {
+  const config = readConfig({ HALO_MODEL: 'custom-model', HALO_MODEL_API: 'chat-completions', OPENAI_API_KEY: 'fixture-key', HALO_MODEL_MAX_TOKENS: '24576' });
+  assert.equal(config.demo, false);
+  if (config.demo) return;
+  assert.equal(modelProvider(config).getModels()[0]?.maxTokens, 24_576);
+  assert.throws(() => readConfig({ OPENAI_API_KEY: 'fixture-key', HALO_MODEL_MAX_TOKENS: '0' }));
 });

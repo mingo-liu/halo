@@ -9,6 +9,7 @@ const schema = z.object({
   HALO_DEMO: z.enum(['0', '1']).default('0'),
   HALO_MODEL: z.string().min(1).default('gpt-6-sol'),
   HALO_MODEL_API: z.enum(['responses', 'chat-completions']).default('responses'),
+  HALO_MODEL_MAX_TOKENS: z.coerce.number().int().min(256).max(262_144).optional(),
   OPENAI_API_KEY: z.string().transform((value) => value.trim() || undefined).optional(),
   OPENAI_BASE_URL: z.string().transform((value) => value.trim() || undefined).optional(),
   HALO_MAX_ACTIVE_RUNS: z.coerce.number().int().min(1).max(8).default(2),
@@ -34,6 +35,6 @@ export function readConfig(env: NodeJS.ProcessEnv) {
   if (!value.OPENAI_API_KEY) throw new Error('OPENAI_API_KEY is required outside demo mode.');
   const baseUrl = modelBaseUrl.parse(value.OPENAI_BASE_URL ?? 'https://api.openai.com/v1').href.replace(/\/+$/, '');
   return {
-    ...common, demo: false, openai: { apiKey: value.OPENAI_API_KEY, baseUrl, api: value.HALO_MODEL_API },
-  } satisfies { demo: false; openai: { apiKey: string; baseUrl: string; api: 'responses' | 'chat-completions' } } & typeof common;
+    ...common, demo: false, openai: { apiKey: value.OPENAI_API_KEY, baseUrl, api: value.HALO_MODEL_API, maxTokens: value.HALO_MODEL_MAX_TOKENS },
+  } satisfies { demo: false; openai: { apiKey: string; baseUrl: string; api: 'responses' | 'chat-completions'; maxTokens?: number } } & typeof common;
 }

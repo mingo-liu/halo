@@ -305,6 +305,8 @@ html:has(.workspace), .sidebar-history, .main-content { scrollbar-width: none; }
 .assistant-message { width: fit-content; max-width: 92%; min-inline-size: 0; }
 .assistant-message > .message { max-width: 100%; }
 .assistant-message .message-actions { justify-content: flex-start; }
+.superseded-message { max-inline-size: 92%; min-inline-size: 0; color: var(--muted); border-inline-start: 2px solid var(--line); padding-inline-start: .75rem; }
+.superseded-message > summary { cursor: pointer; font-size: .85rem; padding-block: .35rem; }
 .message-disclosure:focus-visible { position: static; width: auto; height: auto; margin: .25rem 0 0; padding: .25rem; overflow: visible; clip-path: none; white-space: normal; border: 0; border-radius: .25rem; background: transparent; color: var(--muted); }
 .user-message { justify-self: end; max-width: 85%; min-inline-size: 0; text-align: end; }
 .user-message .message-toggle { max-width: 100%; text-align: start; font-size: 1rem; line-height: 1.65; user-select: text; }

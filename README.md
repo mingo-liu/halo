@@ -32,6 +32,7 @@ Halo 不提供登录验证。请在本机或私有网络使用；公网部署需
 | `OPENAI_BASE_URL` | API 地址，如 `https://api.openai.com/v1` |
 | `HALO_MODEL` | 模型 ID，默认 `gpt-6-sol` |
 | `HALO_MODEL_API` | 默认 `responses`；兼容服务可用 `chat-completions` |
+| `HALO_MODEL_MAX_TOKENS` | 可选，覆盖模型输出预算（包含推理 token）；未知模型默认 16384 |
 | `HALO_DEMO` | 默认 `0`，设为 `1` 启用演示模式 |
 | `TZ` | 时区，默认跟随服务器，如 `Asia/Singapore` |
 
