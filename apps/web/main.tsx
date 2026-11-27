@@ -1,4 +1,4 @@
-import { Archive, Bell, CalendarClock, CheckCheck, CheckCircle2, CircleUserRound, ListTodo, Menu, MessageSquare, PanelRight, Plus, Search, Settings as SettingsIcon, X } from 'lucide-react';
+import { Archive, Bell, CalendarClock, CheckCheck, CheckCircle2, ListTodo, Menu, MessageSquare, PanelRight, Plus, Search, Settings as SettingsIcon, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { accessRequest, inboxItem, isTerminal, preferences } from '../../packages/contracts/index.ts';
@@ -98,7 +98,6 @@ function Workspace({ demo }: { demo: boolean }) {
         </Link>)}
       </nav>
       <Link className="rail-new" href="/" title="新对话" aria-label="新对话"><Plus size={22} aria-hidden /></Link>
-      <button type="button" className="rail-account" aria-label="个人设置" title="个人设置" aria-haspopup="dialog" onClick={() => openSettings()}><CircleUserRound size={23} strokeWidth={1.5} aria-hidden /></button>
     </aside>
     <aside className="sidebar" aria-label="会话列表">
       <div className="thread-heading">
