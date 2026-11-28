@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
 import { z } from 'zod';
-import { dataSummary, MAX_MEMORY_IMPORT_BYTES, memoryArchive, memoryImportResult } from '../../packages/contracts/data.ts';
-import { api, download, errorMessage, success } from './api.ts';
-import { Notice } from './ui.tsx';
+import { dataSummary, MAX_MEMORY_IMPORT_BYTES, memoryArchive, memoryImportResult } from '../../../packages/contracts/data.ts';
+import { api, download, errorMessage, success } from '../api.ts';
+import { Notice } from '../ui.tsx';
 
 const nativeInvoker = 'commandForElement' in HTMLButtonElement.prototype;
 

@@ -1,10 +1,10 @@
 import { ArrowDownToLine, Check, ExternalLink, FileText, RotateCcw, Square, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
-import { approval, isTerminal, note, run, runView } from '../../packages/contracts/index.ts';
-import type { Approval, Attachment, Run, RunView, TimelineItem } from '../../packages/contracts/index.ts';
-import { api, errorMessage } from './api.ts';
-import { navigate } from './navigation.tsx';
-import { dateText, Markdown, Notice, Status, toolNames } from './ui.tsx';
+import { approval, isTerminal, note, run, runView } from '../../../packages/contracts/index.ts';
+import type { Approval, Attachment, Run, RunView, TimelineItem } from '../../../packages/contracts/index.ts';
+import { api, errorMessage } from '../api.ts';
+import { navigate } from '../navigation.tsx';
+import { dateText, Markdown, Notice, Status, toolNames } from '../ui.tsx';
 import { UserMessage } from './user-message.tsx';
 import { MessageActions } from './message-actions.tsx';
 import { AccessRequestCard } from './access-request-card.tsx';

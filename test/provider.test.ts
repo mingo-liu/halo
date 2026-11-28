@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { readConfig } from '../apps/server/config.ts';
-import { modelProvider } from '../apps/server/provider.ts';
+import { modelProvider } from '../apps/server/models/provider.ts';
 
 test('custom model uses configured credentials and streams chat completion text', async (t) => {
   let receivedModel: unknown;

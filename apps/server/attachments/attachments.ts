@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { z } from 'zod';
-import { fileExtension, fileExtensions, MAX_FILE_BYTES, MAX_TOTAL_FILE_BYTES } from '../../packages/contracts/attachments.ts';
-import type { Attachment, UploadFile } from '../../packages/contracts/attachments.ts';
-import { HttpError } from './errors.ts';
+import { fileExtension, fileExtensions, MAX_FILE_BYTES, MAX_TOTAL_FILE_BYTES } from '../../../packages/contracts/attachments.ts';
+import type { Attachment, UploadFile } from '../../../packages/contracts/attachments.ts';
+import { HttpError } from '../errors.ts';
 
 export const documentContent = z.object({ text: z.string(), pdfScanPages: z.array(z.number().int().min(1).max(500)) });
 export type ParsedFile = Omit<Attachment, 'id'> & z.infer<typeof documentContent> & { data: Buffer; digest: string };

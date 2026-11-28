@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { defaultAppearance, parseAppearance } from '../apps/web/appearance.ts';
+import { defaultAppearance, parseAppearance } from '../apps/web/settings/appearance.ts';
 
 test('appearance rejects invalid stored values and restores a valid browser choice before rendering', () => {
   for (const value of [null, '{', 'null', '{}', '{"mode":"evil","color":"blue"}']) {

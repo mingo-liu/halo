@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { source } from '../../packages/contracts/index.ts';
-import type { Source } from '../../packages/contracts/index.ts';
-import type { Config } from './config.ts';
+import { source } from '../../../packages/contracts/index.ts';
+import type { Source } from '../../../packages/contracts/index.ts';
+import type { Config } from '../config.ts';
 
 const responseOutput = z.object({ status: z.enum(['completed', 'incomplete']), output: z.array(z.unknown()) });
 const webCall = z.object({

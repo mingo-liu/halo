@@ -1,7 +1,7 @@
 import { FileText, Plus, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
-import { fileExtension, fileExtensions, imageExtensions, MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_FILE_BYTES } from '../../packages/contracts/attachments.ts';
-import type { Attachment, UploadFile } from '../../packages/contracts/attachments.ts';
+import { fileExtension, fileExtensions, imageExtensions, MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_FILE_BYTES } from '../../../packages/contracts/attachments.ts';
+import type { Attachment, UploadFile } from '../../../packages/contracts/attachments.ts';
 
 export function fileSize(size: number): string {
   return size < 1024 * 1024 ? `${Math.max(1, Math.ceil(size / 1024))} KB` : `${(size / (1024 * 1024)).toFixed(1)} MB`;

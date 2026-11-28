@@ -9,10 +9,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
 import { test } from 'node:test';
 import { z } from 'zod';
-import { parseFiles } from '../apps/server/attachments.ts';
+import { parseFiles } from '../apps/server/attachments/attachments.ts';
 import { readConfig } from '../apps/server/config.ts';
 import { createServer } from '../apps/server/http.ts';
-import { Store } from '../apps/server/store.ts';
+import { Store } from '../apps/server/storage/store.ts';
 import { run, runView, thread } from '../packages/contracts/index.ts';
 
 const headers = { 'x-halo-request': '1' };

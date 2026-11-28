@@ -11,7 +11,7 @@ import { z } from 'zod';
 import { readConfig } from '../apps/server/config.ts';
 import { GitHubConnector } from '../apps/server/github.ts';
 import { createServer } from '../apps/server/http.ts';
-import { Store } from '../apps/server/store.ts';
+import { Store } from '../apps/server/storage/store.ts';
 import { githubConnection, run, runView, thread } from '../packages/contracts/index.ts';
 
 test('GitHub connector verifies credentials, encrypts storage, filters PRs and reports real failures', async (t) => {

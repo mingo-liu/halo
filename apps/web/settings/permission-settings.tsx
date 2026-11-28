@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { permissions } from '../../packages/contracts/index.ts';
-import type { AccessRequest, Permissions } from '../../packages/contracts/index.ts';
-import { api, errorMessage } from './api.ts';
-import { Notice } from './ui.tsx';
-import { AccessRequestCard } from './access-request-card.tsx';
+import { permissions } from '../../../packages/contracts/index.ts';
+import type { AccessRequest, Permissions } from '../../../packages/contracts/index.ts';
+import { api, errorMessage } from '../api.ts';
+import { Notice } from '../ui.tsx';
+import { AccessRequestCard } from '../conversation/access-request-card.tsx';
 
 export function PermissionSettings({ requests, refresh }: { requests: AccessRequest[]; refresh: () => void }) {
   const [value, setValue] = useState<Permissions>();

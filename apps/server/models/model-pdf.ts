@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { Config } from './config.ts';
+import type { Config } from '../config.ts';
 
 const uploadedFile = z.object({ id: z.string().regex(/^file-[A-Za-z0-9_-]+$/).max(200) });
 const responseOutput = z.object({ status: z.literal('completed'), output: z.array(z.unknown()) });

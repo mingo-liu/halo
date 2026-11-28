@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { MESSAGE_LIMIT, speechDraft } from '../apps/web/use-speech-input.ts';
+import { MESSAGE_LIMIT, speechDraft } from '../apps/web/speech/use-speech-input.ts';
 
 const final = (transcript: string) => ({ isFinal: true, 0: { transcript } });
 const interim = (transcript: string) => ({ isFinal: false, 0: { transcript } });

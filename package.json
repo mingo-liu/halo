@@ -13,7 +13,7 @@
     "check": "tsc --noEmit",
     "start": "node --env-file-if-exists=.env apps/server/main.ts",
     "test": "node --test test/*.test.ts",
-    "backup": "node --env-file-if-exists=.env apps/server/backup.ts"
+    "backup": "node --env-file-if-exists=.env apps/server/storage/backup.ts"
   },
   "dependencies": {
     "@earendil-works/chord": "1.6.0",

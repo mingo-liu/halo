@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { createServer } from '../apps/server/http.ts';
-import { Store } from '../apps/server/store.ts';
+import { Store } from '../apps/server/storage/store.ts';
 import { thread } from '../packages/contracts/index.ts';
 
 test('existing databases gain persistent pin, rename and archive support without losing conversations', async () => {

@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { accessRequest } from '../../packages/contracts/index.ts';
-import type { AccessRequest } from '../../packages/contracts/index.ts';
-import { api, errorMessage } from './api.ts';
-import { dateText, Notice, toolNames } from './ui.tsx';
+import { accessRequest } from '../../../packages/contracts/index.ts';
+import type { AccessRequest } from '../../../packages/contracts/index.ts';
+import { api, errorMessage } from '../api.ts';
+import { dateText, Notice, toolNames } from '../ui.tsx';
 
 const labels: Record<AccessRequest['status'], string> = {
   pending: '等待授权', approved: '已允许，等待执行', rejected: '已拒绝', expired: '已过期', applied: '已执行', cancelled: '已停止',

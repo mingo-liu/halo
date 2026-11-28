@@ -12,15 +12,15 @@ import {
   accessRequest, approval, id, isTerminal, MAX_FILES, permissions, preferences, prompt, run, scheduleInput, threadUpdate, title, uploadFile,
 } from '../../packages/contracts/index.ts';
 import type { Config } from './config.ts';
-import { acquireDataLock } from './data-lock.ts';
+import { acquireDataLock } from './storage/data-lock.ts';
 import { HttpError, required } from './errors.ts';
-import { AgentRuntime } from './runtime.ts';
-import { Store } from './store.ts';
-import { parseFiles } from './attachments.ts';
-import { modelProvider } from './provider.ts';
+import { AgentRuntime } from './agent/runtime.ts';
+import { Store } from './storage/store.ts';
+import { parseFiles } from './attachments/attachments.ts';
+import { modelProvider } from './models/provider.ts';
 import { GitHubConnector } from './github.ts';
 import { MAX_MEMORY_IMPORT_BYTES, memoryArchive, memoryImport } from '../../packages/contracts/data.ts';
-import { restoreWorkspace, stageWorkspace, WorkspaceRecoveryError } from './data-files.ts';
+import { restoreWorkspace, stageWorkspace, WorkspaceRecoveryError } from './storage/data-files.ts';
 
 const clientDirectory = fileURLToPath(new URL('../../dist/web', import.meta.url));
 const routeId = z.object({ id });

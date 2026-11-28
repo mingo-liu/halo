@@ -1,7 +1,7 @@
 import { useId, useRef } from 'react';
 import { MessageActions } from './message-actions.tsx';
 import { MessageFiles } from './file-picker.tsx';
-import type { Attachment } from '../../packages/contracts/attachments.ts';
+import type { Attachment } from '../../../packages/contracts/attachments.ts';
 
 export function UserMessage({ text, attachments, expanded, toggle, onEdit }: {
   text: string; attachments?: Attachment[]; expanded: boolean; toggle: () => void; onEdit?: (text: string) => void;

@@ -6,12 +6,12 @@ import type { AccessRequest, InboxItem, Note, Preferences, Run, Schedule, Thread
 import { api, appConfig, errorMessage } from './api.ts';
 import { Link, navigate, useLocation } from './navigation.tsx';
 import { Chat, Inbox, Schedules, Tasks, schemas } from './pages.tsx';
-import { SettingsDialog } from './settings-dialog.tsx';
-import type { SettingsSection } from './settings-dialog.tsx';
-import { ThreadItem } from './thread-item.tsx';
+import { SettingsDialog } from './settings/settings-dialog.tsx';
+import type { SettingsSection } from './settings/settings-dialog.tsx';
+import { ThreadItem } from './conversation/thread-item.tsx';
 import { dateText, Mark, Notice, statusNames } from './ui.tsx';
 import './styles.css';
-import { appearanceKey, applyAppearance, parseAppearance } from './appearance.ts';
+import { appearanceKey, applyAppearance, parseAppearance } from './settings/appearance.ts';
 
 const nav = [
   { href: '/', title: '对话', icon: MessageSquare },

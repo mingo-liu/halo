@@ -2,7 +2,7 @@ import { createProvider } from '@earendil-works/pi-ai/models';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
-import type { Config } from './config.ts';
+import type { Config } from '../config.ts';
 
 export function modelProvider(config: Extract<Config, { demo: false }>) {
   const { apiKey, baseUrl, api } = config.openai;

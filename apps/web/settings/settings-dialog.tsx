@@ -1,14 +1,14 @@
 import { BookOpen, ChevronRight, Database, PanelsTopLeft, Plug, ShieldCheck, X } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { preferences } from '../../packages/contracts/index.ts';
-import type { AccessRequest, Note, Preferences } from '../../packages/contracts/index.ts';
-import { api, errorMessage } from './api.ts';
+import { preferences } from '../../../packages/contracts/index.ts';
+import type { AccessRequest, Note, Preferences } from '../../../packages/contracts/index.ts';
+import { api, errorMessage } from '../api.ts';
 import { AppearanceSettings } from './appearance-settings.tsx';
 import { GitHubSettings } from './github-settings.tsx';
 import { PermissionSettings } from './permission-settings.tsx';
 import { DataSettings } from './data-settings.tsx';
-import { Markdown, Notice } from './ui.tsx';
+import { Markdown, Notice } from '../ui.tsx';
 
 export type SettingsSection = 'general' | 'connectors' | 'permissions' | 'data' | 'notes';
 const sections = [

@@ -14,7 +14,7 @@ import { test } from 'node:test';
 import { z } from 'zod';
 import { readConfig } from '../apps/server/config.ts';
 import { createServer } from '../apps/server/http.ts';
-import { Store } from '../apps/server/store.ts';
+import { Store } from '../apps/server/storage/store.ts';
 import { history, isTerminal, run, runView, thread } from '../packages/contracts/index.ts';
 
 const execute = promisify(execFile);
@@ -30,7 +30,7 @@ test('concurrent initialization migrates old databases and creates one durable m
   db.prepare('INSERT INTO threads VALUES (?, ?, 1, 1, 42)').run(oldId, '主会话');
   db.close();
   try {
-    const script = `import { Store } from ${JSON.stringify(new URL('../apps/server/store.ts', import.meta.url).href)};
+    const script = `import { Store } from ${JSON.stringify(new URL('../apps/server/storage/store.ts', import.meta.url).href)};
       const store = new Store(process.argv[1]);
       process.stdout.write(JSON.stringify(store.getMainThread()));
       store.close();`;
@@ -138,7 +138,7 @@ test('main history and model context survive restart and backup, stay isolated, 
   assert.equal(exportedMain?.id, main.id);
   assert.match(exported.body, /MAIN_CONTEXT_MARKER/);
   await server.close();
-  const backup = await execute(process.execPath, [fileURLToPath(new URL('../apps/server/backup.ts', import.meta.url)), backupDir], {
+  const backup = await execute(process.execPath, [fileURLToPath(new URL('../apps/server/storage/backup.ts', import.meta.url)), backupDir], {
     env: { ...process.env, HALO_DATA_DIR: dataDir },
   });
   for (const name of ['app.sqlite', 'pi.sqlite']) await copyFile(join(backup.stdout.trim(), name), join(restoreDir, name));

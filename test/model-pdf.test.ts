@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { readConfig } from '../apps/server/config.ts';
-import { analyzePdfWithModel } from '../apps/server/model-pdf.ts';
+import { analyzePdfWithModel } from '../apps/server/models/model-pdf.ts';
 
 const file = { name: 'scanned.pdf', data: await readFile(new URL('fixtures/uploads/scanned.pdf', import.meta.url)) };
 const answer = { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: '第 1 页：HALO SCAN 4729。营收增长 50%。' }] }] };

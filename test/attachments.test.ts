@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { test } from 'node:test';
 import { z } from 'zod';
-import { parseFiles } from '../apps/server/attachments.ts';
+import { parseFiles } from '../apps/server/attachments/attachments.ts';
 import { readConfig } from '../apps/server/config.ts';
 import { createServer } from '../apps/server/http.ts';
 import { HttpError } from '../apps/server/errors.ts';

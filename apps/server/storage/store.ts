@@ -4,14 +4,14 @@ import type { SQLInputValue } from 'node:sqlite';
 import { z } from 'zod';
 import {
   accessRequest, approval, artifact, attachment, inboxItem, isTerminal, note, permissions, preferences, run, schedule, source, thread,
-} from '../../packages/contracts/index.ts';
-import type { Artifact, Preferences, Run, RunStatus, Schedule, ScheduleInput, Source, ThreadUpdate } from '../../packages/contracts/index.ts';
-import type { AccessRequest, Permissions } from '../../packages/contracts/index.ts';
-import { HttpError, required } from './errors.ts';
-import { nextOccurrence } from './schedules.ts';
-import type { ParsedFile } from './attachments.ts';
-import { documentContent } from './attachments.ts';
-import { dataSummary, memoryArchive, memoryImportResult } from '../../packages/contracts/data.ts';
+} from '../../../packages/contracts/index.ts';
+import type { Artifact, Preferences, Run, RunStatus, Schedule, ScheduleInput, Source, ThreadUpdate } from '../../../packages/contracts/index.ts';
+import type { AccessRequest, Permissions } from '../../../packages/contracts/index.ts';
+import { HttpError, required } from '../errors.ts';
+import { nextOccurrence } from '../schedules.ts';
+import type { ParsedFile } from '../attachments/attachments.ts';
+import { documentContent } from '../attachments/attachments.ts';
+import { dataSummary, memoryArchive, memoryImportResult } from '../../../packages/contracts/data.ts';
 
 const active = "('queued', 'running', 'waiting_approval')";
 const sqlBoolean = z.union([z.literal(0), z.literal(1)]).transform(Boolean);

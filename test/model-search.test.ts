@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { readConfig } from '../apps/server/config.ts';
-import { searchWithModel } from '../apps/server/model-search.ts';
+import { searchWithModel } from '../apps/server/models/model-search.ts';
 
 test('real mode uses the model endpoint for web search and accepts only returned source metadata', async (t) => {
   const official = 'https://sqlite.org/wal.html';

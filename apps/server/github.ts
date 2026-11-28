@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { githubRead, githubToken } from '../../packages/contracts/index.ts';
 import type { GitHubConnection } from '../../packages/contracts/index.ts';
 import { HttpError, required } from './errors.ts';
-import type { Store } from './store.ts';
+import type { Store } from './storage/store.ts';
 
 const user = z.object({ login: z.string().min(1) });
 const repository = z.object({ full_name: z.string(), description: z.string().nullable(), private: z.boolean(), html_url: z.url() });

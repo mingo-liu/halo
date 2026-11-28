@@ -7,12 +7,12 @@ import {
 import type { AccessRequest, Attachment, History, InboxItem, Run, Schedule, Thread, TimelineItem } from '../../packages/contracts/index.ts';
 import { api, errorMessage, success } from './api.ts';
 import { Link, navigate } from './navigation.tsx';
-import { RunControls, RunSummary, Timeline, useRunView } from './run-view.tsx';
+import { RunControls, RunSummary, Timeline, useRunView } from './conversation/run-view.tsx';
 import { Blank, dateText, Notice, PageTitle, Status } from './ui.tsx';
-import { encodeFile, FilePicker } from './file-picker.tsx';
-import { AccessRequestCard } from './access-request-card.tsx';
-import { MESSAGE_LIMIT, useSpeechInput } from './use-speech-input.ts';
-import { SpeechInputButton, SpeechInputSession } from './speech-input-button.tsx';
+import { encodeFile, FilePicker } from './conversation/file-picker.tsx';
+import { AccessRequestCard } from './conversation/access-request-card.tsx';
+import { MESSAGE_LIMIT, useSpeechInput } from './speech/use-speech-input.ts';
+import { SpeechInputButton, SpeechInputSession } from './speech/speech-input-button.tsx';
 
 const activeStatus = (run: Run) => !isTerminal(run.status);
 const triggerNames: Record<Run['trigger'], string> = { manual: '对话', schedule: '定时', trial: '试跑' };

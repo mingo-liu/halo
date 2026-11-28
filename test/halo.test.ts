@@ -15,7 +15,7 @@ import type { RunView } from '../packages/contracts/index.ts';
 import { createServer } from '../apps/server/http.ts';
 import type { Config } from '../apps/server/config.ts';
 import { nextOccurrence } from '../apps/server/schedules.ts';
-import { Store } from '../apps/server/store.ts';
+import { Store } from '../apps/server/storage/store.ts';
 
 const mutation = { 'x-halo-request': '1', 'content-type': 'application/json' };
 const draft = {

@@ -9,8 +9,8 @@ import { z } from 'zod';
 import { dataSummary, memoryArchive, memoryImportResult } from '../packages/contracts/data.ts';
 import { githubConnection, permissions, run, runView, thread } from '../packages/contracts/index.ts';
 import { createServer } from '../apps/server/http.ts';
-import { AgentRuntime } from '../apps/server/runtime.ts';
-import { Store } from '../apps/server/store.ts';
+import { AgentRuntime } from '../apps/server/agent/runtime.ts';
+import { Store } from '../apps/server/storage/store.ts';
 
 const headers = { 'x-halo-request': '1' };
 const memory = { version: 1, notes: [{ title: '导入的笔记', markdown: 'PRIVATE_MEMORY_MARKER' }], preferences: { language: 'English', format: '列表', topics: '数据库' } };

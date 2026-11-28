@@ -12,15 +12,15 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { z } from 'zod';
-import { attachment, isTerminal, run } from '../../packages/contracts/index.ts';
-import type { History, RunStatus, RunView, TimelineItem } from '../../packages/contracts/index.ts';
-import type { Config } from './config.ts';
-import { createDemoProvider } from './demo.ts';
-import { modelProvider } from './provider.ts';
-import { required } from './errors.ts';
-import type { Store, StoredAttempt, StoredInput, StoredRun } from './store.ts';
+import { attachment, isTerminal, run } from '../../../packages/contracts/index.ts';
+import type { History, RunStatus, RunView, TimelineItem } from '../../../packages/contracts/index.ts';
+import type { Config } from '../config.ts';
+import { createDemoProvider } from '../models/demo.ts';
+import { modelProvider } from '../models/provider.ts';
+import { required } from '../errors.ts';
+import type { Store, StoredAttempt, StoredInput, StoredRun } from '../storage/store.ts';
 import { approvalKey, approvalSignal, haloTools } from './tools.ts';
-import type { GitHubConnector } from './github.ts';
+import type { GitHubConnector } from '../github.ts';
 
 const context = BACKGROUND_CONTEXT;
 const receipt = defineDoc<{ attemptId: number; entries: { inputId: number; entryId: number }[]; submissionId: number | null }>({

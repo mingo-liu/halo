@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { accessRequest, permissions, run, runView, thread } from '../packages/contracts/index.ts';
 import type { RunView } from '../packages/contracts/index.ts';
 import { createServer } from '../apps/server/http.ts';
-import { Store } from '../apps/server/store.ts';
+import { Store } from '../apps/server/storage/store.ts';
 
 test('permission requests enforce expiry, cancellation, revocation and conversation deletion', () => {
   const store = new Store(':memory:');

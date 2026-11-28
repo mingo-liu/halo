@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Github } from 'lucide-react';
-import { githubConnection } from '../../packages/contracts/index.ts';
-import type { GitHubConnection } from '../../packages/contracts/index.ts';
-import { api, errorMessage } from './api.ts';
-import { dateText, Notice } from './ui.tsx';
+import { githubConnection } from '../../../packages/contracts/index.ts';
+import type { GitHubConnection } from '../../../packages/contracts/index.ts';
+import { api, errorMessage } from '../api.ts';
+import { dateText, Notice } from '../ui.tsx';
 
 export function GitHubSettings() {
   const [connection, setConnection] = useState<GitHubConnection>();
