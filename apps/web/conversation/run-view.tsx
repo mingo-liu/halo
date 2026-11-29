@@ -3,10 +3,12 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { approval, isTerminal, note, run, runView } from '../../../packages/contracts/index.ts';
 import type { Approval, Attachment, Run, RunView, TimelineItem } from '../../../packages/contracts/index.ts';
 import { api, errorMessage } from '../api.ts';
-import { navigate } from '../navigation.tsx';
-import { dateText, Markdown, Notice, Status, toolNames } from '../ui.tsx';
+import { Link, navigate } from '../navigation.tsx';
+import { dateText, Markdown, Notice, Status } from '../ui.tsx';
+import { ToolCall } from './tool-call.tsx';
 import { UserMessage } from './user-message.tsx';
 import { MessageActions } from './message-actions.tsx';
+import { SubagentActivity } from './subagents.tsx';
 import { AccessRequestCard } from './access-request-card.tsx';
 
 export function useRunView(id: string | undefined, minimumRevision = 0) {
@@ -52,13 +54,14 @@ export function useRunView(id: string | undefined, minimumRevision = 0) {
   return { view: view?.run.id === id ? view : undefined, connection, error };
 }
 
-function AssistantMessage({ text, expanded, toggle }: { text: string; expanded: boolean; toggle: () => void }) {
+function AssistantMessage({ text, expanded, toggle, backgroundTask }: { text: string; expanded: boolean; toggle: () => void; backgroundTask?: { title: string; childRunId: string } }) {
   const id = useId();
   const disclosure = useRef<HTMLButtonElement>(null);
   return <article className="assistant-message" onKeyDown={(event) => {
     if (event.key === 'Escape' && expanded) { event.stopPropagation(); disclosure.current?.focus(); toggle(); }
   }}>
     <h2 className="sr-only">Halo</h2>
+    {backgroundTask && <Link className="background-result-origin" href={`/runs?run=${backgroundTask.childRunId}`}>后台结果 · {backgroundTask.title} · 查看任务</Link>}
     <div id={id} className="message assistant" onClick={(event) => {
       if (!(event.target instanceof Element) || window.getSelection()?.isCollapsed === false) return;
       const control = event.target.closest('a, button, input, textarea, select, summary, [tabindex]');
@@ -91,15 +94,9 @@ export function Timeline({ items, partial, onEdit }: { items: TimelineItem[]; pa
         ? <UserMessage key={key} text={item.text} attachments={item.attachments} expanded={expanded === key}
           toggle={() => setExpanded((previous) => previous === key ? undefined : key)}
           onEdit={onEdit ? (text) => { onEdit(text, item.attachments); setExpanded(undefined); } : undefined} />
-        : <AssistantMessage key={key} text={item.text} expanded={expanded === key}
+        : <AssistantMessage key={key} text={item.text} backgroundTask={item.backgroundTask} expanded={expanded === key}
           toggle={() => setExpanded((previous) => previous === key ? undefined : key)} />
-      : <div className={`tool-line tool-${item.state}`} key={`tool:${item.id}:${item.callId}`}>
-        <span className="tool-dot" aria-hidden />
-        {item.text && item.state === 'error'
-          ? <details><summary>{toolNames[item.name] ?? item.name}</summary><p className="preserve">{item.text}</p></details>
-          : <span>{toolNames[item.name] ?? item.name}</span>}
-        <span className="muted">{item.state === 'done' ? '完成' : item.state === 'error' ? '未完成' : item.state === 'waiting' ? '等待确认' : '进行中'}</span>
-      </div>;
+      : <ToolCall key={`tool:${item.callId}`} item={item} />;
     })}
     {partial && <article className="message assistant"><h2 className="sr-only">Halo</h2><Markdown>{partial}</Markdown></article>}
   </div>;
@@ -198,8 +195,21 @@ export function RunControls({ item, refresh, compact = false }: { item: Run; ref
 export function RunSummary({ view, refresh }: { view: RunView; refresh: () => void }) {
   return <section className="run-summary">
     <div className="row between summary-heading"><h2>任务详情</h2><Status run={view.run} /></div>
-    <RunControls key={view.run.id} item={view.run} refresh={refresh} />
-    <Notice error={view.run.error ?? ''} />
+    {view.delegation && <p className="muted">{view.delegation.mode === 'background' ? '后台' : '前台'}子代理 · <Link href={`/?thread=${view.delegation.parentThreadId}`}>返回原会话</Link></p>}
+    <SubagentActivity items={view.subagents} refresh={refresh} />
+    {view.delegation && view.delegation.childRunId !== view.run.id && <Link href={`/runs?run=${view.delegation.childRunId}`}>打开最新重试任务</Link>}
+    {!(view.delegation && (view.delegation.childRunId !== view.run.id || (view.delegation.mode === 'foreground' && isTerminal(view.run.status)))) && <RunControls key={view.run.id} item={view.run} refresh={refresh} />}
+    {(view.run.retryCount > 0 || view.run.status === 'retry_wait') && <p className="muted" role="status">
+      自动重试 {view.run.retryCount}/{view.run.maxRetries}
+      {view.run.nextRetryAt !== null && ` · 预计 ${dateText(view.run.nextRetryAt)} 继续，可随时停止或补充要求。`}
+    </p>}
+    {view.attempts.length > 1 && <details><summary>执行记录（{view.attempts.length} 次）</summary>
+      <ul>{view.attempts.map((attempt) => <li key={attempt.id}>
+        {dateText(attempt.createdAt)} · {attempt.reason === 'retry' ? '自动重试' : attempt.reason === 'correction' ? '根据新要求调整' : '首次执行'}
+        {attempt.error && ` · ${attempt.error}`}
+      </li>)}</ul>
+    </details>}
+    <Notice error={view.run.status === 'retry_wait' ? '' : view.run.error ?? ''} />
     {view.accessRequests.map((item) => <AccessRequestCard key={item.id} item={item} refresh={refresh} />)}
     {view.approvals.map((item) => <ApprovalCard key={item.id} item={item} refresh={refresh} />)}
     {view.artifacts.map((item) => <ReportCard key={item.id} item={item} />)}

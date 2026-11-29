@@ -18,6 +18,13 @@ export function createDemoProvider(): Provider {
     const request = user?.role === 'user' && typeof user.content === 'string' ? user.content : '';
     const tools = messages.slice(index + 1).filter((message) => message.role === 'toolResult');
     const revision = notePattern.exec(request);
+    const delegation = /(前台|后台)子代理/.exec(request);
+    if (delegation) {
+      const completed = tools.findLast((tool) => tool.toolName === 'subagent');
+      if (completed?.isError) return fauxAssistantMessage('子代理未能完成，具体原因请查看任务详情。');
+      if (completed) return fauxAssistantMessage(delegation[1] === '后台' ? '已安排后台调研。你可以继续聊天，结果完成后会在这里交付。' : '前台子代理已完成调研。SQLite WAL 支持读写并发，完整报告可在子代理任务中查看。');
+      return fauxAssistantMessage([fauxToolCall('subagent', { mode: delegation[1] === '后台' ? 'background' : 'foreground', title: 'SQLite 独立调研', task: '调研 SQLite WAL 的并发特性并生成带来源的简报。' })], { stopReason: 'toolUse' });
+    }
     const last = tools.at(-1);
     if (last?.toolName === 'replace_note') {
       return fauxAssistantMessage(last.isError ? '笔记保持原样。你可以在任务记录中查看操作结果。' : '已处理笔记修改请求。');

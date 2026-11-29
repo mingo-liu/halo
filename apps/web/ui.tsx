@@ -7,13 +7,15 @@ import remarkGfm from 'remark-gfm';
 import type { Run, RunStatus } from '../../packages/contracts/index.ts';
 
 export const statusNames: Record<RunStatus, string> = {
-  queued: '排队中', running: '运行中', waiting_approval: '待确认',
+  queued: '排队中', running: '运行中', retry_wait: '等待重试', waiting_approval: '待确认',
   succeeded: '已完成', failed: '失败', cancelled: '已停止',
 };
 export const toolNames: Record<string, string> = {
+  subagent: '安排子代理任务',
   github_read: '读取 GitHub 仓库与 Issue',
   read_attachment: '读取上传的文件',
   analyze_pdf: '分析 PDF 页面与图表',
+  reuse_operation: '读取已完成操作的结果',
   search_web: '搜索公开资料', read_source: '阅读来源', create_report: '生成 Markdown 报告', replace_note: '修改笔记',
 };
 export function Mark({ size = 38 }: { size?: number }) {
@@ -25,7 +27,7 @@ export function Notice({ error }: { error: string }) {
   </p>;
 }
 export function Status({ run }: { run: Run }) {
-  const stopping = run.cancelRequested && (run.status === 'queued' || run.status === 'running' || run.status === 'waiting_approval');
+  const stopping = run.cancelRequested && !['succeeded', 'failed', 'cancelled'].includes(run.status);
   return <span className={`status status-${run.status}`}><span aria-hidden />{stopping ? '正在停止' : statusNames[run.status]}</span>;
 }
 export function PageTitle({ title, description, action }: { title: string; description?: string; action?: ReactNode }) {

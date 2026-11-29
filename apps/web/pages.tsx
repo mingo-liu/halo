@@ -2,11 +2,12 @@ import { ArrowUp, Bell, CalendarDays, Clock3, ListTodo, Plus, Trash2 } from 'luc
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
 import {
-  history, isTerminal, note, run, runSubmission, schedule, scheduleInput, thread,
+  history, isTerminal, note, run, runSubmission, schedule, scheduleInput, subagent, thread,
 } from '../../packages/contracts/index.ts';
-import type { AccessRequest, Attachment, History, InboxItem, Run, Schedule, Thread, TimelineItem } from '../../packages/contracts/index.ts';
+import type { AccessRequest, Attachment, History, InboxItem, Run, Schedule, Subagent, Thread, TimelineItem } from '../../packages/contracts/index.ts';
 import { api, errorMessage, success } from './api.ts';
 import { Link, navigate } from './navigation.tsx';
+import { SubagentActivity } from './conversation/subagents.tsx';
 import { RunControls, RunSummary, Timeline, useRunView } from './conversation/run-view.tsx';
 import { Blank, dateText, Notice, PageTitle, Status } from './ui.tsx';
 import { encodeFile, FilePicker } from './conversation/file-picker.tsx';
@@ -35,6 +36,10 @@ function mergeTimeline(base: TimelineItem[], live: TimelineItem[]): TimelineItem
 
 export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run[]; refresh: () => void }) {
   const latest = selected && runs.find((item) => item.threadId === selected.id);
+  const [children, setChildren] = useState<Subagent[]>([]);
+  const [backgroundNotice, setBackgroundNotice] = useState('');
+  const delivered = useRef(new Set<string>());
+  const initialized = useRef(false);
   const [localRun, setLocalRun] = useState<Run>();
   const [message, setMessage] = useState('');
   const [files, setFiles] = useState<File[]>([]);
@@ -55,7 +60,7 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
   const busy = view?.run && view.run.revision >= (current?.revision ?? 0) ? activeStatus(view.run) : Boolean(current && activeStatus(current));
   const adjusting = busy && Boolean((sending && selected) || view?.adjusting || (current && view && current.revision > view.run.revision));
   const partial = adjusting ? '' : view?.partial ?? '';
-  const waiting = busy && (view?.run.status ?? current?.status) !== 'waiting_approval';
+  const waiting = busy && !['waiting_approval', 'retry_wait'].includes(view?.run.status ?? current?.status ?? '');
 
   useEffect(() => {
     if (!selected) return;
@@ -65,6 +70,24 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
     }).catch((cause: unknown) => { if (!abort.signal.aborted) setError(errorMessage(cause)); });
     return () => abort.abort();
   }, [selected?.id, view?.run.status]);
+
+  useEffect(() => {
+    if (!selected) return;
+    const abort = new AbortController();
+    void Promise.all([
+      api(`/threads/${selected.id}/subagents`, subagent.array(), { signal: abort.signal }),
+      api(`/threads/${selected.id}/messages`, history, { signal: abort.signal }),
+    ]).then(([children, incoming]) => {
+      if (abort.signal.aborted) return;
+      const newlyDelivered = children.filter((item) => item.delivered && !delivered.current.has(item.childRunId));
+      if (initialized.current && newlyDelivered.length) setBackgroundNotice(`${newlyDelivered.map((item) => item.title).join('、')}的后台结果已送达。`);
+      for (const child of children) if (child.delivered) delivered.current.add(child.childRunId);
+      initialized.current = true;
+      setChildren(children);
+      setState((previous) => ({ items: mergeTimeline(previous.items, incoming.items), cursor: previous.cursor ?? incoming.cursor }));
+    }).catch((cause: unknown) => { if (!abort.signal.aborted) setError(errorMessage(cause)); });
+    return () => abort.abort();
+  }, [selected?.id, runs]);
 
   async function loadEarlier() {
     if (!selected || !state.cursor) return;
@@ -154,6 +177,7 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
       followBottom.current = area.scrollHeight - area.scrollTop - area.clientHeight < 80;
     }}>
       {state.cursor && <button className="button subtle" disabled={loadingEarlier} onClick={() => void loadEarlier()}>加载较早消息</button>}
+      <div className="sr-only" role="status" aria-live="polite">{backgroundNotice}</div>
       <Timeline items={messages} partial={partial} onEdit={async (text, attachments: Attachment[] = []) => {
         if (sending || preparingFiles) return;
         speech.cancel();
@@ -173,12 +197,13 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
         } catch { setError('无法加载原消息的附件，请重新添加后发送。'); }
         finally { setPreparingFiles(false); requestAnimationFrame(() => composer.current?.focus()); }
       }} />
+      <SubagentActivity items={children} refresh={refresh} />
       {waiting && <div className="typing-indicator" role="status">
         {adjusting ? <span>正在根据新要求调整…</span> : <><span className="sr-only">{connection === 'reconnecting' ? '正在重新连接任务进度…' : 'Halo 正在回复…'}</span>
           <span className="typing-dots" aria-hidden="true"><span /><span /><span /></span></>}
       </div>}
-      {view && (!busy || view.run.status === 'waiting_approval') && (view.artifacts.length > 0 || view.approvals.length > 0 || view.accessRequests.length > 0 || view.run.error) && <RunSummary view={view} refresh={refresh} />}
-      {view && !busy && view.artifacts.length === 0 && view.approvals.length === 0 && !view.run.error
+      {view && (!busy || view.run.status === 'waiting_approval' || view.run.status === 'retry_wait') && (view.artifacts.length > 0 || view.approvals.length > 0 || view.accessRequests.length > 0 || view.run.error || view.run.retryCount > 0) && <RunSummary view={view} refresh={refresh} />}
+      {view && !busy && view.artifacts.length === 0 && view.approvals.length === 0 && !view.run.error && view.run.retryCount === 0
         && <div className="chat-run-actions"><RunControls item={view.run} refresh={refresh} /></div>}
     </div>
     <div className="composer-layer" ref={composerLayer}>
@@ -206,7 +231,7 @@ export function Tasks({ runs, selected, refresh }: { runs: Run[]; selected?: str
     <PageTitle title="任务" description="查看后台执行、结果与遇到的问题。" action={<Link className="button primary" href="/?new=1"><Plus size={16} aria-hidden />新建任务</Link>} />
     <Notice error={error} />
     {selected && view && <section className="selected-run">
-      <div className="row between"><h2>{view.run.prompt}</h2><Link href={`/?thread=${view.run.threadId}`}>打开对话</Link></div>
+      <div className="row between"><h2>{view.run.prompt}</h2><Link href={`/?thread=${(view.delegation?.parentThreadId ?? view.run.threadId)}`}>打开对话</Link></div>
       <Timeline items={view.items} partial={view.partial} />
       <RunSummary view={view} refresh={refresh} />
       <p className="live-status" role="status">{connection === 'reconnecting' && !isTerminal(view.run.status) ? '正在重新连接任务进度…' : ''}</p>
@@ -225,7 +250,7 @@ export function Tasks({ runs, selected, refresh }: { runs: Run[]; selected?: str
 
 export function Inbox({ items, runs, requests, refresh }: { items: InboxItem[]; runs: Run[]; requests: AccessRequest[]; refresh: () => void }) {
   const [error, setError] = useState('');
-  const labels: Record<InboxItem['kind'], string> = { approval: '等待你确认', result: '定时任务已完成', failure: '定时任务未完成', skipped: '已跳过' };
+  const labels: Record<InboxItem['kind'], string> = { approval: '等待你确认', result: '任务已完成', failure: '任务未完成', skipped: '已跳过' };
   async function read(item: InboxItem) {
     try {
       if (!item.read) await api(`/inbox/${item.id}`, success, { method: 'PATCH' });
@@ -233,10 +258,10 @@ export function Inbox({ items, runs, requests, refresh }: { items: InboxItem[]; 
       navigate(`/runs?run=${item.runId}`);
     } catch (cause) { setError(errorMessage(cause)); }
   }
-  return <div className="page"><PageTitle title="收件箱" description="处理确认事项，查看定时任务交付。" />
+  return <div className="page"><PageTitle title="收件箱" description="处理确认事项，查看后台与定时任务交付。" />
     <Notice error={error} />
     {requests.filter((item) => item.status === 'pending').map((item) => <AccessRequestCard key={item.id} item={item} refresh={refresh} />)}
-    {items.length === 0 && !requests.some((item) => item.status === 'pending') ? <Blank title="收件箱已清空" text="需要你确认的操作和定时任务结果会汇集在这里。" /> :
+    {items.length === 0 && !requests.some((item) => item.status === 'pending') ? <Blank title="收件箱已清空" text="需要你确认的操作和后台任务结果会汇集在这里。" /> :
       <ul className="entry-list">{items.map((item) => <li key={item.id}><button className="entry" onClick={() => void read(item)}>
         <span className="entry-icon"><Bell size={18} aria-hidden /></span><span className="entry-text">
           <strong>{labels[item.kind]}{!item.read && <span className="unread" aria-label="未读" />}</strong>

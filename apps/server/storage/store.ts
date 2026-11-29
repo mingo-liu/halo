@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 import { z } from 'zod';
 import {
-  accessRequest, approval, artifact, attachment, inboxItem, isTerminal, note, permissions, preferences, run, schedule, source, thread,
+  accessRequest, approval, artifact, attachment, executionAttempt, inboxItem, isTerminal, note, operation, permissions, preferences, run, schedule, source, subagent, thread,
 } from '../../../packages/contracts/index.ts';
 import type { Artifact, Preferences, Run, RunStatus, Schedule, ScheduleInput, Source, ThreadUpdate } from '../../../packages/contracts/index.ts';
 import type { AccessRequest, Permissions } from '../../../packages/contracts/index.ts';
@@ -12,24 +12,25 @@ import { nextOccurrence } from '../schedules.ts';
 import type { ParsedFile } from '../attachments/attachments.ts';
 import { documentContent } from '../attachments/attachments.ts';
 import { dataSummary, memoryArchive, memoryImportResult } from '../../../packages/contracts/data.ts';
+import { EXECUTION_BUDGET_MS, MAX_RETRIES, retryDelay } from '../agent/execution-policy.ts';
 
-const active = "('queued', 'running', 'waiting_approval')";
+const active = "('queued', 'running', 'retry_wait', 'waiting_approval')";
 const sqlBoolean = z.union([z.literal(0), z.literal(1)]).transform(Boolean);
 const sqliteId = z.number().int().positive().nullable();
 const threadRow = thread.extend({ piId: sqliteId, pinned: sqlBoolean, archived: sqlBoolean });
 const runRow = run.extend({
   cancelRequested: sqlBoolean, submissionId: sqliteId, startedAt: z.number().nullable(), requestKey: z.string(),
   scheduleId: z.string().nullable(), firstEntry: sqliteId, lastEntry: sqliteId,
+  waitingSince: z.number().nullable(),
 });
 const inputRow = z.object({
   id: z.number().int().positive(), runId: z.uuid(), requestKey: z.string(), prompt: z.string(),
   createdAt: z.number(), afterEntry: z.number(), submissionId: sqliteId, entryId: sqliteId,
 });
-const attemptRow = z.object({
-  id: z.number().int().positive(), runId: z.uuid(), revision: z.number().int().positive(),
-  phase: z.enum(['preparing', 'running', 'superseding', 'superseded', 'succeeded', 'failed', 'cancelled']),
+const attemptRow = executionAttempt.extend({
   afterEntry: z.number(), lastEntry: sqliteId, submissionId: sqliteId, createdAt: z.number(),
 });
+const operationRow = operation.extend({ arguments: z.string() });
 const approvalRow = approval.extend({ taskId: z.number(), digest: z.string(), signalPending: sqlBoolean });
 const scheduleRow = schedule.omit({ period: true }).extend({
   enabled: sqlBoolean, cadence: z.enum(['daily', 'weekly']), weekday: z.number().nullable(),
@@ -41,6 +42,12 @@ const fileRow = attachment.extend({
   runId: z.uuid(), threadId: z.uuid(), data: z.instanceof(Uint8Array).transform((value) => Buffer.from(value)), text: z.string(), digest: z.string(),
   pdfScanPages: z.string().transform((value) => documentContent.shape.pdfScanPages.parse(JSON.parse(value))),
 });
+const subagentRow = subagent.omit({ status: true, delivered: true }).extend({
+  ownerTaskId: z.number().int().positive(), parentAttemptId: z.number().int().positive(), parentRevision: z.number().int().positive(),
+  attachmentIds: z.string().transform((value) => z.uuid().array().parse(JSON.parse(value))),
+  deliveredEntry: sqliteId, signalSent: sqlBoolean,
+});
+export type StoredSubagent = z.infer<typeof subagentRow>;
 const receipt = z.object({ result: z.string() });
 const githubRow = z.object({ login: z.string(), encryptedToken: z.string(), checkedAt: z.number(), message: z.string() });
 const accessRow = accessRequest.extend({ taskId: z.number(), digest: z.string(), signalPending: sqlBoolean });
@@ -75,6 +82,15 @@ const schema = `
     error TEXT, retryOf TEXT REFERENCES runs(id), scheduleId TEXT, firstEntry INTEGER, lastEntry INTEGER
   ) STRICT;
   CREATE UNIQUE INDEX IF NOT EXISTS runs_one_active_thread ON runs(threadId) WHERE status IN ${active};
+  CREATE TABLE IF NOT EXISTS subagents (
+    id TEXT PRIMARY KEY, parentRunId TEXT NOT NULL REFERENCES runs(id), parentThreadId TEXT NOT NULL REFERENCES threads(id),
+    childRunId TEXT NOT NULL UNIQUE REFERENCES runs(id), childThreadId TEXT NOT NULL UNIQUE REFERENCES threads(id),
+    ownerTaskId INTEGER NOT NULL UNIQUE, parentAttemptId INTEGER NOT NULL, parentRevision INTEGER NOT NULL,
+    title TEXT NOT NULL, mode TEXT NOT NULL CHECK (mode IN ('foreground', 'background')), attachmentIds TEXT NOT NULL,
+    createdAt INTEGER NOT NULL, result TEXT, deliveredEntry INTEGER, signalSent INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS subagents_parent_run ON subagents(parentRunId);
+  CREATE INDEX IF NOT EXISTS subagents_parent_thread ON subagents(parentThreadId);
   CREATE TABLE IF NOT EXISTS run_inputs (
     id INTEGER PRIMARY KEY AUTOINCREMENT, runId TEXT NOT NULL REFERENCES runs(id),
     requestKey TEXT NOT NULL UNIQUE, prompt TEXT NOT NULL, createdAt INTEGER NOT NULL,
@@ -122,6 +138,12 @@ const schema = `
     id INTEGER PRIMARY KEY CHECK (id = 1), language TEXT NOT NULL, format TEXT NOT NULL, topics TEXT NOT NULL
   ) STRICT;
   CREATE TABLE IF NOT EXISTS tool_receipts (taskId INTEGER PRIMARY KEY, result TEXT NOT NULL) STRICT;
+  CREATE TABLE IF NOT EXISTS tool_operations (
+    id TEXT PRIMARY KEY, taskId INTEGER NOT NULL UNIQUE, callId TEXT NOT NULL, runId TEXT NOT NULL REFERENCES runs(id),
+    attemptId INTEGER NOT NULL, revision INTEGER NOT NULL, tool TEXT NOT NULL, arguments TEXT NOT NULL,
+    replay TEXT NOT NULL, status TEXT NOT NULL, result TEXT, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS tool_operations_run ON tool_operations(runId, revision);
   CREATE TABLE IF NOT EXISTS tool_budget (taskId INTEGER PRIMARY KEY, runId TEXT NOT NULL REFERENCES runs(id)) STRICT;
   CREATE TABLE IF NOT EXISTS sources (
     runId TEXT NOT NULL REFERENCES runs(id), url TEXT NOT NULL, title TEXT NOT NULL, accessedAt INTEGER NOT NULL,
@@ -155,9 +177,17 @@ export class Store {
     this.#transaction(() => {
       this.#db.exec(schema);
       const runColumns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(runs)').all());
-      for (const [name, definition] of [['revision', 'INTEGER NOT NULL DEFAULT 0'], ['appliedRevision', 'INTEGER NOT NULL DEFAULT 0'], ['attemptId', 'INTEGER']]) {
+      for (const [name, definition] of [['revision', 'INTEGER NOT NULL DEFAULT 0'], ['appliedRevision', 'INTEGER NOT NULL DEFAULT 0'], ['attemptId', 'INTEGER'],
+        ['retryCount', 'INTEGER NOT NULL DEFAULT 0'], ['maxRetries', `INTEGER NOT NULL DEFAULT ${MAX_RETRIES}`],
+        ['nextRetryAt', 'INTEGER'], ['deadlineAt', 'INTEGER'], ['lastErrorCode', 'TEXT'], ['waitingSince', 'INTEGER']]) {
         if (!runColumns.some((column) => column.name === name)) this.#db.exec(`ALTER TABLE runs ADD COLUMN ${name} ${definition}`);
       }
+      const attemptColumns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(run_attempts)').all());
+      for (const [name, definition] of [['reason', "TEXT NOT NULL DEFAULT 'initial'"], ['finishedAt', 'INTEGER'], ['errorCode', 'TEXT'], ['error', 'TEXT']]) {
+        if (!attemptColumns.some((column) => column.name === name)) this.#db.exec(`ALTER TABLE run_attempts ADD COLUMN ${name} ${definition}`);
+      }
+      this.#db.exec(`DROP INDEX runs_one_active_thread;
+        CREATE UNIQUE INDEX runs_one_active_thread ON runs(threadId) WHERE status IN ${active}`);
       const fileColumns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(attachments)').all());
       if (!fileColumns.some(({ name }) => name === 'pdfScanPages')) {
         this.#db.exec("ALTER TABLE attachments ADD COLUMN pdfScanPages TEXT NOT NULL DEFAULT '[]'");
@@ -246,6 +276,8 @@ export class Store {
     yield* this.#exportRows('run', runRow.transform((value) => run.parse(value)), 'SELECT * FROM runs ORDER BY createdAt');
     yield* this.#exportRows('input', inputRow.omit({ requestKey: true, submissionId: true }), 'SELECT * FROM run_inputs ORDER BY id');
     yield* this.#exportRows('attempt', attemptRow.omit({ submissionId: true }), 'SELECT * FROM run_attempts ORDER BY id');
+    yield* this.#exportRows('subagent', subagentRow, 'SELECT * FROM subagents ORDER BY createdAt');
+    yield* this.#exportRows('operation', operationRow, 'SELECT * FROM tool_operations ORDER BY rowid');
     for (const item of this.listSchedules()) yield { kind: 'schedule', value: item };
     yield* this.#exportRows('note', note, 'SELECT * FROM notes ORDER BY updatedAt');
     yield* this.#exportRows('report', artifactRow, 'SELECT * FROM artifacts ORDER BY createdAt');
@@ -322,7 +354,7 @@ export class Store {
     }
   }
 
-  listThreads() { return this.#all(threadRow, 'SELECT * FROM threads ORDER BY pinned DESC, updatedAt DESC').map((item) => thread.parse(item)); }
+  listThreads(includeInternal = false) { return this.#all(threadRow, `SELECT * FROM threads ${includeInternal ? '' : 'WHERE id NOT IN (SELECT childThreadId FROM subagents)'} ORDER BY pinned DESC, updatedAt DESC`).map((item) => thread.parse(item)); }
   getMainThread() { return thread.parse(required(this.#one(threadRow, "SELECT * FROM threads WHERE kind = 'main'"))); }
   getThread(id: string) { return this.#one(threadRow, 'SELECT * FROM threads WHERE id = ?', id); }
   setConversation(threadId: string, piId: number) {
@@ -346,24 +378,91 @@ export class Store {
   deleteThread(id: string): void {
     this.#transaction(() => {
       if (required(this.getThread(id)).kind === 'main') throw new HttpError(409, '主会话不能删除。');
-      if (this.#db.prepare(`SELECT 1 FROM runs WHERE threadId = ? AND status IN ${active}`).get(id)) {
-        throw new HttpError(409, '请先停止这个会话中正在执行的任务，再删除对话。');
-      }
-      const runs = 'SELECT id FROM runs WHERE threadId = ?';
-      this.#db.prepare(`DELETE FROM inbox WHERE runId IN (${runs})`).run(id);
-      this.#db.prepare(`DELETE FROM approvals WHERE runId IN (${runs})`).run(id);
-      this.#db.prepare(`DELETE FROM access_requests WHERE runId IN (${runs})`).run(id);
-      this.#db.prepare(`DELETE FROM sources WHERE runId IN (${runs})`).run(id);
-      this.#db.prepare(`DELETE FROM artifacts WHERE runId IN (${runs})`).run(id);
-      this.#db.prepare(`DELETE FROM tool_receipts WHERE taskId IN (SELECT taskId FROM tool_budget WHERE runId IN (${runs}))`).run(id);
-      this.#db.prepare(`DELETE FROM tool_budget WHERE runId IN (${runs})`).run(id);
-      this.#db.prepare(`DELETE FROM attachments WHERE runId IN (${runs})`).run(id);
-      this.#db.prepare(`DELETE FROM run_inputs WHERE runId IN (${runs})`).run(id);
-      this.#db.prepare(`DELETE FROM run_attempts WHERE runId IN (${runs})`).run(id);
-      this.#db.prepare(`UPDATE runs SET retryOf = NULL WHERE retryOf IN (${runs})`).run(id);
-      this.#db.prepare('DELETE FROM runs WHERE threadId = ?').run(id);
-      this.#db.prepare('DELETE FROM threads WHERE id = ?').run(id);
+      if (this.#db.prepare('SELECT 1 FROM subagents WHERE childThreadId = ?').get(id)) throw new HttpError(409, '请从原会话管理子代理。');
+      const children = this.subagentsForThread(id);
+      const threadIds = [id, ...children.map((child) => child.childThreadId)];
+      if (this.activeRuns().some((item) => threadIds.includes(item.threadId))) throw new HttpError(409, '请先停止这个会话及其子代理中正在执行的任务，再删除对话。');
+      this.#db.prepare('DELETE FROM subagents WHERE parentThreadId = ?').run(id);
+      for (const threadId of threadIds) this.#deleteThread(threadId);
     });
+  }
+
+  #deleteThread(id: string): void {
+    const runs = 'SELECT id FROM runs WHERE threadId = ?';
+    this.#db.prepare(`DELETE FROM inbox WHERE runId IN (${runs})`).run(id);
+    this.#db.prepare(`DELETE FROM approvals WHERE runId IN (${runs})`).run(id);
+    this.#db.prepare(`DELETE FROM access_requests WHERE runId IN (${runs})`).run(id);
+    this.#db.prepare(`DELETE FROM sources WHERE runId IN (${runs})`).run(id);
+    this.#db.prepare(`DELETE FROM artifacts WHERE runId IN (${runs})`).run(id);
+    this.#db.prepare(`DELETE FROM tool_receipts WHERE taskId IN (SELECT taskId FROM tool_budget WHERE runId IN (${runs})
+      UNION SELECT taskId FROM tool_operations WHERE runId IN (${runs}))`).run(id, id);
+    this.#db.prepare(`DELETE FROM tool_budget WHERE runId IN (${runs})`).run(id);
+    this.#db.prepare(`DELETE FROM tool_operations WHERE runId IN (${runs})`).run(id);
+    this.#db.prepare(`DELETE FROM attachments WHERE runId IN (${runs})`).run(id);
+    this.#db.prepare(`DELETE FROM run_inputs WHERE runId IN (${runs})`).run(id);
+    this.#db.prepare(`DELETE FROM run_attempts WHERE runId IN (${runs})`).run(id);
+    this.#db.prepare(`UPDATE runs SET retryOf = NULL WHERE retryOf IN (${runs})`).run(id);
+    this.#db.prepare('DELETE FROM runs WHERE threadId = ?').run(id);
+    this.#db.prepare('DELETE FROM threads WHERE id = ?').run(id);
+  }
+
+  subagentForRun(runId: string) { return this.#one(subagentRow, 'SELECT s.* FROM subagents s JOIN runs r ON r.threadId = s.childThreadId WHERE r.id = ?', runId); }
+  subagentForTask(taskId: number) { return this.#one(subagentRow, 'SELECT * FROM subagents WHERE ownerTaskId = ?', taskId); }
+  pendingSubagents() { return this.#all(subagentRow, `SELECT s.* FROM subagents s JOIN runs r ON r.id = s.childRunId
+    WHERE r.status IN ${active} OR s.result IS NULL OR (s.mode = 'foreground' AND s.signalSent = 0)
+      OR (s.mode = 'background' AND s.deliveredEntry IS NULL AND r.status != 'cancelled') ORDER BY s.createdAt`); }
+  subagentsForRun(runId: string) { return this.#all(subagentRow, 'SELECT * FROM subagents WHERE parentRunId = ? ORDER BY createdAt', runId); }
+  allSubagents() { return this.#all(subagentRow, 'SELECT * FROM subagents ORDER BY createdAt'); }
+  subagentsForThread(threadId: string) { return this.#all(subagentRow, 'SELECT * FROM subagents WHERE parentThreadId = ? ORDER BY createdAt', threadId); }
+  subagentSummary(item: StoredSubagent) {
+    return subagent.parse({ ...item, status: required(this.getRun(item.childRunId)).status, delivered: item.deliveredEntry !== null });
+  }
+  createSubagent(parent: StoredRun, ownerTaskId: number, input: { title: string; task: string; mode: 'foreground' | 'background' }) {
+    return this.#transaction(() => {
+      const previous = this.subagentForTask(ownerTaskId);
+      if (previous) return previous;
+      const current = required(this.getRun(parent.id));
+      const attempt = required(this.currentAttempt(current.id));
+      if (this.subagentForRun(current.id)) throw new HttpError(409, '子代理不能继续创建子代理。');
+      if (current.cancelRequested || isTerminal(current.status) || attempt.id !== parent.attemptId || attempt.revision !== current.revision) throw new HttpError(409, '当前任务已经改变，请重新安排子代理。');
+      if (this.subagentsForRun(parent.id).length >= 3) throw new HttpError(409, '每项任务最多创建三个子代理。');
+      const childThread = this.createThread(input.title);
+      const childRun = this.#createRun({ threadId: childThread.id, prompt: input.task, requestKey: `subagent:${ownerTaskId}`, trigger: 'manual' }, Date.now());
+      this.#db.prepare(`INSERT INTO subagents (id, parentRunId, parentThreadId, childRunId, childThreadId, ownerTaskId,
+        parentAttemptId, parentRevision, title, mode, attachmentIds, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(randomUUID(), parent.id, parent.threadId, childRun.id, childThread.id, ownerTaskId, attempt.id, current.revision,
+          input.title, input.mode, JSON.stringify(this.filesForRun(parent.id).map((file) => file.id)), Date.now());
+      if (input.mode === 'background') this.#recordToolReceipt(ownerTaskId, JSON.stringify({ taskId: childRun.id, mode: input.mode, title: input.title, message: '后台任务已安排。用户可以继续聊天，结果完成后会由 Halo 交付。' }));
+      return required(this.subagentForTask(ownerTaskId));
+    });
+  }
+  finishForegroundTool(parentRunId: string, taskId: number, text: string) {
+    return this.#transaction(() => {
+      const previous = this.toolReceipt(taskId);
+      if (previous !== undefined) return previous;
+      const child = required(this.subagentForTask(taskId));
+      const insert = this.#db.prepare('INSERT OR IGNORE INTO sources VALUES (?, ?, ?, ?)');
+      for (const source of this.sourcesForRun(child.childRunId)) insert.run(parentRunId, source.url, source.title, source.accessedAt);
+      return this.#recordToolReceipt(taskId, text);
+    });
+  }
+  completeSubagent(runId: string, result: string) {
+    this.#db.prepare('UPDATE subagents SET result = COALESCE(result, ?) WHERE childRunId = ?').run(result, runId);
+  }
+  markSubagentSignal(taskId: number) { this.#db.prepare('UPDATE subagents SET signalSent = 1 WHERE ownerTaskId = ?').run(taskId); }
+  deliverSubagent(id: string, childRunId: string, entry: number) {
+    this.#transaction(() => {
+      const changed = this.#db.prepare('UPDATE subagents SET deliveredEntry = ? WHERE id = ? AND childRunId = ? AND deliveredEntry IS NULL').run(entry, id, childRunId);
+      if (!changed.changes) return;
+      const child = required(this.#one(subagentRow, 'SELECT * FROM subagents WHERE id = ?', id));
+      const item = required(this.getRun(child.childRunId));
+      this.#notify(item.id, item.status === 'succeeded' ? 'result' : 'failure', Date.now());
+      this.#db.prepare('UPDATE threads SET updatedAt = ? WHERE id = ?').run(Date.now(), child.parentThreadId);
+    });
+  }
+  cancelForegroundChildren(parentRunId: string) {
+    this.#db.prepare(`UPDATE runs SET cancelRequested = 1 WHERE status IN ${active} AND id IN
+      (SELECT childRunId FROM subagents WHERE parentRunId = ? AND mode = 'foreground')`).run(parentRunId);
   }
 
   listRuns() { return this.#all(runRow, 'SELECT * FROM runs ORDER BY createdAt DESC LIMIT 200'); }
@@ -434,6 +533,7 @@ export class Store {
       .run(runId, draft.requestKey, draft.prompt, now, draft.afterEntry ?? 0);
     const input = required(this.getInput(draft.requestKey));
     this.#db.prepare('UPDATE runs SET revision = ? WHERE id = ?').run(input.id, runId);
+    this.#db.prepare("UPDATE runs SET status = 'queued', nextRetryAt = NULL, error = NULL WHERE id = ? AND status = 'retry_wait'").run(runId);
     for (const file of draft.files ?? []) {
       this.#db.prepare('INSERT INTO attachments (id, runId, name, mediaType, size, data, text, digest, pdfScanPages, inputId) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(randomUUID(), runId, file.name, file.mediaType, file.size, file.data, file.text, file.digest, JSON.stringify(file.pdfScanPages), input.id);
@@ -454,22 +554,43 @@ export class Store {
   createAttempt(runId: string, afterEntry: number): StoredAttempt {
     return this.#transaction(() => {
       const item = required(this.getRun(runId));
-      this.#db.prepare("INSERT INTO run_attempts (runId, revision, phase, afterEntry, createdAt) VALUES (?, ?, 'preparing', ?, ?)")
-        .run(runId, item.revision, afterEntry, Date.now());
+      const previous = this.currentAttempt(runId);
+      const reason = !previous ? 'initial' : previous.revision === item.revision && previous.phase === 'failed' ? 'retry' : 'correction';
+      this.#db.prepare("INSERT INTO run_attempts (runId, revision, phase, afterEntry, createdAt, reason) VALUES (?, ?, 'preparing', ?, ?, ?)")
+        .run(runId, item.revision, afterEntry, Date.now(), reason);
       const attempt = required(this.#one(attemptRow, 'SELECT * FROM run_attempts WHERE runId = ? ORDER BY id DESC LIMIT 1', runId));
       this.#db.prepare('UPDATE runs SET attemptId = ? WHERE id = ?').run(attempt.id, runId);
       return attempt;
     });
   }
   setAttemptPhase(id: number, phase: StoredAttempt['phase'], lastEntry: number | null = null) {
-    this.#db.prepare('UPDATE run_attempts SET phase = ?, lastEntry = COALESCE(?, lastEntry) WHERE id = ?').run(phase, lastEntry, id);
+    this.#db.prepare(`UPDATE run_attempts SET phase = ?, lastEntry = COALESCE(?, lastEntry),
+      finishedAt = CASE WHEN ? IN ('succeeded', 'failed', 'cancelled', 'superseded') THEN COALESCE(finishedAt, ?) ELSE finishedAt END WHERE id = ?`)
+      .run(phase, lastEntry, phase, Date.now(), id);
   }
   dispatchAttempt(attempt: StoredAttempt, submissionId: number) {
     this.#transaction(() => {
       this.#db.prepare("UPDATE run_attempts SET submissionId = ?, phase = 'running' WHERE id = ?").run(submissionId, attempt.id);
       this.#db.prepare(`UPDATE runs SET submissionId = ?, appliedRevision = ?, startedAt = COALESCE(startedAt, ?),
+        deadlineAt = COALESCE(deadlineAt, ?) + CASE WHEN waitingSince IS NULL THEN 0 ELSE ? - waitingSince END,
+        waitingSince = NULL, nextRetryAt = NULL, error = NULL,
         status = 'running', updatedAt = ? WHERE id = ? AND status IN ${active}`)
-        .run(submissionId, attempt.revision, Date.now(), Date.now(), attempt.runId);
+        .run(submissionId, attempt.revision, Date.now(), Date.now() + EXECUTION_BUDGET_MS, Date.now(), Date.now(), attempt.runId);
+    });
+  }
+  scheduleRetry(item: StoredRun, attempt: StoredAttempt, code: string, error: string, lastEntry: number, now = Date.now()): boolean {
+    return this.#transaction(() => {
+      const current = required(this.getRun(item.id));
+      const next = now + retryDelay(current.retryCount);
+      if (current.cancelRequested || current.status !== 'running' || current.attemptId !== attempt.id
+        || current.revision !== attempt.revision || current.retryCount >= current.maxRetries
+        || (current.deadlineAt !== null && next >= current.deadlineAt)) return false;
+      this.#db.prepare("UPDATE run_attempts SET phase = 'failed', lastEntry = ?, finishedAt = ?, errorCode = ?, error = ? WHERE id = ?")
+        .run(lastEntry, now, code, error, attempt.id);
+      this.#db.prepare(`UPDATE runs SET status = 'retry_wait', retryCount = retryCount + 1, nextRetryAt = ?,
+        lastErrorCode = ?, error = ?, updatedAt = ? WHERE id = ?`).run(next, code, error, now, item.id);
+      this.cancelPendingApprovals(item.id);
+      return true;
     });
   }
   cancelPendingApprovals(runId: string) {
@@ -479,6 +600,13 @@ export class Store {
   retryRun(previousId: string, requestKey: string, afterEntry: number) {
     return this.#transaction(() => {
       const previous = required(this.getRun(previousId));
+      const delegation = this.subagentForRun(previousId);
+      if (delegation?.mode === 'foreground') throw new HttpError(409, '前台子代理请通过原任务重新执行。');
+      if (delegation && delegation.childRunId !== previousId) {
+        const submitted = this.getInput(requestKey);
+        if (submitted?.runId === delegation.childRunId) return required(this.getRun(submitted.runId));
+        throw new HttpError(409, '此子代理已经重试，请打开最新任务。');
+      }
       const inputs = this.inputsForRun(previousId);
       const first = required(inputs[0]);
       const now = Date.now();
@@ -486,6 +614,8 @@ export class Store {
         retryOf: previousId, files: this.filesForInput(first.id), afterEntry }, now);
       for (const input of inputs.slice(1)) this.#createRun({ threadId: item.threadId, prompt: input.prompt,
         requestKey: `${requestKey}:input:${input.id}`, trigger: 'manual', files: this.filesForInput(input.id), afterEntry }, now);
+      if (delegation && item.id !== previousId) this.#db.prepare('UPDATE subagents SET childRunId = ?, result = NULL, deliveredEntry = NULL WHERE id = ? AND childRunId = ?')
+        .run(item.id, delegation.id, previousId);
       return required(this.getRun(item.id));
     });
   }
@@ -503,20 +633,28 @@ export class Store {
   }
   markWaiting(id: string, waiting: boolean, at = Date.now()) {
     const state = waiting ? 'waiting_approval' : 'running';
-    this.#db.prepare(`UPDATE runs SET status = ?, updatedAt = ?
-      WHERE id = ? AND status IN ('running', 'waiting_approval') AND status != ?`).run(state, at, id, state);
+    this.#db.prepare(`UPDATE runs SET status = ?, updatedAt = ?,
+      deadlineAt = CASE WHEN ? = 0 AND waitingSince IS NOT NULL THEN deadlineAt + ? - waitingSince ELSE deadlineAt END,
+      waitingSince = CASE WHEN ? = 1 THEN ? ELSE NULL END
+      WHERE id = ? AND status IN ('running', 'waiting_approval') AND status != ?`)
+      .run(state, at, Number(waiting), at, Number(waiting), at, id, state);
   }
   requestCancel(id: string, at = Date.now()) {
+    this.cancelForegroundChildren(id);
     this.#db.prepare(`UPDATE runs SET cancelRequested = 1, updatedAt = ?
       WHERE id = ? AND status IN ${active} AND cancelRequested = 0`).run(at, id);
     return required(this.getRun(id));
   }
-  finishRun(item: StoredRun, state: Extract<RunStatus, 'succeeded' | 'failed' | 'cancelled'>, error: string | null, lastEntry: number | null = null) {
+  finishRun(item: StoredRun, state: Extract<RunStatus, 'succeeded' | 'failed' | 'cancelled'>, error: string | null, lastEntry: number | null = null, errorCode: string | null = null) {
     return this.#transaction(() => {
       const now = Date.now();
-      const changed = this.#db.prepare(`UPDATE runs SET status = ?, error = ?, updatedAt = ?, lastEntry = ?
-        WHERE id = ? AND status IN ${active}`).run(state, error, now, lastEntry, item.id);
+      const changed = this.#db.prepare(`UPDATE runs SET status = ?, error = ?, updatedAt = ?, lastEntry = ?,
+        nextRetryAt = NULL, waitingSince = NULL, lastErrorCode = ?
+        WHERE id = ? AND status IN ${active}`).run(state, error, now, lastEntry, errorCode, item.id);
       if (!changed.changes) return;
+      this.#db.prepare(`UPDATE run_attempts SET phase = ?, finishedAt = COALESCE(finishedAt, ?),
+        lastEntry = COALESCE(?, lastEntry), errorCode = ?, error = ? WHERE id = ? AND phase != 'failed'`)
+        .run(state, now, lastEntry, errorCode, error, item.attemptId);
       this.#db.prepare(`UPDATE approvals SET status = 'cancelled', signalPending = 0 WHERE runId = ?
         AND status IN ('pending', 'approved')`).run(item.id);
       this.#db.prepare(`UPDATE access_requests SET status = 'cancelled', signalPending = 0 WHERE runId = ?
@@ -632,7 +770,54 @@ export class Store {
   }
   #recordToolReceipt(taskId: number, result: string) {
     this.#db.prepare('INSERT INTO tool_receipts VALUES (?, ?)').run(taskId, result);
+    this.#db.prepare("UPDATE tool_operations SET status = 'completed', result = ?, updatedAt = ? WHERE taskId = ?")
+      .run(result, Date.now(), taskId);
     return result;
+  }
+  operationsForRun(runId: string) {
+    return this.#all(operation, 'SELECT * FROM tool_operations WHERE runId = ? ORDER BY rowid', runId);
+  }
+  beginOperation(input: { runId: string; taskId: number; callId: string; tool: string; arguments: string; replay: 'safe' | 'unsafe' }) {
+    return this.#transaction(() => {
+      const existing = this.#one(operationRow, 'SELECT * FROM tool_operations WHERE taskId = ?', input.taskId);
+      if (existing) {
+        if (existing.runId !== input.runId || existing.callId !== input.callId || existing.tool !== input.tool || existing.arguments !== input.arguments) {
+          throw new HttpError(409, '操作回执与当前调用不匹配。');
+        }
+        return existing;
+      }
+      const parent = required(this.getRun(input.runId));
+      const attempt = required(this.currentAttempt(parent.id));
+      const previous = this.operationsForRun(parent.id).filter((entry) => entry.revision === parent.revision);
+      if (parent.cancelRequested || isTerminal(parent.status) || (attempt.phase !== 'preparing' && attempt.phase !== 'running')) {
+        throw new HttpError(409, '任务当前不能执行操作。');
+      }
+      if (previous.some((entry) => entry.replay === 'unsafe' && (entry.status === 'started' || entry.status === 'uncertain'))) {
+        throw new HttpError(409, '先前操作的执行结果不确定，请核实后手动重新发起任务。');
+      }
+      if (attempt.reason === 'retry' && previous.some((entry) => entry.attemptId !== attempt.id)) {
+        throw new HttpError(409, '自动恢复期间不能重新执行先前的写操作。请使用 reuse_operation 读取原操作回执；需要新操作时请用户补充要求。');
+      }
+      const id = randomUUID();
+      const now = Date.now();
+      this.#db.prepare(`INSERT INTO tool_operations (id, taskId, callId, runId, attemptId, revision, tool, arguments, replay, status, createdAt, updatedAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'started', ?, ?)`)
+        .run(id, input.taskId, input.callId, parent.id, attempt.id, parent.revision, input.tool, input.arguments, input.replay, now, now);
+      return required(this.#one(operationRow, 'SELECT * FROM tool_operations WHERE id = ?', id));
+    });
+  }
+  settleOperation(taskId: number, failed: boolean) {
+    this.#db.prepare(`UPDATE tool_operations SET status = CASE WHEN replay = 'unsafe' AND ? = 1 THEN 'uncertain'
+      WHEN ? = 1 THEN 'failed' ELSE 'completed' END, updatedAt = ?
+      WHERE taskId = ? AND (replay = 'unsafe' OR status != 'completed')`).run(Number(failed), Number(failed), Date.now(), taskId);
+  }
+  reuseOperation(runId: string, operationId: string) {
+    const parent = required(this.getRun(runId));
+    const existing = required(this.#one(operationRow, 'SELECT * FROM tool_operations WHERE id = ? AND runId = ?', operationId, runId), '找不到当前任务的操作回执。');
+    if (existing.revision !== parent.revision || existing.replay !== 'safe' || existing.status !== 'completed' || existing.result === null) {
+      throw new HttpError(409, '此操作没有可安全复用的结果。');
+    }
+    return existing.result;
   }
   reserveTool(runId: string, taskId: number): boolean {
     return this.#transaction(() => {
@@ -640,7 +825,7 @@ export class Store {
       if (!parent || parent.cancelRequested || isTerminal(parent.status)) return false;
       if (this.#db.prepare('SELECT 1 FROM tool_budget WHERE taskId = ?').get(taskId)) return true;
       const count = this.#one(z.object({ value: z.number() }), 'SELECT count(*) AS value FROM tool_budget WHERE runId = ?', runId);
-      if (count && count.value >= 20) return false;
+      if (count && count.value >= (this.subagentForRun(runId) ? 12 : 20)) return false;
       this.#db.prepare('INSERT INTO tool_budget VALUES (?, ?)').run(taskId, runId);
       return true;
     });
@@ -650,6 +835,7 @@ export class Store {
       ON CONFLICT (runId, url) DO UPDATE SET title = excluded.title, accessedAt = excluded.accessedAt`);
     this.#transaction(() => { for (const item of records) insert.run(runId, item.url, item.title, item.accessedAt); });
   }
+  sourcesForRun(runId: string) { return this.#all(source, 'SELECT * FROM sources WHERE runId = ?', runId); }
   findSource(runId: string, url: string) {
     return this.#one(source, 'SELECT * FROM sources WHERE runId = ? AND url = ?', runId, url);
   }

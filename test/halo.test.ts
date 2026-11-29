@@ -178,7 +178,7 @@ test('a task admitted before SIGKILL continues after restart', { timeout: 25_000
       dataDir, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1,
       origin: undefined, model: 'faux-1',
     });
-    for (let attempt = 0; attempt < 60; attempt += 1) {
+    for (let attempt = 0; attempt < 150; attempt += 1) {
       const response: { statusCode: number; json(): unknown } = await server.inject({ url: `/api/runs/${ready.runId}` });
       assert.equal(response.statusCode, 200);
       const item = runView.parse(response.json());

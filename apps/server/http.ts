@@ -150,6 +150,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   server.post('/api/threads/:id/runs', { bodyLimit: 28 * 1024 * 1024 }, async (request, reply) => {
     const { id: threadId } = routeId.parse(request.params);
     required(store.getThread(threadId));
+    if (store.allSubagents().some((child) => child.childThreadId === threadId)) throw new HttpError(409, '子代理使用任务快照，请在原会话中发送消息。');
     const input = manualInput.parse(request.body);
     const files = await parseFiles(input.files);
     if (!acceptsImages && files.some((file) => file.mediaType.startsWith('image/'))) throw new HttpError(415, '当前模型不支持图片，请配置支持图片的模型后重试。');
@@ -157,6 +158,11 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     const item = store.createRun({ threadId, prompt: input.prompt, requestKey: input.key, trigger: 'manual', files, afterEntry });
     void runtime.tick();
     return reply.code(202).send({ ...run.parse(item), message: runtime.inputMessage(required(store.getInput(input.key))) });
+  });
+  server.get('/api/threads/:id/subagents', async (request) => {
+    const { id } = routeId.parse(request.params);
+    required(store.getThread(id));
+    return store.subagentsForThread(id).map((child) => store.subagentSummary(child));
   });
   server.get('/api/threads/:id/messages', async (request) => {
     const { id: threadId } = routeId.parse(request.params);
@@ -345,7 +351,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
         yield JSON.stringify({ kind: 'manifest', version: 1, exportedAt: new Date().toISOString(), format: 'halo-ndjson' }) + '\n';
         for (const record of store.exportRecords()) yield JSON.stringify(record) + '\n';
         yield JSON.stringify({ kind: 'githubConnection', value: github.status() }) + '\n';
-        for (const item of store.listThreads()) {
+        for (const item of store.listThreads(true)) {
           let before: number | undefined;
           do {
             const page = await runtime.history(item.id, before);
