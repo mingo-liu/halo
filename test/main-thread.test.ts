@@ -139,7 +139,7 @@ test('main history and model context survive restart and backup, stay isolated, 
   assert.match(exported.body, /MAIN_CONTEXT_MARKER/);
   await server.close();
   const backup = await execute(process.execPath, [fileURLToPath(new URL('../apps/server/storage/backup.ts', import.meta.url)), backupDir], {
-    env: { ...process.env, HALO_DATA_DIR: dataDir },
+    env: { ...process.env, HALO_DATA_DIR: dataDir, HOME: dataDir },
   });
   for (const name of ['app.sqlite', 'pi.sqlite']) await copyFile(join(backup.stdout.trim(), name), join(restoreDir, name));
   server = await createServer({ ...config, dataDir: restoreDir });

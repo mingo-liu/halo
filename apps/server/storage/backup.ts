@@ -1,11 +1,13 @@
-import { chmod, copyFile, mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
+import { chmod, copyFile, cp, mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { acquireDataLock } from './data-lock.ts';
 
 const data = resolve(process.env.HALO_DATA_DIR ?? 'data');
 const destination = resolve(process.argv[2] ?? 'backups');
+const workspace = join(homedir(), '.halo', 'workspace');
 const release = acquireDataLock(data);
 let working: string | undefined;
 try {
@@ -20,6 +22,7 @@ try {
     await copyFile(join(data, 'connector.key'), join(working, 'connector.key'));
     await chmod(join(working, 'connector.key'), 0o600);
   }
+  if (existsSync(workspace)) await cp(workspace, join(working, 'workspace'), { recursive: true, verbatimSymlinks: true });
   const output = join(destination, new Date().toISOString().replaceAll(/[:.]/g, '-') + '-' + working.slice(-6));
   await rename(working, output);
   working = undefined;

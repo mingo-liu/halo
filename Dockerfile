@@ -10,6 +10,7 @@ FROM node:24-bookworm-slim
 ENV NODE_ENV=production HALO_HOST=0.0.0.0 HALO_DATA_DIR=/data
 WORKDIR /app
 RUN mkdir -m 0700 /data && chown node:node /data
+RUN mkdir -p /home/node/.halo/workspace && chown -R node:node /home/node/.halo && chmod 0700 /home/node/.halo/workspace
 COPY --from=build --chown=node:node /app/ ./
 USER node
 EXPOSE 8788

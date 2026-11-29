@@ -11,6 +11,7 @@ services:
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
     volumes:
       - halo-data:/data
+      - halo-workspace:/home/node/.halo/workspace
   proxy:
     image: caddy:2-alpine
     restart: unless-stopped
@@ -27,5 +28,6 @@ services:
       - proxy-config:/config
 volumes:
   halo-data:
+  halo-workspace:
   proxy-data:
   proxy-config:
