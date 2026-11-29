@@ -5,9 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
+import { z } from 'zod';
 import { createServer } from '../apps/server/http.ts';
 import { Store } from '../apps/server/storage/store.ts';
-import { thread } from '../packages/contracts/index.ts';
+import { history, note, run, runView, subagent, thread } from '../packages/contracts/index.ts';
 
 test('existing databases gain persistent pin, rename and archive support without losing conversations', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'halo-thread-migration-'));
@@ -38,6 +40,145 @@ test('existing databases gain persistent pin, rename and archive support without
     assert.equal(store.getThread(originalId)?.archived, false);
   } finally {
     store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+type Server = Awaited<ReturnType<typeof createServer>>;
+const headers = { 'x-halo-request': '1' };
+async function submit(server: Server, threadId: string, prompt: string) {
+  const response = await server.inject({ method: 'POST', url: `/api/threads/${threadId}/runs`, headers,
+    payload: { key: randomUUID(), prompt } });
+  assert.equal(response.statusCode, 202, response.body);
+  return run.parse(response.json());
+}
+async function finished(server: Server, id: string) {
+  for (let attempt = 0; attempt < 180; attempt += 1) {
+    const view = runView.parse((await server.inject({ url: `/api/runs/${id}` })).json());
+    assert.notEqual(view.run.status, 'failed', view.run.error ?? 'Task failed');
+    if (view.run.status === 'succeeded') return view;
+    await setTimeout(50);
+  }
+  throw new Error('Task did not finish');
+}
+function piRecords(db: DatabaseSync, ids: number[]) {
+  const values = JSON.stringify(ids);
+  const records = ['conversations', 'entries', 'tasks', 'submissions'].map((table) => ({ table,
+    rows: db.prepare(`SELECT * FROM ${table} WHERE ${table === 'conversations' ? 'id' : 'conversation_id'} IN (SELECT value FROM json_each(?)) ORDER BY id`).all(values),
+  }));
+  const tasks = records.find((item) => item.table === 'tasks');
+  assert.ok(tasks);
+  const taskIds = z.object({ id: z.number() }).array().parse(tasks.rows).map((item) => item.id);
+  const documents = db.prepare(`SELECT * FROM documents WHERE (scope_kind = 'conversation' AND owner_id IN (SELECT value FROM json_each(?)))
+    OR (scope_kind = 'task' AND owner_id IN (SELECT value FROM json_each(?))) ORDER BY id`).all(values, JSON.stringify(taskIds));
+  records.push({ table: 'documents', rows: documents });
+  const documentIds = z.object({ id: z.number() }).array().parse(documents).map((item) => item.id);
+  records.push({ table: 'document_revisions', rows: db.prepare('SELECT * FROM document_revisions WHERE document_id IN (SELECT value FROM json_each(?)) ORDER BY document_id, seq').all(JSON.stringify(documentIds)) });
+  return records;
+}
+function assertPiDeleted(db: DatabaseSync, records: ReturnType<typeof piRecords>) {
+  for (const { table, rows } of records) {
+    const column = table === 'document_revisions' ? 'document_id' : 'id';
+    for (const row of rows) {
+      assert.deepEqual(db.prepare(`SELECT * FROM ${table} WHERE ${column} = ?`).all(row[column] ?? null), [], table);
+      if (column === 'id') assert.equal(db.prepare('SELECT 1 FROM record_ids WHERE id = ?').get(row.id ?? null), undefined);
+    }
+  }
+}
+
+test('conversation deletion removes parent and child Pi history, preserves main history and notes, and stays deleted after restart', { timeout: 45_000 }, async (t) => {
+  for (const mode of ['前台', '后台']) await t.test(mode, async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'halo-pi-delete-'));
+    const config = { dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 2, origin: undefined, model: 'faux-1' } satisfies Parameters<typeof createServer>[0];
+    let server = await createServer(config);
+    const app = new DatabaseSync(join(directory, 'app.sqlite'), { readOnly: true });
+    const pi = new DatabaseSync(join(directory, 'pi.sqlite'), { readOnly: true });
+    try {
+      const main = thread.parse((await server.inject({ url: '/api/threads/main' })).json());
+      await finished(server, (await submit(server, main.id, '保留主会话')).id);
+      const mainPiId = z.object({ piId: z.number() }).parse(app.prepare('SELECT piId FROM threads WHERE id = ?').get(main.id)).piId;
+      const retained = piRecords(pi, [mainPiId]);
+      assert.equal((await server.inject({ method: 'DELETE', url: `/api/threads/${main.id}`, headers })).statusCode, 409);
+      const created = thread.parse((await server.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: '待删除历史' } })).json());
+      const parent = await submit(server, created.id, `${mode}子代理调研 SQLite PRIVATE_DELETE_MARKER`);
+      assert.equal((await server.inject({ method: 'DELETE', url: `/api/threads/${created.id}`, headers })).statusCode, 409);
+      await finished(server, parent.id);
+      const child = subagent.array().parse((await server.inject({ url: `/api/threads/${created.id}/subagents` })).json())[0];
+      assert.ok(child);
+      assert.equal((await server.inject({ method: 'DELETE', url: `/api/threads/${child.childThreadId}`, headers })).statusCode, 409);
+      const childResult = await finished(server, child.childRunId);
+      const report = childResult.artifacts[0];
+      assert.ok(report);
+      const saved = note.parse((await server.inject({ method: 'POST', url: '/api/notes', headers, payload: { artifactId: report.id } })).json());
+      const ids = z.object({ piId: z.number() }).array().parse(app.prepare('SELECT piId FROM threads WHERE id IN (?, ?)').all(created.id, child.childThreadId)).map((item) => item.piId);
+      assert.equal(ids.length, 2);
+      const deleted = piRecords(pi, ids);
+      for (const { table, rows } of deleted) assert.ok(rows.length, `${table} must contain real persisted data before deletion`);
+      assert.match(JSON.stringify(deleted), /PRIVATE_DELETE_MARKER/);
+      const response = await server.inject({ method: 'DELETE', url: `/api/threads/${created.id}`, headers });
+      assert.equal(response.statusCode, 200, response.body);
+      assertPiDeleted(pi, deleted);
+      for (const { rows } of piRecords(pi, ids)) assert.deepEqual(rows, []);
+      assert.deepEqual(piRecords(pi, [mainPiId]), retained);
+      assert.deepEqual(app.prepare('SELECT * FROM pi_deletions').all(), []);
+      assert.deepEqual(note.array().parse((await server.inject({ url: '/api/notes' })).json()), [saved]);
+      await server.close();
+      server = await createServer(config);
+      assertPiDeleted(pi, deleted);
+      assert.equal((await server.inject({ url: `/api/threads/${created.id}/messages` })).statusCode, 404);
+      assert.deepEqual(piRecords(pi, [mainPiId]), retained);
+      await finished(server, (await submit(server, main.id, '删除后继续对话')).id);
+      assert.ok(history.parse((await server.inject({ url: `/api/threads/${main.id}/messages` })).json()).items.length);
+      assert.equal((await server.inject({ url: '/health' })).statusCode, 200);
+    } finally {
+      await server.close();
+      app.close(); pi.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+test('failed Pi cleanup rolls back, returns failure and resumes the persisted deletion after restart', { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'halo-pi-delete-recovery-'));
+  const config = { dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined, model: 'faux-1' } satisfies Parameters<typeof createServer>[0];
+  let server = await createServer(config);
+  const app = new DatabaseSync(join(directory, 'app.sqlite'), { readOnly: true });
+  const pi = new DatabaseSync(join(directory, 'pi.sqlite'));
+  try {
+    const created = thread.parse((await server.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: '中断清理' } })).json());
+    await finished(server, (await submit(server, created.id, 'PRIVATE_RECOVERY_MARKER')).id);
+    const piId = z.object({ piId: z.number() }).parse(app.prepare('SELECT piId FROM threads WHERE id = ?').get(created.id)).piId;
+    const original = piRecords(pi, [piId]);
+    pi.exec("CREATE TRIGGER fail_history_cleanup BEFORE DELETE ON entries BEGIN SELECT RAISE(ABORT, 'fixture cleanup failure'); END");
+    const response = await server.inject({ method: 'DELETE', url: `/api/threads/${created.id}`, headers });
+    assert.equal(response.statusCode, 503, response.body);
+    assert.match(response.body, /尚未清理完成/);
+    assert.equal(app.prepare('SELECT 1 FROM threads WHERE id = ?').get(created.id), undefined);
+    assert.deepEqual(z.object({ conversationId: z.number() }).array().parse(app.prepare('SELECT conversationId FROM pi_deletions').all()), [{ conversationId: piId }]);
+    assert.deepEqual(piRecords(pi, [piId]), original, 'a failed cleanup must leave no partial deletes');
+    await server.close();
+    pi.exec('DROP TRIGGER fail_history_cleanup');
+    server = await createServer(config);
+    assertPiDeleted(pi, original);
+    assert.deepEqual(app.prepare('SELECT * FROM pi_deletions').all(), []);
+    assert.equal((await server.inject({ url: '/health' })).statusCode, 200);
+
+    const next = thread.parse((await server.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: '清理回执重试' } })).json());
+    await finished(server, (await submit(server, next.id, 'PRIVATE_ACK_MARKER')).id);
+    const nextPiId = z.object({ piId: z.number() }).parse(app.prepare('SELECT piId FROM threads WHERE id = ?').get(next.id)).piId;
+    const nextRecords = piRecords(pi, [nextPiId]);
+    const acknowledgment = t.mock.method(Store.prototype, 'completePiDeletions', () => { throw new Error('Fixture lost acknowledgment'); });
+    assert.equal((await server.inject({ method: 'DELETE', url: `/api/threads/${next.id}`, headers })).statusCode, 503);
+    assertPiDeleted(pi, nextRecords);
+    acknowledgment.mock.restore();
+    for (let attempt = 0; attempt < 100 && app.prepare('SELECT 1 FROM pi_deletions').get(); attempt += 1) await setTimeout(30);
+    assert.deepEqual(app.prepare('SELECT * FROM pi_deletions').all(), [], 'cleanup must be safe to repeat after its Pi transaction committed');
+    await server.close();
+    server = await createServer(config);
+    assertPiDeleted(pi, nextRecords);
+  } finally {
+    await server.close();
+    app.close(); pi.close();
     await rm(directory, { recursive: true, force: true });
   }
 });

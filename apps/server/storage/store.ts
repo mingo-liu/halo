@@ -81,6 +81,7 @@ const schema = `
     submissionId INTEGER UNIQUE, startedAt INTEGER, cancelRequested INTEGER NOT NULL DEFAULT 0,
     error TEXT, retryOf TEXT REFERENCES runs(id), scheduleId TEXT, firstEntry INTEGER, lastEntry INTEGER
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS pi_deletions (conversationId INTEGER PRIMARY KEY) STRICT;
   CREATE UNIQUE INDEX IF NOT EXISTS runs_one_active_thread ON runs(threadId) WHERE status IN ${active};
   CREATE TABLE IF NOT EXISTS subagents (
     id TEXT PRIMARY KEY, parentRunId TEXT NOT NULL REFERENCES runs(id), parentThreadId TEXT NOT NULL REFERENCES threads(id),
@@ -382,8 +383,23 @@ export class Store {
       const children = this.subagentsForThread(id);
       const threadIds = [id, ...children.map((child) => child.childThreadId)];
       if (this.activeRuns().some((item) => threadIds.includes(item.threadId))) throw new HttpError(409, '请先停止这个会话及其子代理中正在执行的任务，再删除对话。');
+      // Both databases must remain recoverable if the process stops between their commits.
+      for (const threadId of threadIds) {
+        const piId = required(this.getThread(threadId)).piId;
+        if (piId !== null) this.#db.prepare('INSERT OR IGNORE INTO pi_deletions VALUES (?)').run(piId);
+      }
       this.#db.prepare('DELETE FROM subagents WHERE parentThreadId = ?').run(id);
       for (const threadId of threadIds) this.#deleteThread(threadId);
+    });
+  }
+
+  pendingPiDeletions() {
+    return this.#all(z.object({ conversationId: z.number().int().positive() }), 'SELECT conversationId FROM pi_deletions ORDER BY conversationId')
+      .map((item) => item.conversationId);
+  }
+  completePiDeletions(conversationIds: readonly number[]) {
+    this.#transaction(() => {
+      for (const id of conversationIds) this.#db.prepare('DELETE FROM pi_deletions WHERE conversationId = ?').run(id);
     });
   }
 

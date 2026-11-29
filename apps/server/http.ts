@@ -144,7 +144,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     return store.updateThread(routeId.parse(request.params).id, threadUpdate.parse(request.body));
   });
   server.delete('/api/threads/:id', async (request) => {
-    store.deleteThread(routeId.parse(request.params).id);
+    await runtime.deleteThread(routeId.parse(request.params).id);
     return empty;
   });
   server.post('/api/threads/:id/runs', { bodyLimit: 28 * 1024 * 1024 }, async (request, reply) => {

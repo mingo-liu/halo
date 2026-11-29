@@ -18,7 +18,8 @@ import type { History, RunStatus, RunView, TimelineItem } from '../../../package
 import type { Config } from '../config.ts';
 import { createDemoProvider } from '../models/demo.ts';
 import { modelProvider } from '../models/provider.ts';
-import { required } from '../errors.ts';
+import { HttpError, required } from '../errors.ts';
+import { deletePiHistory } from '../storage/pi-history.ts';
 import type { Store, StoredAttempt, StoredInput, StoredRun } from '../storage/store.ts';
 import { approvalKey, approvalSignal, haloTools } from './tools.ts';
 import type { GitHubConnector } from '../github.ts';
@@ -153,6 +154,7 @@ export class AgentRuntime {
   readonly #onCompletion: (completion: Completion) => void;
   #timer: ReturnType<typeof setInterval> | undefined;
   #cycle: Promise<void> | undefined;
+  #historyCleanup: Promise<void> | undefined;
   #stopping = false;
   #admissionPaused = false;
 
@@ -200,6 +202,7 @@ export class AgentRuntime {
   get closed() { return this.#harness.closed; }
 
   async start(): Promise<void> {
+    await this.#cleanDeletedHistory();
     for (const item of this.#store.activeRuns()) {
       if (item.cancelRequested) await this.#reconcile(item);
     }
@@ -212,8 +215,8 @@ export class AgentRuntime {
   async close(): Promise<void> {
     this.#stopping = true;
     clearInterval(this.#timer);
-    await this.#cycle;
-    await this.#harness.close(context);
+    try { await this.#cycle; await this.#historyCleanup; }
+    finally { await this.#harness.close(context); }
   }
 
   async pauseAdmission(): Promise<void> {
@@ -233,7 +236,37 @@ export class AgentRuntime {
     return this.#cycle;
   }
 
+  async deleteThread(id: string): Promise<void> {
+    this.#store.deleteThread(id);
+    try { await this.#cleanDeletedHistory(); }
+    catch (error) {
+      this.#report(error);
+      throw new HttpError(503, '会话已移除，原始历史尚未清理完成，服务将自动重试。');
+    }
+  }
+
+  async #cleanDeletedHistory(): Promise<void> {
+    while (this.#store.pendingPiDeletions().length) {
+      this.#historyCleanup ??= this.#drainDeletedHistory().finally(() => { this.#historyCleanup = undefined; });
+      await this.#historyCleanup;
+    }
+  }
+
+  async #drainDeletedHistory(): Promise<void> {
+    for (let ids = this.#store.pendingPiDeletions(); ids.length; ids = this.#store.pendingPiDeletions()) {
+      // Join background compaction as well as ordinary work before deleting its persisted records.
+      for (const id of ids) {
+        if (!isPiId<ConversationId>(id)) throw new Error('Invalid Pi conversation ID in deletion queue.');
+        const conversation = await this.#harness.conversation(id, context);
+        await conversation?.abort(context, { background: true });
+      }
+      deletePiHistory(join(this.#config.dataDir, 'pi.sqlite'), ids);
+      this.#store.completePiDeletions(ids);
+    }
+  }
+
   async #pump(): Promise<void> {
+    await this.#cleanDeletedHistory().catch(this.#report);
     this.#store.expireApprovals();
     this.#store.enqueueDue(Date.now());
     for (const decision of this.#store.pendingSignals()) {
