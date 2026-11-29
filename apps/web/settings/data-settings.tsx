@@ -1,3 +1,4 @@
+import { t } from '../i18n.ts';
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
 import { z } from 'zod';
@@ -51,7 +52,7 @@ export function DataSettings({ refresh }: { refresh: () => void }) {
       const result = await api('/data/memory', memoryImportResult, { method: 'POST', body: {
         key: importKey, memory: { version: 1, notes: draft.notes, ...(includePreferences && draft.preferences ? { preferences: draft.preferences } : {}) },
       } });
-      setStatus(`已追加 ${result.notes} 篇笔记${result.preferences ? '，并更新回答偏好' : ''}。`);
+      setStatus(t(result.preferences ? '已追加 {count} 篇笔记，并更新回答偏好。' : '已追加 {count} 篇笔记。', { count: result.notes }));
       setDraft(undefined);
       form.reset();
       setSummary(await api('/data/summary', dataSummary));
@@ -74,44 +75,44 @@ export function DataSettings({ refresh }: { refresh: () => void }) {
     setBusy(true);
     setResetError('');
     try {
-      await api('/data/reset', success, { method: 'POST', body: { confirmation } });
+      await api('/data/reset', success, { method: 'POST', body: { confirmation: confirmation === t('重置 Halo') ? '重置 Halo' : confirmation } });
       window.location.assign('/settings');
     } catch (cause) { setResetError(errorMessage(cause)); setError(errorMessage(cause)); setBusy(false); }
   }
-  return <section className="settings-section" aria-label="工作台数据">
-    {summary && <p className="settings-stats">{summary.threads} 个会话 · {summary.runs} 项任务 · {summary.notes} 篇笔记 · {summary.attachments} 个附件</p>}
+  return <section className="settings-section" aria-label={t('工作台数据')}>
+    {summary && <p className="settings-stats">{t('{threads} 个会话 · {runs} 项任务 · {notes} 篇笔记 · {attachments} 个附件', summary)}</p>}
     <div className="settings-card">
-      <div className="settings-row"><span>导出记忆</span><button className="button subtle" aria-label="导出记忆" disabled={busy} onClick={() => void exportFile('memory')}>导出</button></div>
-      <div className="settings-row"><span>导出工作台数据</span><button className="button subtle" aria-label="导出工作台数据" disabled={busy} onClick={() => void exportFile('export')}>导出</button></div>
+      <div className="settings-row"><span>{t('导出记忆')}</span><button className="button subtle" aria-label={t('导出记忆')} disabled={busy} onClick={() => void exportFile('memory')}>{t('导出')}</button></div>
+      <div className="settings-row"><span>{t('导出工作台数据')}</span><button className="button subtle" aria-label={t('导出工作台数据')} disabled={busy} onClick={() => void exportFile('export')}>{t('导出')}</button></div>
     </div>
     <form className="settings-card settings-import" onSubmit={(event) => void importFile(event)}>
-      <div className="settings-row"><span>导入记忆</span>
-        <label className="button secondary settings-file">选择文件<input className="sr-only" type="file" accept=".json,application/json" aria-label="记忆 JSON 文件" disabled={busy} onChange={(event) => void preview(event)} /></label>
+      <div className="settings-row"><span>{t('导入记忆')}</span>
+        <label className="button secondary settings-file">{t('选择文件')}<input className="sr-only" type="file" accept=".json,application/json" aria-label={t('记忆 JSON 文件')} disabled={busy} onChange={(event) => void preview(event)} /></label>
       </div>
       {draft && <>
-        <div className="settings-import-preview"><p>{draft.notes.length} 篇笔记</p>
-          {draft.preferences && <label className="check-label"><input type="checkbox" checked={includePreferences} onChange={(event) => setIncludePreferences(event.target.checked)} />同时覆盖回答偏好</label>}
-          <button className="button primary" disabled={busy || (!draft.notes.length && !includePreferences)}>确认导入</button>
+        <div className="settings-import-preview"><p>{t('{count} 篇笔记', { count: draft.notes.length })}</p>
+          {draft.preferences && <label className="check-label"><input type="checkbox" checked={includePreferences} onChange={(event) => setIncludePreferences(event.target.checked)} />{t('同时覆盖回答偏好')}</label>}
+          <button className="button primary" disabled={busy || (!draft.notes.length && !includePreferences)}>{t('确认导入')}</button>
         </div>
       </>}
     </form>
-    <div className="settings-card settings-reset"><div className="settings-row"><span>重置工作台</span>
+    <div className="settings-card settings-reset"><div className="settings-row"><span>{t('重置工作台')}</span>
       <button className="button subtle settings-danger" disabled={busy} {...(nativeInvoker ? { commandfor: 'halo-reset-dialog', command: 'show-modal' } : {})}
-        onClick={() => { setResetError(''); setConfirmation(''); if (!nativeInvoker) dialog.current?.showModal(); }}>重置</button>
+        onClick={() => { setResetError(''); setConfirmation(''); if (!nativeInvoker) dialog.current?.showModal(); }}>{t('重置')}</button>
     </div></div>
-    <details className="settings-help"><summary>导入与导出说明</summary>
-      <p>记忆 JSON 可追加笔记与偏好，上限 8 MB、2000 篇笔记。工作台导出包含会话、附件、报告与计划，不含连接凭据和任务检查点；完整恢复请使用数据库备份。导出前需等待任务完成。</p>
+    <details className="settings-help"><summary>{t('导入与导出说明')}</summary>
+      <p>{t('记忆 JSON 可追加笔记与偏好，上限 8 MB、2000 篇笔记。工作台导出包含会话、附件、报告与计划，不含连接凭据和任务检查点；完整恢复请使用数据库备份。导出前需等待任务完成。')}</p>
     </details>
-    <Notice error={error} /><p className="live-status" role="status">{status}</p>
+    <Notice error={error} /><p className="live-status" role="status">{t(status)}</p>
     <dialog ref={dialog} id="halo-reset-dialog" className="thread-dialog" aria-labelledby="reset-heading" aria-describedby="reset-progress" onCancel={(event) => { if (busy) event.preventDefault(); }}>
       <form className="panel-form connector-form" onSubmit={(event) => void reset(event)}>
-        <h1 id="reset-heading">重置 Halo？</h1>
-        <p>服务端工作台数据将被删除，无法在网页中恢复。输入“重置 Halo”以确认。</p>
-        <label>确认文字<input value={confirmation} onChange={(event) => setConfirmation(event.target.value)} required autoComplete="off" /></label>
+        <h1 id="reset-heading">{t('重置 Halo？')}</h1>
+        <p>{t('服务端工作台数据将被删除，无法在网页中恢复。输入“{confirmation}”以确认。', { confirmation: t('重置 Halo') })}</p>
+        <label>{t('确认文字')}<input value={confirmation} onChange={(event) => setConfirmation(event.target.value)} required autoComplete="off" /></label>
         <Notice error={resetError} />
-        <p id="reset-progress" className="live-status" role="status">{busy ? '正在重置，请稍候。' : ''}</p>
-        <div className="actions"><button type="button" className="button secondary" ref={(button) => { if (button) button.autofocus = true; }} disabled={busy} onClick={() => { dialog.current?.close(); setError(''); }}>取消</button>
-          <button className="button danger" disabled={busy || confirmation !== '重置 Halo'}>{busy ? '正在重置…' : '确认删除并重置'}</button></div>
+        <p id="reset-progress" className="live-status" role="status">{busy ? t('正在重置，请稍候。') : ''}</p>
+        <div className="actions"><button type="button" className="button secondary" ref={(button) => { if (button) button.autofocus = true; }} disabled={busy} onClick={() => { dialog.current?.close(); setError(''); }}>{t('取消')}</button>
+          <button className="button danger" disabled={busy || confirmation !== t('重置 Halo')}>{busy ? t('正在重置…') : t('确认删除并重置')}</button></div>
       </form>
     </dialog>
   </section>;

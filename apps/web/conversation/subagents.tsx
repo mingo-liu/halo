@@ -1,3 +1,4 @@
+import { t } from '../i18n.ts';
 import { useState } from 'react';
 import { isTerminal, run } from '../../../packages/contracts/index.ts';
 import type { Subagent } from '../../../packages/contracts/index.ts';
@@ -18,13 +19,13 @@ export function SubagentActivity({ items, refresh }: { items: Subagent[]; refres
   }
   const visible = items.filter((item) => !isTerminal(item.status) || (item.mode === 'background' && !item.delivered && item.status !== 'cancelled'));
   return <>
-    {visible.length > 0 && <section className="subagent-activity" aria-label="子代理任务">
-      <h2>正在处理的任务</h2>
+    {visible.length > 0 && <section className="subagent-activity" aria-label={t('子代理任务')}>
+      <h2>{t('正在处理的任务')}</h2>
       <ul>{visible.map((item) => <li key={item.id}>
-        <span><Link href={`/runs?run=${item.childRunId}`}>{item.title}</Link><small>{item.mode === 'background' ? '后台' : '前台'} · {isTerminal(item.status) ? '结果就绪，等待当前回复结束' : statusNames[item.status]}</small></span>
-        {!isTerminal(item.status) && <button type="button" className="button subtle" disabled={working === item.id} onClick={() => void stop(item)}>停止<span className="sr-only">{item.title}</span></button>}
+        <span><Link href={`/runs?run=${item.childRunId}`}>{item.title}</Link><small>{item.mode === 'background' ? t('后台') : t('前台')} · {isTerminal(item.status) ? t('结果就绪，等待当前回复结束') : t(statusNames[item.status])}</small></span>
+        {!isTerminal(item.status) && <button type="button" className="button subtle" disabled={working === item.id} onClick={() => void stop(item)}>{t('停止')}<span className="sr-only">{item.title}</span></button>}
       </li>)}</ul>
-      <p>{visible.some((item) => item.mode === 'background') ? '后台任务独立执行，你可以继续聊天。' : '前台任务完成后，Halo 将继续回答。'}</p>
+      <p>{visible.some((item) => item.mode === 'background') ? t('后台任务独立执行，你可以继续聊天。') : t('前台任务完成后，Halo 将继续回答。')}</p>
     </section>}
     <Notice error={error} />
   </>;

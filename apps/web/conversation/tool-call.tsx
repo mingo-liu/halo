@@ -1,3 +1,4 @@
+import { t } from '../i18n.ts';
 import { Check, ChevronRight, Copy } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { TimelineItem } from '../../../packages/contracts/index.ts';
@@ -31,7 +32,7 @@ export function ToolCall({ item }: { item: ToolItem }) {
   const commandBlock = useRef<HTMLPreElement>(null);
   const command = item.shell?.command ?? (typeof item.arguments?.command === 'string' ? item.arguments.command : undefined);
   const shell = item.name === 'bash';
-  const purpose = command ? commandPurpose(command) : '执行命令';
+  const purpose = t(command ? commandPurpose(command) : '执行命令');
   const copy = useCallback(async () => {
     if (command === undefined) return;
     let message;
@@ -55,32 +56,32 @@ export function ToolCall({ item }: { item: ToolItem }) {
   return <details className={`tool-call tool-${item.state}`} open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
     <summary>
       <ChevronRight className="tool-chevron" size={14} aria-hidden />
-      <span className="tool-call-label">{shell ? `运行命令 · ${purpose}` : toolNames[item.name] ?? item.name}</span>
-      <span className="tool-call-state">{stateNames[item.state]}</span>
+      <span className="tool-call-label">{shell ? t('运行命令 · {v0}', { v0: purpose }) : t(toolNames[item.name] ?? item.name)}</span>
+      <span className="tool-call-state">{t(stateNames[item.state])}</span>
     </summary>
     <div className="tool-call-body">
       {shell ? <>
         <dl className="tool-call-meta">
-          <div><dt>工作目录</dt><dd>{item.shell?.cwd ?? '未记录'}</dd></div>
-          <div><dt>退出码</dt><dd>{item.shell?.exitCode ?? (item.state === 'running' || item.state === 'waiting' ? '尚未结束' : '未记录')}</dd></div>
+          <div><dt>{t('工作目录')}</dt><dd>{item.shell?.cwd ?? t('未记录')}</dd></div>
+          <div><dt>{t('退出码')}</dt><dd>{item.shell?.exitCode ?? (item.state === 'running' || item.state === 'waiting' ? t('尚未结束') : t('未记录'))}</dd></div>
         </dl>
-        <div className="tool-command-heading"><span>完整命令</span>
-          {command !== undefined && <button type="button" className="button subtle" aria-label={`复制命令：${purpose}`} {...{ command: '--copy', commandfor: commandId }}
+        <div className="tool-command-heading"><span>{t('完整命令')}</span>
+          {command !== undefined && <button type="button" className="button subtle" aria-label={t('复制命令：{v0}', { v0: purpose })} {...{ command: '--copy', commandfor: commandId }}
             onClick={() => { if (!('CommandEvent' in window)) void copy(); }}>
-            {feedback.startsWith('命令已复制') ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}复制命令
+            {feedback.startsWith('命令已复制') ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}{t('复制命令')}
           </button>}
-          <span className="tool-copy-feedback" role="status">{feedback}</span>
+          <span className="tool-copy-feedback" role="status">{t(feedback)}</span>
         </div>
-        <pre ref={commandBlock} id={commandId} tabIndex={0} aria-label="完整命令"><code>{command ?? '此历史记录未保存完整命令。'}</code></pre>
+        <pre ref={commandBlock} id={commandId} tabIndex={0} aria-label={t('完整命令')}><code>{command ?? t('此历史记录未保存完整命令。')}</code></pre>
       </> : item.arguments && <>
-        <p>调用参数</p><pre tabIndex={0} aria-label="调用参数"><code>{JSON.stringify(item.arguments, null, 2)}</code></pre>
+        <p>{t('调用参数')}</p><pre tabIndex={0} aria-label={t('调用参数')}><code>{JSON.stringify(item.arguments, null, 2)}</code></pre>
       </>}
-      <p>{shell ? '命令输出' : '执行输出'}</p>
-      <pre className="tool-call-output" tabIndex={0} aria-label={shell ? '命令输出' : '执行输出'}><code>
-        {item.text || (item.state === 'running' || item.state === 'waiting' ? '等待输出…' : '无输出')}
+      <p>{shell ? t('命令输出') : t('执行输出')}</p>
+      <pre className="tool-call-output" tabIndex={0} aria-label={shell ? t('命令输出') : t('执行输出')}><code>
+        {item.text || (item.state === 'running' || item.state === 'waiting' ? t('等待输出…') : t('无输出'))}
       </code></pre>
-      {item.outputTruncated && <p className="muted">输出较长，仅显示保留的部分。
-        {item.shell?.fullOutputPath && <> 完整输出文件：<code>{item.shell.fullOutputPath}</code></>}
+      {item.outputTruncated && <p className="muted">{t('输出较长，仅显示保留的部分。')}
+        {item.shell?.fullOutputPath && <> {t('完整输出文件：')}<code>{item.shell.fullOutputPath}</code></>}
       </p>}
     </div>
   </details>;

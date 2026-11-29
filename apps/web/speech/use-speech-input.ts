@@ -1,3 +1,4 @@
+import { getLocale, t } from '../i18n.ts';
 import { useEffect, useRef, useState } from 'react';
 
 type SpeechResults = ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
@@ -45,7 +46,7 @@ function failureMessage(error: string) {
     case 'audio-capture': return '未找到可用的麦克风，请检查设备连接。';
     case 'no-speech': return '没有检测到语音，请重新开始。';
     case 'network': return '语音识别服务连接失败，请检查网络后重试。';
-    case 'language-not-supported': return '当前浏览器的语音识别服务不支持中文。';
+    case 'language-not-supported': return '当前浏览器的语音识别服务不支持所选语言。';
     default: return '语音识别未能完成，已保留草稿和确认的文字，请重试。';
   }
 }
@@ -120,7 +121,7 @@ export function useSpeechInput({ onChange, onFinish }: { onChange: (text: string
       setNotice(message);
       onFinish();
     }
-    recognition.lang = 'zh-CN';
+    recognition.lang = getLocale() === 'en' ? 'en-US' : 'zh-CN';
     recognition.continuous = true;
     recognition.interimResults = true;
     recognition.onstart = () => {
@@ -159,5 +160,5 @@ export function useSpeechInput({ onChange, onFinish }: { onChange: (text: string
     onFinish();
   }
 
-  return { state, active: state !== 'idle', notice, unavailable, start, stop: () => session.current?.stop(), cancel };
+  return { state, active: state !== 'idle', notice: t(notice), unavailable: t(unavailable), start, stop: () => session.current?.stop(), cancel };
 }

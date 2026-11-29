@@ -1,3 +1,4 @@
+import { t } from '../i18n.ts';
 import { useId, useRef } from 'react';
 import { MessageActions } from './message-actions.tsx';
 import { MessageFiles } from './file-picker.tsx';
@@ -11,7 +12,7 @@ export function UserMessage({ text, attachments, expanded, toggle, onEdit }: {
   return <article className="user-message" onKeyDown={(event) => {
     if (event.key === 'Escape' && expanded) { event.stopPropagation(); bubble.current?.focus(); toggle(); }
   }}>
-    <h2 className="sr-only">你</h2>
+    <h2 className="sr-only">{t('你')}</h2>
     {attachments?.length ? <MessageFiles files={attachments} /> : null}
     <button ref={bubble} id={id} type="button" className="message user message-toggle" aria-expanded={expanded} aria-controls={`${id}-actions`} onClick={toggle}>
       <span className="preserve">{text}</span>

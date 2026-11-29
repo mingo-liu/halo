@@ -1,3 +1,4 @@
+import { t } from '../i18n.ts';
 import { Archive, ArchiveRestore, Ellipsis, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
@@ -118,10 +119,10 @@ export function ThreadItem({ item, selected, running, onSelect, onChanged }: {
   const itemProps = { role: 'menuitem', tabIndex: nativeFocusgroup ? undefined : -1 };
   return <li className={`thread-row${open ? ' menu-open' : ''}`}>
     <Link title={item.title} href={`/?thread=${item.id}`} onClick={onSelect} aria-current={selected ? 'page' : undefined}>
-      <span className="thread-title">{item.pinned && <Pin size={12} aria-label="已置顶" />}<span>{item.title}</span></span>
+      <span className="thread-title">{item.pinned && <Pin size={12} aria-label={t('已置顶')} />}<span>{item.title}</span></span>
       <small>{dateText(item.updatedAt)}</small>
     </Link>
-    <button ref={trigger} id={`${id}-trigger`} type="button" className="thread-more" aria-label={`更多操作：${item.title}`}
+    <button ref={trigger} id={`${id}-trigger`} type="button" className="thread-more" aria-label={t('更多操作：{v0}', { v0: item.title })}
       aria-haspopup="menu" aria-expanded={open} disabled={working} style={explicitAnchor ? { anchorName: anchor } : undefined}
       {...(nativeInvoker && nativePopover ? { commandfor: `${id}-menu`, command: 'toggle-popover' } : nativePopover ? { popoverTarget: `${id}-menu` } : {})}
       onClick={(event) => { enterOnOpen.current = event.detail === 0; if (!nativePopover) setOpen(!open); }}
@@ -136,21 +137,21 @@ export function ThreadItem({ item, selected, running, onSelect, onChanged }: {
       onToggle={(event) => setOpen(event.newState === 'open')}>
       <div ref={group} {...{ focusgroup: 'menu nomemory' }} role="menu" aria-labelledby={`${id}-trigger`}
         onKeyDown={menuKeys} onPointerMove={(event) => { if (event.target instanceof Element) event.target.closest<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true }); }}>
-        <button type="button" {...itemProps} onClick={() => void update({ pinned: !item.pinned })}>{item.pinned ? <PinOff size={18} aria-hidden /> : <Pin size={18} aria-hidden />}{item.pinned ? '取消置顶' : '置顶'}</button>
-        <button type="button" {...itemProps} onClick={() => openDialog('rename')}><Pencil size={18} aria-hidden />重命名</button>
-        <button type="button" {...itemProps} onClick={() => void update({ archived: !item.archived })}>{item.archived ? <ArchiveRestore size={18} aria-hidden /> : <Archive size={18} aria-hidden />}{item.archived ? '取消归档' : '归档'}</button>
-        <button type="button" {...itemProps} className="thread-delete" disabled={running} title={running ? '请先停止正在执行的任务' : undefined} onClick={() => openDialog('delete')}><Trash2 size={18} aria-hidden />删除</button>
+        <button type="button" {...itemProps} onClick={() => void update({ pinned: !item.pinned })}>{item.pinned ? <PinOff size={18} aria-hidden /> : <Pin size={18} aria-hidden />}{item.pinned ? t('取消置顶') : t('置顶')}</button>
+        <button type="button" {...itemProps} onClick={() => openDialog('rename')}><Pencil size={18} aria-hidden />{t('重命名')}</button>
+        <button type="button" {...itemProps} onClick={() => void update({ archived: !item.archived })}>{item.archived ? <ArchiveRestore size={18} aria-hidden /> : <Archive size={18} aria-hidden />}{item.archived ? t('取消归档') : t('归档')}</button>
+        <button type="button" {...itemProps} className="thread-delete" disabled={running} title={running ? t('请先停止正在执行的任务') : undefined} onClick={() => openDialog('delete')}><Trash2 size={18} aria-hidden />{t('删除')}</button>
       </div>
     </div>
     <dialog ref={modal} className="thread-dialog" aria-labelledby={`${id}-heading`} onClose={() => setDialog(null)} onCancel={(event) => { if (working) event.preventDefault(); }}>
       {dialog && <form onSubmit={(event) => void submitDialog(event)}>
-        <h1 id={`${id}-heading`}>{dialog === 'rename' ? '重命名对话' : '删除对话？'}</h1>
-        {dialog === 'rename' ? <label>对话名称<input value={draft} onChange={(event) => setDraft(event.target.value)} maxLength={120} required autoFocus /></label>
-          : <p>确定删除「{item.title}」及相关任务和报告吗？删除后无法从工作台恢复，已保存的笔记会保留。</p>}
+        <h1 id={`${id}-heading`}>{dialog === 'rename' ? t('重命名对话') : t('删除对话？')}</h1>
+        {dialog === 'rename' ? <label>{t('对话名称')}<input value={draft} onChange={(event) => setDraft(event.target.value)} maxLength={120} required autoFocus /></label>
+          : <p>{t('确定删除「{title}」及相关任务和报告吗？删除后无法从工作台恢复，已保存的笔记会保留。', { title: item.title })}</p>}
         <Notice error={error} />
         <div className="actions">
-          <button type="button" className="button secondary" autoFocus={dialog === 'delete'} disabled={working} onClick={() => modal.current?.close()}>取消</button>
-          <button type="submit" className={`button ${dialog === 'delete' ? 'danger' : 'primary'}`} disabled={working}>{working ? (dialog === 'delete' ? '正在删除…' : '正在保存…') : dialog === 'rename' ? '保存' : '删除'}</button>
+          <button type="button" className="button secondary" autoFocus={dialog === 'delete'} disabled={working} onClick={() => modal.current?.close()}>{t('取消')}</button>
+          <button type="submit" className={`button ${dialog === 'delete' ? 'danger' : 'primary'}`} disabled={working}>{working ? (dialog === 'delete' ? t('正在删除…') : t('正在保存…')) : dialog === 'rename' ? t('保存') : t('删除')}</button>
         </div>
       </form>}
     </dialog>

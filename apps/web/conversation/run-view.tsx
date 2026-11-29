@@ -1,3 +1,4 @@
+import { t } from '../i18n.ts';
 import { ArrowDownToLine, Check, ExternalLink, FileText, RotateCcw, Square, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { approval, isTerminal, note, run, runView } from '../../../packages/contracts/index.ts';
@@ -61,14 +62,14 @@ function AssistantMessage({ text, expanded, toggle, backgroundTask }: { text: st
     if (event.key === 'Escape' && expanded) { event.stopPropagation(); disclosure.current?.focus(); toggle(); }
   }}>
     <h2 className="sr-only">Halo</h2>
-    {backgroundTask && <Link className="background-result-origin" href={`/runs?run=${backgroundTask.childRunId}`}>后台结果 · {backgroundTask.title} · 查看任务</Link>}
+    {backgroundTask && <Link className="background-result-origin" href={`/runs?run=${backgroundTask.childRunId}`}>{t('后台结果 ·')} {backgroundTask.title} {t('· 查看任务')}</Link>}
     <div id={id} className="message assistant" onClick={(event) => {
       if (!(event.target instanceof Element) || window.getSelection()?.isCollapsed === false) return;
       const control = event.target.closest('a, button, input, textarea, select, summary, [tabindex]');
       if (control && event.currentTarget.contains(control)) return;
       toggle();
     }}><Markdown>{text}</Markdown></div>
-    <button ref={disclosure} type="button" className="sr-only message-disclosure" aria-expanded={expanded} aria-controls={`${id}-actions`} onClick={toggle}>Halo 回复操作</button>
+    <button ref={disclosure} type="button" className="sr-only message-disclosure" aria-expanded={expanded} aria-controls={`${id}-actions`} onClick={toggle}>{t('Halo 回复操作')}</button>
     <MessageActions text={text} targetId={id} hidden={!expanded} />
   </article>;
 }
@@ -88,7 +89,7 @@ export function Timeline({ items, partial, onEdit }: { items: TimelineItem[]; pa
       const key = item.kind === 'message' && item.input ? `input:${item.input.id}` : `message:${item.id}`;
       return item.kind === 'message'
       && item.superseded ? <details className="superseded-message" key={key}>
-        <summary>已被新要求替换的回复</summary><Markdown>{item.text}</Markdown>
+        <summary>{t('已被新要求替换的回复')}</summary><Markdown>{item.text}</Markdown>
       </details> : item.kind === 'message'
       ? item.role === 'user'
         ? <UserMessage key={key} text={item.text} attachments={item.attachments} expanded={expanded === key}
@@ -123,18 +124,18 @@ export function ApprovalCard({ item, refresh }: { item: Approval; refresh: () =>
   }
   const status = item.status === 'pending' ? (local ?? item.status) : item.status;
   return <article className="approval-card">
-    <div className="row between"><h3>更新「{item.noteTitle}」</h3><span className="tag">{approvalStatus[status]}</span></div>
-    <p className="muted">当前版本 {item.version} · 截止 {dateText(item.expiresAt)}</p>
+    <div className="row between"><h3>{t('更新「{title}」', { title: item.noteTitle })}</h3><span className="tag">{t(approvalStatus[status])}</span></div>
+    <p className="muted">{t('当前版本 {version} · 截止 {expires}', { version: item.version, expires: dateText(item.expiresAt) })}</p>
     <details open={status === 'pending'}>
-      <summary>查看覆盖内容</summary>
+      <summary>{t('查看覆盖内容')}</summary>
       <div className="comparison">
-        <div><h4>现有内容</h4><pre>{item.before}</pre></div>
-        <div><h4>拟更新内容</h4><pre>{item.after}</pre></div>
+        <div><h4>{t('现有内容')}</h4><pre>{item.before}</pre></div>
+        <div><h4>{t('拟更新内容')}</h4><pre>{item.after}</pre></div>
       </div>
     </details>
     {status === 'pending' && <div className="actions">
-      <button className="button primary" disabled={busy} onClick={() => void decide('approved')}><Check size={16} aria-hidden />批准修改</button>
-      <button className="button secondary" disabled={busy} onClick={() => void decide('rejected')}><X size={16} aria-hidden />拒绝</button>
+      <button className="button primary" disabled={busy} onClick={() => void decide('approved')}><Check size={16} aria-hidden />{t('批准修改')}</button>
+      <button className="button secondary" disabled={busy} onClick={() => void decide('rejected')}><X size={16} aria-hidden />{t('拒绝')}</button>
     </div>}
     <Notice error={error} />
   </article>;
@@ -154,15 +155,15 @@ function ReportCard({ item }: { item: RunView['artifacts'][number] }) {
   return <article className="report-card">
     <div className="row"><FileText size={20} aria-hidden /><h3>{item.title}</h3></div>
     {item.sources.length > 0 && <details>
-      <summary>{item.sources.length} 个公开来源</summary>
+      <summary>{t('{count} 个公开来源', { count: item.sources.length })}</summary>
       <ul className="sources">{item.sources.map(({ title, url, accessedAt }) => <li key={url}>
         <a href={url} target="_blank" rel="noreferrer noopener">{title}<ExternalLink size={13} aria-hidden /></a>
         <time dateTime={new Date(accessedAt).toISOString()}>{dateText(accessedAt)}</time>
       </li>)}</ul>
     </details>}
     <div className="actions">
-      <a className="button secondary" href={`/api/artifacts/${item.id}`} download><ArrowDownToLine size={16} aria-hidden />下载 Markdown</a>
-      <button className="button subtle" onClick={() => void save()} disabled={busy || saved}>{saved ? '已存入笔记' : '存为笔记'}</button>
+      <a className="button secondary" href={`/api/artifacts/${item.id}`} download><ArrowDownToLine size={16} aria-hidden />{t('下载 Markdown')}</a>
+      <button className="button subtle" onClick={() => void save()} disabled={busy || saved}>{saved ? t('已存入笔记') : t('存为笔记')}</button>
     </div>
     <Notice error={error} />
   </article>;
@@ -185,8 +186,8 @@ export function RunControls({ item, refresh, compact = false }: { item: Run; ref
   }
   return <>
     <div className="actions">
-      {!isTerminal(item.status) && <button type="button" className={compact ? 'icon-button secondary' : 'button secondary'} disabled={working || item.cancelRequested} onClick={() => void change('cancel')}><Square size={15} aria-hidden /><span className={compact ? 'sr-only' : undefined}>停止任务</span></button>}
-      {(item.status === 'failed' || item.status === 'cancelled') && <button type="button" className="button secondary" disabled={working} onClick={() => void change('retry')}><RotateCcw size={15} aria-hidden />重试</button>}
+      {!isTerminal(item.status) && <button type="button" className={compact ? 'icon-button secondary' : 'button secondary'} disabled={working || item.cancelRequested} onClick={() => void change('cancel')}><Square size={15} aria-hidden /><span className={compact ? 'sr-only' : undefined}>{t('停止任务')}</span></button>}
+      {(item.status === 'failed' || item.status === 'cancelled') && <button type="button" className="button secondary" disabled={working} onClick={() => void change('retry')}><RotateCcw size={15} aria-hidden />{t('重试')}</button>}
     </div>
     <Notice error={error} />
   </>;
@@ -194,18 +195,18 @@ export function RunControls({ item, refresh, compact = false }: { item: Run; ref
 
 export function RunSummary({ view, refresh }: { view: RunView; refresh: () => void }) {
   return <section className="run-summary">
-    <div className="row between summary-heading"><h2>任务详情</h2><Status run={view.run} /></div>
-    {view.delegation && <p className="muted">{view.delegation.mode === 'background' ? '后台' : '前台'}子代理 · <Link href={`/?thread=${view.delegation.parentThreadId}`}>返回原会话</Link></p>}
+    <div className="row between summary-heading"><h2>{t('任务详情')}</h2><Status run={view.run} /></div>
+    {view.delegation && <p className="muted">{view.delegation.mode === 'background' ? t('后台') : t('前台')}{' '}{t('子代理 ·')} <Link href={`/?thread=${view.delegation.parentThreadId}`}>{t('返回原会话')}</Link></p>}
     <SubagentActivity items={view.subagents} refresh={refresh} />
-    {view.delegation && view.delegation.childRunId !== view.run.id && <Link href={`/runs?run=${view.delegation.childRunId}`}>打开最新重试任务</Link>}
+    {view.delegation && view.delegation.childRunId !== view.run.id && <Link href={`/runs?run=${view.delegation.childRunId}`}>{t('打开最新重试任务')}</Link>}
     {!(view.delegation && (view.delegation.childRunId !== view.run.id || (view.delegation.mode === 'foreground' && isTerminal(view.run.status)))) && <RunControls key={view.run.id} item={view.run} refresh={refresh} />}
     {(view.run.retryCount > 0 || view.run.status === 'retry_wait') && <p className="muted" role="status">
-      自动重试 {view.run.retryCount}/{view.run.maxRetries}
-      {view.run.nextRetryAt !== null && ` · 预计 ${dateText(view.run.nextRetryAt)} 继续，可随时停止或补充要求。`}
+      {t('自动重试')} {view.run.retryCount}/{view.run.maxRetries}
+      {view.run.nextRetryAt !== null && t(' · 预计 {v0} 继续，可随时停止或补充要求。', { v0: dateText(view.run.nextRetryAt) })}
     </p>}
-    {view.attempts.length > 1 && <details><summary>执行记录（{view.attempts.length} 次）</summary>
+    {view.attempts.length > 1 && <details><summary>{t('执行记录（{count} 次）', { count: view.attempts.length })}</summary>
       <ul>{view.attempts.map((attempt) => <li key={attempt.id}>
-        {dateText(attempt.createdAt)} · {attempt.reason === 'retry' ? '自动重试' : attempt.reason === 'correction' ? '根据新要求调整' : '首次执行'}
+        {dateText(attempt.createdAt)} · {attempt.reason === 'retry' ? t('自动重试') : attempt.reason === 'correction' ? t('根据新要求调整') : t('首次执行')}
         {attempt.error && ` · ${attempt.error}`}
       </li>)}</ul>
     </details>}

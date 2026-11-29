@@ -1,3 +1,4 @@
+import { t } from './i18n.ts';
 import { ArrowUp, Bell, CalendarDays, Clock3, ListTodo, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
@@ -37,7 +38,7 @@ function mergeTimeline(base: TimelineItem[], live: TimelineItem[]): TimelineItem
 export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run[]; refresh: () => void }) {
   const latest = selected && runs.find((item) => item.threadId === selected.id);
   const [children, setChildren] = useState<Subagent[]>([]);
-  const [backgroundNotice, setBackgroundNotice] = useState('');
+  const [backgroundNotice, setBackgroundNotice] = useState<string[]>([]);
   const delivered = useRef(new Set<string>());
   const initialized = useRef(false);
   const [localRun, setLocalRun] = useState<Run>();
@@ -80,7 +81,7 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
     ]).then(([children, incoming]) => {
       if (abort.signal.aborted) return;
       const newlyDelivered = children.filter((item) => item.delivered && !delivered.current.has(item.childRunId));
-      if (initialized.current && newlyDelivered.length) setBackgroundNotice(`${newlyDelivered.map((item) => item.title).join('、')}的后台结果已送达。`);
+      if (initialized.current && newlyDelivered.length) setBackgroundNotice(newlyDelivered.map((item) => item.title));
       for (const child of children) if (child.delivered) delivered.current.add(child.childRunId);
       initialized.current = true;
       setChildren(children);
@@ -101,7 +102,7 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const text = message.trim() || (files.length ? '请阅读上传的文件。' : '');
+    const text = message.trim() || (files.length ? t('请阅读上传的文件。') : '');
     if (!text || submitting.current || preparingFiles || speech.active) return;
     submitting.current = true;
     setSending(true);
@@ -160,11 +161,11 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
     <form className={`composer${speech.active ? ' speech-active' : ''}`} onSubmit={(event) => void submit(event)}>
       {speech.active ? <SpeechInputSession speech={speech} /> : <>
       <FilePicker files={files} onChange={setFiles} onError={setError} disabled={sending} />
-      <label className="sr-only" htmlFor="message">任务内容</label>
-      <textarea ref={composer} id="message" rows={1} placeholder="描述你的任务…" value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={sendOnEnter} maxLength={MESSAGE_LIMIT} required={!files.length} disabled={sending} readOnly={speech.active} />
+      <label className="sr-only" htmlFor="message">{t('任务内容')}</label>
+      <textarea ref={composer} id="message" rows={1} placeholder={t('描述你的任务…')} value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={sendOnEnter} maxLength={MESSAGE_LIMIT} required={!files.length} disabled={sending} readOnly={speech.active} />
       <div className="composer-bottom">
         <SpeechInputButton speech={speech} disabled={sending} start={() => speech.start(message)} />
-        <button className="icon-button primary" type="submit" disabled={(!message.trim() && !files.length) || sending || speech.active} aria-label="提交任务"><ArrowUp size={20} aria-hidden /></button>
+        <button className="icon-button primary" type="submit" disabled={(!message.trim() && !files.length) || sending || speech.active} aria-label={t('提交任务')}><ArrowUp size={20} aria-hidden /></button>
       </div>
       </>}
     </form>
@@ -176,8 +177,8 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
       const area = event.currentTarget;
       followBottom.current = area.scrollHeight - area.scrollTop - area.clientHeight < 80;
     }}>
-      {state.cursor && <button className="button subtle" disabled={loadingEarlier} onClick={() => void loadEarlier()}>加载较早消息</button>}
-      <div className="sr-only" role="status" aria-live="polite">{backgroundNotice}</div>
+      {state.cursor && <button className="button subtle" disabled={loadingEarlier} onClick={() => void loadEarlier()}>{t('加载较早消息')}</button>}
+      <div className="sr-only" role="status" aria-live="polite">{backgroundNotice.length > 0 && t('{titles}的后台结果已送达。', { titles: backgroundNotice.join(', ') })}</div>
       <Timeline items={messages} partial={partial} onEdit={async (text, attachments: Attachment[] = []) => {
         if (sending || preparingFiles) return;
         speech.cancel();
@@ -199,7 +200,7 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
       }} />
       <SubagentActivity items={children} refresh={refresh} />
       {waiting && <div className="typing-indicator" role="status">
-        {adjusting ? <span>正在根据新要求调整…</span> : <><span className="sr-only">{connection === 'reconnecting' ? '正在重新连接任务进度…' : 'Halo 正在回复…'}</span>
+        {adjusting ? <span>{t('正在根据新要求调整…')}</span> : <><span className="sr-only">{connection === 'reconnecting' ? t('正在重新连接任务进度…') : t('Halo 正在回复…')}</span>
           <span className="typing-dots" aria-hidden="true"><span /><span /><span /></span></>}
       </div>}
       {view && (!busy || view.run.status === 'waiting_approval' || view.run.status === 'retry_wait') && (view.artifacts.length > 0 || view.approvals.length > 0 || view.accessRequests.length > 0 || view.run.error || view.run.retryCount > 0) && <RunSummary view={view} refresh={refresh} />}
@@ -209,14 +210,14 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
     <div className="composer-layer" ref={composerLayer}>
     <form className={`composer followup${speech.active ? ' speech-active' : ''}`} onSubmit={(event) => void submit(event)}>
       {speech.active ? <SpeechInputSession speech={speech} /> : <>
-      {preparingFiles && <p className="attachment-upload-status" role="status">正在准备原消息附件…</p>}
+      {preparingFiles && <p className="attachment-upload-status" role="status">{t('正在准备原消息附件…')}</p>}
       <FilePicker files={files} onChange={setFiles} onError={setError} disabled={sending || preparingFiles} />
-      <label className="sr-only" htmlFor="followup">追问内容</label>
-      <textarea ref={composer} id="followup" placeholder={busy ? '补充要求或调整方向…' : current ? '继续追问' : '描述你的任务…'} value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={sendOnEnter} enterKeyHint="send" maxLength={MESSAGE_LIMIT} required={!files.length} disabled={sending || preparingFiles} readOnly={speech.active} />
-      <div className="composer-bottom"><span>{busy ? '可以继续发送消息' : '发送到当前会话'}</span>
+      <label className="sr-only" htmlFor="followup">{t('追问内容')}</label>
+      <textarea ref={composer} id="followup" placeholder={busy ? t('补充要求或调整方向…') : current ? t('继续追问') : t('描述你的任务…')} value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={sendOnEnter} enterKeyHint="send" maxLength={MESSAGE_LIMIT} required={!files.length} disabled={sending || preparingFiles} readOnly={speech.active} />
+      <div className="composer-bottom"><span>{busy ? t('可以继续发送消息') : t('发送到当前会话')}</span>
         <SpeechInputButton speech={speech} disabled={sending || preparingFiles} start={() => speech.start(message)} />
         {busy && current && <RunControls item={view?.run ?? current} refresh={refresh} compact />}
-        {(!busy || message.trim() || files.length > 0) && <button className="icon-button primary" type="submit" disabled={(!message.trim() && !files.length) || sending || preparingFiles || speech.active} aria-label="发送消息"><ArrowUp size={20} aria-hidden /></button>}
+        {(!busy || message.trim() || files.length > 0) && <button className="icon-button primary" type="submit" disabled={(!message.trim() && !files.length) || sending || preparingFiles || speech.active} aria-label={t('发送消息')}><ArrowUp size={20} aria-hidden /></button>}
       </div>
       </>}
     </form>
@@ -228,19 +229,19 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
 export function Tasks({ runs, selected, refresh }: { runs: Run[]; selected?: string; refresh: () => void }) {
   const { view, connection, error } = useRunView(selected);
   return <div className="page">
-    <PageTitle title="任务" description="查看后台执行、结果与遇到的问题。" action={<Link className="button primary" href="/?new=1"><Plus size={16} aria-hidden />新建任务</Link>} />
+    <PageTitle title={t('任务')} description={t('查看后台执行、结果与遇到的问题。')} action={<Link className="button primary" href="/?new=1"><Plus size={16} aria-hidden />{t('新建任务')}</Link>} />
     <Notice error={error} />
     {selected && view && <section className="selected-run">
-      <div className="row between"><h2>{view.run.prompt}</h2><Link href={`/?thread=${(view.delegation?.parentThreadId ?? view.run.threadId)}`}>打开对话</Link></div>
+      <div className="row between"><h2>{view.run.prompt}</h2><Link href={`/?thread=${(view.delegation?.parentThreadId ?? view.run.threadId)}`}>{t('打开对话')}</Link></div>
       <Timeline items={view.items} partial={view.partial} />
       <RunSummary view={view} refresh={refresh} />
-      <p className="live-status" role="status">{connection === 'reconnecting' && !isTerminal(view.run.status) ? '正在重新连接任务进度…' : ''}</p>
+      <p className="live-status" role="status">{connection === 'reconnecting' && !isTerminal(view.run.status) ? t('正在重新连接任务进度…') : ''}</p>
     </section>}
-    {runs.length === 0 ? <Blank title="暂无任务" text="从对话发起一项任务后，它会出现在这里。" /> : (
+    {runs.length === 0 ? <Blank title={t('暂无任务')} text={t('从对话发起一项任务后，它会出现在这里。')} /> : (
       <ul className="entry-list">{runs.map((item) => <li key={item.id}>
         <Link className="entry" href={`/runs?run=${item.id}`} aria-current={selected === item.id ? 'true' : undefined}>
           <span className="entry-icon"><ListTodo size={18} aria-hidden /></span>
-          <span className="entry-text"><strong>{item.prompt}</strong><small>{triggerNames[item.trigger]} · {dateText(item.createdAt)}</small></span>
+          <span className="entry-text"><strong>{item.prompt}</strong><small>{t(triggerNames[item.trigger])} · {dateText(item.createdAt)}</small></span>
           <Status run={item} />
         </Link>
       </li>)}</ul>
@@ -258,13 +259,13 @@ export function Inbox({ items, runs, requests, refresh }: { items: InboxItem[]; 
       navigate(`/runs?run=${item.runId}`);
     } catch (cause) { setError(errorMessage(cause)); }
   }
-  return <div className="page"><PageTitle title="收件箱" description="处理确认事项，查看后台与定时任务交付。" />
+  return <div className="page"><PageTitle title={t('收件箱')} description={t('处理确认事项，查看后台与定时任务交付。')} />
     <Notice error={error} />
     {requests.filter((item) => item.status === 'pending').map((item) => <AccessRequestCard key={item.id} item={item} refresh={refresh} />)}
-    {items.length === 0 && !requests.some((item) => item.status === 'pending') ? <Blank title="收件箱已清空" text="需要你确认的操作和后台任务结果会汇集在这里。" /> :
+    {items.length === 0 && !requests.some((item) => item.status === 'pending') ? <Blank title={t('收件箱已清空')} text={t('需要你确认的操作和后台任务结果会汇集在这里。')} /> :
       <ul className="entry-list">{items.map((item) => <li key={item.id}><button className="entry" onClick={() => void read(item)}>
         <span className="entry-icon"><Bell size={18} aria-hidden /></span><span className="entry-text">
-          <strong>{labels[item.kind]}{!item.read && <span className="unread" aria-label="未读" />}</strong>
+          <strong>{t(labels[item.kind])}{!item.read && <span className="unread" aria-label={t('未读')} />}</strong>
           <small>{runs.find((run) => run.id === item.runId)?.prompt ?? dateText(item.time)}</small>
         </span><time dateTime={new Date(item.time).toISOString()}>{dateText(item.time)}</time>
       </button></li>)}</ul>}
@@ -294,21 +295,21 @@ function ScheduleForm({ previous, origin, onClose, refresh }: { previous?: Sched
     finally { setSaving(false); }
   }
   return <form className="panel-form" onSubmit={(event) => void save(event)}>
-    <h2>{previous ? '编辑执行计划' : '新建执行计划'}</h2>
-    <label>计划名称<input name="title" defaultValue={previous?.title ?? (origin ? [...origin.prompt].slice(0, 42).join('') : '')} required maxLength={120} /></label>
-    <label>任务内容<textarea name="prompt" defaultValue={previous?.prompt ?? origin?.prompt} required maxLength={12000} rows={4} /></label>
+    <h2>{previous ? t('编辑执行计划') : t('新建执行计划')}</h2>
+    <label>{t('计划名称')}<input name="title" defaultValue={previous?.title ?? (origin ? [...origin.prompt].slice(0, 42).join('') : '')} required maxLength={120} /></label>
+    <label>{t('任务内容')}<textarea name="prompt" defaultValue={previous?.prompt ?? origin?.prompt} required maxLength={12000} rows={4} /></label>
     <div className="form-grid">
-      <label>重复频率<select value={cadence} onChange={(event) => setCadence(event.target.value === 'daily' ? 'daily' : 'weekly')}>
-        <option value="daily">每日</option><option value="weekly">每周</option>
+      <label>{t('重复频率')}<select value={cadence} onChange={(event) => setCadence(event.target.value === 'daily' ? 'daily' : 'weekly')}>
+        <option value="daily">{t('每日')}</option><option value="weekly">{t('每周')}</option>
       </select></label>
-      {cadence === 'weekly' && <label>执行日期<select name="weekday" defaultValue={previous?.period.kind === 'weekly' ? previous.period.weekday : 1}>
-        {weekdays.map((day, index) => <option key={day} value={index + 1}>{day}</option>)}
+      {cadence === 'weekly' && <label>{t('执行日期')}<select name="weekday" defaultValue={previous?.period.kind === 'weekly' ? previous.period.weekday : 1}>
+        {weekdays.map((day, index) => <option key={day} value={index + 1}>{t(day)}</option>)}
       </select></label>}
-      <label>本地时间<input type="time" name="time" defaultValue={previous?.time ?? '09:00'} required /></label>
-      <label>时区<input name="timezone" defaultValue={previous?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone} required /></label>
+      <label>{t('本地时间')}<input type="time" name="time" defaultValue={previous?.time ?? '09:00'} required /></label>
+      <label>{t('时区')}<input name="timezone" defaultValue={previous?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone} required /></label>
     </div>
     <Notice error={error} />
-    <div className="actions"><button className="button primary" disabled={saving}>保存计划</button><button type="button" className="button secondary" onClick={onClose}>取消</button></div>
+    <div className="actions"><button className="button primary" disabled={saving}>{t('保存计划')}</button><button type="button" className="button secondary" onClick={onClose}>{t('取消')}</button></div>
   </form>;
 }
 
@@ -334,22 +335,22 @@ export function Schedules({ items, origin, refresh }: { items: Schedule[]; origi
     finally { setWorking(''); }
   }
   return <div className="page">
-    <PageTitle title="定时任务" description="把重复的工作交给 Halo，结果会送到站内收件箱。"
-      action={<button className="button primary" onClick={() => setForm('new')}><Plus size={16} aria-hidden />新建计划</button>} />
+    <PageTitle title={t('定时任务')} description={t('把重复的工作交给 Halo，结果会送到站内收件箱。')}
+      action={<button className="button primary" onClick={() => setForm('new')}><Plus size={16} aria-hidden />{t('新建计划')}</button>} />
     {editing && <ScheduleForm key={editing === 'new' ? 'new' : editing.id} previous={editing === 'new' ? undefined : editing} origin={origin} onClose={closeForm} refresh={refresh} />}
     <Notice error={error} />
-    {items.length === 0 && !editing && <Blank title="暂无执行计划" text="试跑一项任务，再为它设置每日或每周运行时间。" />}
+    {items.length === 0 && !editing && <Blank title={t('暂无执行计划')} text={t('试跑一项任务，再为它设置每日或每周运行时间。')} />}
     <div className="cards">{items.map((item) => <article key={item.id} className="schedule-card">
-      <div className="row"><CalendarDays size={20} aria-hidden /><h2>{item.title}</h2><span className="tag">{item.enabled ? '已启用' : '已暂停'}</span></div>
+      <div className="row"><CalendarDays size={20} aria-hidden /><h2>{item.title}</h2><span className="tag">{item.enabled ? t('已启用') : t('已暂停')}</span></div>
       <p className="preserve">{item.prompt}</p>
-      <p className="muted row"><Clock3 size={15} aria-hidden />{item.period.kind === 'daily' ? '每日' : weekdays[item.period.weekday - 1]} {item.time} · {item.timezone}</p>
-      {item.nextRunAt !== null && <p className="muted">下次执行 {dateText(item.nextRunAt)}</p>}
+      <p className="muted row"><Clock3 size={15} aria-hidden />{item.period.kind === 'daily' ? t('每日') : t(weekdays[item.period.weekday - 1] ?? '')} {item.time} · {item.timezone}</p>
+      {item.nextRunAt !== null && <p className="muted">{t('下次执行')} {dateText(item.nextRunAt)}</p>}
       <div className="actions">
-        <button className="button secondary" disabled={working === item.id} onClick={() => void change(item, 'trial')}>立即试跑</button>
-        <button className="button subtle" onClick={() => setForm(item)}>编辑</button>
-        <button className="button subtle" disabled={working === item.id} onClick={() => void change(item, 'toggle')}>{item.enabled ? '暂停' : '启用'}</button>
-        {confirmDelete !== item.id ? <button className="button subtle" onClick={() => setConfirmDelete(item.id)}><Trash2 size={15} aria-hidden />删除</button>
-          : <><button className="button danger" disabled={working === item.id} onClick={() => void change(item, 'delete')}>确认删除</button><button className="button subtle" onClick={() => setConfirmDelete('')}>保留</button></>}
+        <button className="button secondary" disabled={working === item.id} onClick={() => void change(item, 'trial')}>{t('立即试跑')}</button>
+        <button className="button subtle" onClick={() => setForm(item)}>{t('编辑')}</button>
+        <button className="button subtle" disabled={working === item.id} onClick={() => void change(item, 'toggle')}>{item.enabled ? t('暂停') : t('启用')}</button>
+        {confirmDelete !== item.id ? <button className="button subtle" onClick={() => setConfirmDelete(item.id)}><Trash2 size={15} aria-hidden />{t('删除')}</button>
+          : <><button className="button danger" disabled={working === item.id} onClick={() => void change(item, 'delete')}>{t('确认删除')}</button><button className="button subtle" onClick={() => setConfirmDelete('')}>{t('保留')}</button></>}
       </div>
     </article>)}</div>
   </div>;

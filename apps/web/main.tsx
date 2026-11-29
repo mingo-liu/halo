@@ -1,3 +1,4 @@
+import { t, useLocale } from './i18n.ts';
 import { Archive, Bell, CalendarClock, CheckCheck, CheckCircle2, ListTodo, Menu, MessageSquare, PanelRight, Plus, Search, Settings as SettingsIcon, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -88,37 +89,37 @@ function Workspace({ demo }: { demo: boolean }) {
   return <div className={`workspace${mobileThreads ? ' threads-open' : ''}${contextOpen ? ' context-open' : ''}${keyboardFocus ? ' keyboard-focus' : ''}`}
     onPointerDownCapture={() => setKeyboardFocus(false)}
     onKeyDownCapture={(event) => { if (event.key === 'Tab') setKeyboardFocus(true); }}>
-    <a className="skip-link" href="#main">跳到主要内容</a>
+    <a className="skip-link" href="#main">{t('跳到主要内容')}</a>
     <aside className="nav-rail">
-      <Link href="/" className="rail-brand" aria-label="Halo 首页"><Mark /><span className="rail-brand-name">Halo</span></Link>
-      <nav aria-label="工作台导航">
+      <Link href="/" className="rail-brand" aria-label={t('Halo 首页')}><Mark /><span className="rail-brand-name">Halo</span></Link>
+      <nav aria-label={t('工作台导航')}>
         {nav.map(({ href, title, icon: Icon }) => href === '/settings'
-          ? <button key={href} type="button" title={title} aria-label={title} aria-haspopup="dialog" onClick={() => openSettings()}><Icon size={21} strokeWidth={1.7} aria-hidden /></button>
-          : <Link key={href} href={href} title={title} aria-label={title}
+          ? <button key={href} type="button" title={t(title)} aria-label={t(title)} aria-haspopup="dialog" onClick={() => openSettings()}><Icon size={21} strokeWidth={1.7} aria-hidden /></button>
+          : <Link key={href} href={href} title={t(title)} aria-label={t(title)}
           aria-current={url.pathname === href ? 'page' : undefined} onClick={() => { setMobileThreads(false); setContextOpen(false); }}>
           <Icon size={21} strokeWidth={1.7} aria-hidden />{href === '/inbox' && unread > 0 && <span className="rail-count">{unread}</span>}
         </Link>)}
       </nav>
-      <Link className="rail-new" href="/?new=1" title="新对话" aria-label="新对话" onClick={() => setMobileThreads(false)}><Plus size={22} aria-hidden /></Link>
+      <Link className="rail-new" href="/?new=1" title={t('新对话')} aria-label={t('新对话')} onClick={() => setMobileThreads(false)}><Plus size={22} aria-hidden /></Link>
     </aside>
-    <aside className="sidebar" aria-label="会话列表">
+    <aside className="sidebar" aria-label={t('会话列表')}>
       <div className="thread-heading">
-        <button className="icon-button mobile-close" aria-label="关闭会话列表" onClick={() => setMobileThreads(false)}><X size={18} /></button>
+        <button className="icon-button mobile-close" aria-label={t('关闭会话列表')} onClick={() => setMobileThreads(false)}><X size={18} /></button>
       </div>
-      <label className="thread-search"><Search size={17} aria-hidden /><span className="sr-only">搜索对话</span>
-        <input placeholder="搜索对话" type="search" value={query} onChange={(event) => setQuery(event.target.value)} />
+      <label className="thread-search"><Search size={17} aria-hidden /><span className="sr-only">{t('搜索对话')}</span>
+        <input placeholder={t('搜索对话')} type="search" value={query} onChange={(event) => setQuery(event.target.value)} />
       </label>
       <Link href="/" className="main-chat" aria-current={thread?.kind === 'main' && url.pathname === '/' ? 'page' : undefined} onClick={() => setMobileThreads(false)}>
-        <MessageSquare size={17} strokeWidth={1.6} aria-hidden />主会话
+        <MessageSquare size={17} strokeWidth={1.6} aria-hidden />{t('主会话')}
       </Link>
       <Link href="/?new=1" className="main-chat" aria-current={newChat && url.pathname === '/' ? 'page' : undefined} onClick={() => setMobileThreads(false)}>
-        <Plus size={17} strokeWidth={1.6} aria-hidden />新对话
+        <Plus size={17} strokeWidth={1.6} aria-hidden />{t('新对话')}
       </Link>
       <div className="sidebar-history">
-        <div className="history-heading"><h2>{showArchived ? '已归档对话' : '最近对话'}</h2>
-          <button type="button" className="history-toggle" aria-pressed={showArchived} onClick={() => setShowArchived(!showArchived)}><Archive size={13} aria-hidden />{showArchived ? '返回最近' : '已归档'}</button>
+        <div className="history-heading"><h2>{showArchived ? t('已归档对话') : t('最近对话')}</h2>
+          <button type="button" className="history-toggle" aria-pressed={showArchived} onClick={() => setShowArchived(!showArchived)}><Archive size={13} aria-hidden />{showArchived ? t('返回最近') : t('已归档')}</button>
         </div>
-        {threads.length === 0 ? <p>{query ? '没有匹配的对话' : showArchived ? '没有已归档的对话。' : '从一条消息开始。'}</p> : <ul>{threads.map((item) => <ThreadItem key={item.id}
+        {threads.length === 0 ? <p>{query ? t('没有匹配的对话') : showArchived ? t('没有已归档的对话。') : t('从一条消息开始。')}</p> : <ul>{threads.map((item) => <ThreadItem key={item.id}
           item={item} selected={threadId === item.id && url.pathname === '/'} running={data.runs.some((run) => run.threadId === item.id && !isTerminal(run.status))}
           onSelect={() => setMobileThreads(false)} onChanged={async (hidden) => {
             if (hidden && threadId === item.id) navigate('/');
@@ -128,50 +129,50 @@ function Workspace({ demo }: { demo: boolean }) {
     </aside>
     <main id="main" tabIndex={-1} className="main">
       <header className="topbar">
-        <button className="icon-button threads-toggle" aria-label="打开会话列表" aria-expanded={mobileThreads} onClick={() => { setMobileThreads(!mobileThreads); setContextOpen(false); }}><Menu size={20} /></button>
+        <button className="icon-button threads-toggle" aria-label={t('打开会话列表')} aria-expanded={mobileThreads} onClick={() => { setMobileThreads(!mobileThreads); setContextOpen(false); }}><Menu size={20} /></button>
         <div className="topbar-title">
-          {url.pathname !== '/settings' && (thread || url.pathname !== '/') && <strong>{url.pathname === '/' ? thread?.title : page?.title}</strong>}
-          {url.pathname !== '/' && url.pathname !== '/settings' && <span>个人空间</span>}
+          {url.pathname !== '/settings' && (thread || url.pathname !== '/') && <strong>{url.pathname === '/' ? thread?.kind === 'main' ? t('主会话') : thread?.title : page && t(page.title)}</strong>}
+          {url.pathname !== '/' && url.pathname !== '/settings' && <span>{t('个人空间')}</span>}
         </div>
-        {demo && <span className="demo-label">演示模式</span>}
+        {demo && <span className="demo-label">{t('演示模式')}</span>}
         <div className="topbar-actions">
-          <button className="icon-button context-toggle" aria-label="打开助理面板" aria-expanded={contextOpen} onClick={() => { setContextOpen(!contextOpen); setMobileThreads(false); }}><PanelRight size={20} /></button></div>
+          <button className="icon-button context-toggle" aria-label={t('打开助理面板')} aria-expanded={contextOpen} onClick={() => { setContextOpen(!contextOpen); setMobileThreads(false); }}><PanelRight size={20} /></button></div>
       </header>
       <div className="main-content">
         <Notice error={error} />
         {url.pathname === '/runs' ? <Tasks runs={data.runs} selected={url.searchParams.get('run') ?? undefined} refresh={reload} />
           : url.pathname === '/inbox' ? <Inbox items={data.inbox} runs={data.runs} requests={data.requests} refresh={reload} />
           : url.pathname === '/schedules' ? <Schedules items={data.schedules} origin={itemFrom} refresh={reload} />
-          : !newChat && !thread ? <p className="loading" role="status">{!prefsLoaded ? '正在加载对话…' : '找不到这个会话，请从侧栏选择其他对话。'}</p>
+          : !newChat && !thread ? <p className="loading" role="status">{!prefsLoaded ? t('正在加载对话…') : t('找不到这个会话，请从侧栏选择其他对话。')}</p>
           : <Chat key={threadId ?? 'new'} selected={thread} runs={data.runs} refresh={reload} />}
       </div>
     </main>
-    <aside className="context-panel" aria-label="助理面板">
-      <button className="icon-button close-context" aria-label="关闭助理面板" onClick={() => setContextOpen(false)}><X size={19} /></button>
+    <aside className="context-panel" aria-label={t('助理面板')}>
+      <button className="icon-button close-context" aria-label={t('关闭助理面板')} onClick={() => setContextOpen(false)}><X size={19} /></button>
       <div className="assistant-profile"><Mark size={58} /><h2>Halo</h2></div>
-      <div className="context-tabs" role="group" aria-label="助理信息">
-        <button aria-pressed={contextTab === 'activity'} onClick={() => setContextTab('activity')}><ListTodo size={16} aria-hidden />动态</button>
-        <button aria-pressed={contextTab === 'notes'} onClick={() => setContextTab('notes')}><CheckCheck size={16} aria-hidden />笔记</button>
+      <div className="context-tabs" role="group" aria-label={t('助理信息')}>
+        <button aria-pressed={contextTab === 'activity'} onClick={() => setContextTab('activity')}><ListTodo size={16} aria-hidden />{t('动态')}</button>
+        <button aria-pressed={contextTab === 'notes'} onClick={() => setContextTab('notes')}><CheckCheck size={16} aria-hidden />{t('笔记')}</button>
       </div>
       {contextTab === 'activity' ? <>
-        <section className="context-section"><div className="context-heading"><h3>执行计划</h3><Link href="/schedules" title="管理执行计划"><Plus size={17} aria-hidden /><span className="sr-only">管理执行计划</span></Link></div>
-          {data.schedules.filter((item) => item.enabled).length === 0 ? <div className="context-empty"><CalendarClock size={20} aria-hidden /><p>让 Halo 定期为你做事。</p><Link href="/schedules" onClick={() => setContextOpen(false)}>创建执行计划</Link></div>
+        <section className="context-section"><div className="context-heading"><h3>{t('执行计划')}</h3><Link href="/schedules" title={t('管理执行计划')}><Plus size={17} aria-hidden /><span className="sr-only">{t('管理执行计划')}</span></Link></div>
+          {data.schedules.filter((item) => item.enabled).length === 0 ? <div className="context-empty"><CalendarClock size={20} aria-hidden /><p>{t('让 Halo 定期为你做事。')}</p><Link href="/schedules" onClick={() => setContextOpen(false)}>{t('创建执行计划')}</Link></div>
             : data.schedules.filter((item) => item.enabled).slice(0, 3).map((item) => <button className="context-item" key={item.id} onClick={() => goTo('/schedules')}>
               <span className="context-icon"><CalendarClock size={18} aria-hidden /></span><span><strong>{item.title}</strong><small>{item.nextRunAt ? dateText(item.nextRunAt) : item.time}</small></span></button>)}
         </section>
-        <section className="context-section context-scroll"><div className="context-heading"><h3>{thread ? '会话动态' : '最近动态'}</h3><Link href="/runs" onClick={() => setContextOpen(false)}>查看全部</Link></div>
-          {recent.length === 0 ? <p className="context-empty-text">任务的进展和结果会显示在这里。</p> : recent.map((item) => <button key={item.id} className="context-item" onClick={() => goTo(`/runs?run=${item.id}`)}>
+        <section className="context-section context-scroll"><div className="context-heading"><h3>{thread ? t('会话动态') : t('最近动态')}</h3><Link href="/runs" onClick={() => setContextOpen(false)}>{t('查看全部')}</Link></div>
+          {recent.length === 0 ? <p className="context-empty-text">{t('任务的进展和结果会显示在这里。')}</p> : recent.map((item) => <button key={item.id} className="context-item" onClick={() => goTo(`/runs?run=${item.id}`)}>
             <span className="context-icon"><CheckCircle2 size={18} strokeWidth={1.5} aria-hidden /></span>
-            <span><strong>{item.prompt}</strong><small>{statusNames[item.status]} · {dateText(item.updatedAt)}</small></span>
+            <span><strong>{item.prompt}</strong><small>{t(statusNames[item.status])} · {dateText(item.updatedAt)}</small></span>
           </button>)}
         </section>
-      </> : <section className="context-section context-scroll"><div className="context-heading"><h3>个人笔记</h3><Link href="/settings" onClick={(event) => { event.preventDefault(); openSettings('notes'); }}>查看全部</Link></div>
-        {data.notes.length === 0 ? <p className="context-empty-text">将任务报告存为笔记，方便下次使用。</p> : data.notes.slice(0, 8).map((item) => <button className="context-item" key={item.id} onClick={() => openSettings('notes')}>
+      </> : <section className="context-section context-scroll"><div className="context-heading"><h3>{t('个人笔记')}</h3><Link href="/settings" onClick={(event) => { event.preventDefault(); openSettings('notes'); }}>{t('查看全部')}</Link></div>
+        {data.notes.length === 0 ? <p className="context-empty-text">{t('将任务报告存为笔记，方便下次使用。')}</p> : data.notes.slice(0, 8).map((item) => <button className="context-item" key={item.id} onClick={() => openSettings('notes')}>
           <span className="context-icon"><CheckCheck size={18} aria-hidden /></span><span><strong>{item.title}</strong><small>{dateText(item.updatedAt)}</small></span>
         </button>)}
       </section>}
     </aside>
-    {(mobileThreads || contextOpen) && <button className="panel-scrim" aria-label="关闭侧栏" onClick={() => { setMobileThreads(false); setContextOpen(false); }} />}
+    {(mobileThreads || contextOpen) && <button className="panel-scrim" aria-label={t('关闭侧栏')} onClick={() => { setMobileThreads(false); setContextOpen(false); }} />}
     {(settingsSection !== undefined || url.pathname === '/settings') && <SettingsDialog initialSection={settingsSection ?? 'general'}
       value={data.prefs} notes={data.notes} requests={data.requests} loaded={prefsLoaded} loadError={error} refresh={reload}
       onClose={() => { setSettingsSection(undefined); if (url.pathname === '/settings') navigate('/'); }} />}
@@ -179,6 +180,7 @@ function Workspace({ demo }: { demo: boolean }) {
 }
 
 function App() {
+  useLocale();
   const [config, setConfig] = useState<{ demo: boolean }>();
   const [error, setError] = useState('');
   const connect = useCallback(async () => {
@@ -191,8 +193,8 @@ function App() {
     <Mark size={58} />
     <h1>Halo</h1>
     <Notice error={error} />
-    {error ? <button className="button primary" onClick={() => void connect()}>重试连接</button>
-      : <p role="status">正在连接工作台…</p>}
+    {error ? <button className="button primary" onClick={() => void connect()}>{t('重试连接')}</button>
+      : <p role="status">{t('正在连接工作台…')}</p>}
   </div></main>;
   return <Workspace demo={config.demo} />;
 }

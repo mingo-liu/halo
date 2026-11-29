@@ -1,3 +1,4 @@
+import { getLocale, t } from './i18n.ts';
 import { ArrowDownToLine, Check, CircleAlert, Copy, Orbit } from 'lucide-react';
 import { isValidElement, useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { ComponentPropsWithoutRef, ReactNode } from 'react';
@@ -23,12 +24,12 @@ export function Mark({ size = 38 }: { size?: number }) {
 }
 export function Notice({ error }: { error: string }) {
   return <p className={error ? 'notice error' : 'sr-only'} role="alert">
-    {error && <><CircleAlert aria-hidden size={16} />{error}</>}
+    {error && <><CircleAlert aria-hidden size={16} />{t(error)}</>}
   </p>;
 }
 export function Status({ run }: { run: Run }) {
   const stopping = run.cancelRequested && !['succeeded', 'failed', 'cancelled'].includes(run.status);
-  return <span className={`status status-${run.status}`}><span aria-hidden />{stopping ? '正在停止' : statusNames[run.status]}</span>;
+  return <span className={`status status-${run.status}`}><span aria-hidden />{stopping ? t('正在停止') : t(statusNames[run.status])}</span>;
 }
 export function PageTitle({ title, description, action }: { title: string; description?: string; action?: ReactNode }) {
   return <div className="page-title"><div><h1>{title}</h1>{description && <p>{description}</p>}</div>{action}</div>;
@@ -68,16 +69,16 @@ function CodeBlock({ children }: ComponentPropsWithoutRef<'pre'>) {
   return <div className="code-block">
     <div className="code-header">
       <span className="code-language">{language ?? 'text'}</span>
-      <span className="code-feedback" role="status">{feedback}</span>
+      <span className="code-feedback" role="status">{t(feedback)}</span>
       <div className="code-actions">
-        <button type="button" aria-label={`复制 ${language ?? ''} 代码`} title="复制代码" {...{ command: '--copy', commandfor: id }}
+        <button type="button" aria-label={t('复制 {v0} 代码', { v0: language ?? '' })} title={t('复制代码')} {...{ command: '--copy', commandfor: id }}
           onClick={() => { if (!('CommandEvent' in window)) void copy(); }}>
           {feedback.startsWith('已复制') ? <Check size={17} aria-hidden /> : <Copy size={17} aria-hidden />}
         </button>
-        <button type="button" aria-label={`下载 ${language ?? ''} 代码`} title="下载代码" onClick={download}><ArrowDownToLine size={17} aria-hidden /></button>
+        <button type="button" aria-label={t('下载 {v0} 代码', { v0: language ?? '' })} title={t('下载代码')} onClick={download}><ArrowDownToLine size={17} aria-hidden /></button>
       </div>
     </div>
-    <pre ref={code} id={id} tabIndex={0} aria-label={`${language ?? ''} 代码`}>{children}</pre>
+    <pre ref={code} id={id} tabIndex={0} aria-label={t('{v0} 代码', { v0: language ?? '' })}>{children}</pre>
   </div>;
 }
 
@@ -85,11 +86,14 @@ export function Markdown({ children }: { children: string }) {
   return <div className="markdown"><MarkdownRenderer skipHtml remarkPlugins={[remarkGfm]} rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]} components={{
     img: () => null,
     pre: CodeBlock,
-    table: ({ children: cells }: ComponentPropsWithoutRef<'table'>) => <div className="table-wrapper" role="region" aria-label="表格（可横向滚动）" tabIndex={0}><table>{cells}</table></div>,
+    table: ({ children: cells }: ComponentPropsWithoutRef<'table'>) => <div className="table-wrapper" role="region" aria-label={t('表格（可横向滚动）')} tabIndex={0}><table>{cells}</table></div>,
     a: ({ href, children: label }: ComponentPropsWithoutRef<'a'>) => <a href={href} target="_blank" rel="noreferrer noopener">{label}</a>,
   }}>{children}</MarkdownRenderer></div>;
 }
-const dates = new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const dates = {
+  'zh-CN': new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
+  en: new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
+};
 export function dateText(time: number): string {
-  return dates.format(time);
+  return dates[getLocale()].format(time);
 }

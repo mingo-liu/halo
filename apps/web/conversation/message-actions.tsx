@@ -1,3 +1,4 @@
+import { t } from '../i18n.ts';
 import { Check, Copy, Pencil, Share } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
@@ -33,14 +34,14 @@ export function MessageActions({ text, targetId, hidden = false, onEdit }: {
     catch { report('无法打开分享或复制，请选择消息文字手动分享'); }
   }
   return <>
-    <div id={`${targetId}-actions`} className="message-actions" role="group" aria-label="消息操作" hidden={hidden}>
-      <button type="button" className="icon-button" aria-label="复制消息" title="复制" {...{ command: '--copy', commandfor: targetId }}
+    <div id={`${targetId}-actions`} className="message-actions" role="group" aria-label={t('消息操作')} hidden={hidden}>
+      <button type="button" className="icon-button" aria-label={t('复制消息')} title={t('复制')} {...{ command: '--copy', commandfor: targetId }}
         onClick={() => { if (!('CommandEvent' in window)) void copy(); }}>
         {feedback.trim() === '已复制' ? <Check size={19} aria-hidden /> : <Copy size={19} aria-hidden />}
       </button>
-      <button type="button" className="icon-button" aria-label="分享消息" title="分享" onClick={() => void share()}><Share size={19} aria-hidden /></button>
-      {onEdit && <button type="button" className="icon-button" aria-label="编辑消息" title="编辑" onClick={() => onEdit(text)}><Pencil size={19} aria-hidden /></button>}
+      <button type="button" className="icon-button" aria-label={t('分享消息')} title={t('分享')} onClick={() => void share()}><Share size={19} aria-hidden /></button>
+      {onEdit && <button type="button" className="icon-button" aria-label={t('编辑消息')} title={t('编辑')} onClick={() => onEdit(text)}><Pencil size={19} aria-hidden /></button>}
     </div>
-    <p className="message-feedback" role="status">{hidden ? '' : feedback}</p>
+    <p className="message-feedback" role="status">{hidden ? '' : t(feedback)}</p>
   </>;
 }

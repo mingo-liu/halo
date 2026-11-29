@@ -1,9 +1,11 @@
+import { t } from '../i18n.ts';
 import { BookOpen, ChevronRight, Database, PanelsTopLeft, Plug, ShieldCheck, X } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { preferences } from '../../../packages/contracts/index.ts';
 import type { AccessRequest, Note, Preferences } from '../../../packages/contracts/index.ts';
 import { api, errorMessage } from '../api.ts';
+import { LanguageSettings } from './language-settings.tsx';
 import { AppearanceSettings } from './appearance-settings.tsx';
 import { GitHubSettings } from './github-settings.tsx';
 import { PermissionSettings } from './permission-settings.tsx';
@@ -44,33 +46,38 @@ export function SettingsDialog({ value, notes, requests, loaded, loadError, init
   }
   async function copy(id: string) {
     try { await navigator.clipboard.writeText(id); setStatus('编号已复制'); }
-    catch { setStatus(`请手动复制：${id}`); }
+    catch { setStatus(t('请手动复制：{id}', { id })); }
   }
   return <dialog ref={dialog} className="settings-dialog" aria-labelledby="settings-title" onClose={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <div className="settings-layout">
       <aside className="settings-sidebar">
-        <h1 id="settings-title">设置</h1>
-        <nav aria-label="设置分类">{sections.map(({ id, label, icon: Icon }) => <button key={id} type="button"
-          title={label} aria-current={section === id ? 'page' : undefined} aria-controls={`settings-${id}`}
-          onClick={() => { setSection(id); content.current?.scrollTo(0, 0); }}><Icon size={21} strokeWidth={1.6} aria-hidden /><span>{label}</span></button>)}</nav>
+        <h1 id="settings-title">{t('设置')}</h1>
+        <nav aria-label={t('设置分类')}>{sections.map(({ id, label, icon: Icon }) => <button key={id} type="button"
+          title={t(label)} aria-current={section === id ? 'page' : undefined} aria-controls={`settings-${id}`}
+          onClick={() => { setSection(id); content.current?.scrollTo(0, 0); }}><Icon size={21} strokeWidth={1.6} aria-hidden /><span>{t(label)}</span></button>)}</nav>
       </aside>
       <div className="settings-main">
-        <header className="settings-header"><h2>{sections.find((item) => item.id === section)?.label}</h2>
-          <button type="button" className="settings-close" aria-label="关闭设置" ref={(button) => { if (button) button.autofocus = true; }} onClick={() => dialog.current?.close()}><X size={21} strokeWidth={1.7} aria-hidden /></button>
+        <header className="settings-header"><h2>{t(sections.find((item) => item.id === section)?.label ?? '')}</h2>
+          <button type="button" className="settings-close" aria-label={t('关闭设置')} ref={(button) => { if (button) button.autofocus = true; }} onClick={() => dialog.current?.close()}><X size={21} strokeWidth={1.7} aria-hidden /></button>
         </header>
         <div ref={content} className="settings-scroll">
           <Notice error={loadError} />
-          {!loaded ? !loadError && <p className="muted" role="status">正在加载…</p> : <>
+          {!loaded ? !loadError && <p className="muted" role="status">{t('正在加载…')}</p> : <>
             <div id="settings-general" hidden={section !== 'general'}>
+              <LanguageSettings />
               <AppearanceSettings />
-              <section className="settings-section" aria-labelledby="preferences-heading"><h3 id="preferences-heading">回答偏好</h3>
+              <section className="settings-section" aria-labelledby="preferences-heading"><h3 id="preferences-heading">{t('回答偏好')}</h3>
                 <form key={JSON.stringify(value)} onSubmit={(event) => void save(event)}>
                   <div className="settings-card">
-                    <label className="settings-row">语言<input name="language" maxLength={60} defaultValue={value.language} /></label>
-                    <label className="settings-row settings-textarea">输出格式<textarea name="format" rows={2} maxLength={400} defaultValue={value.format} placeholder="例如：简洁、分点回答" /></label>
-                    <label className="settings-row settings-textarea">关注主题<textarea name="topics" rows={2} maxLength={400} defaultValue={value.topics} placeholder="添加关注的主题" /></label>
+                    <label className="settings-row">{t('语言')}<select name="language" defaultValue={value.language}>
+                      {!['简体中文', 'English'].includes(value.language) && <option value={value.language}>{value.language || t('未设置')}</option>}
+                      <option value="简体中文" lang="zh-CN">简体中文</option>
+                      <option value="English" lang="en">English</option>
+                    </select></label>
+                    <label className="settings-row settings-textarea">{t('输出格式')}<textarea name="format" rows={2} maxLength={400} defaultValue={value.format} placeholder={t('例如：简洁、分点回答')} /></label>
+                    <label className="settings-row settings-textarea">{t('关注主题')}<textarea name="topics" rows={2} maxLength={400} defaultValue={value.topics} placeholder={t('添加关注的主题')} /></label>
                   </div>
-                  <div className="settings-actions"><button className="button primary" disabled={busy}>保存</button><span className="live-status" role="status">{status}</span></div>
+                  <div className="settings-actions"><button className="button primary" disabled={busy}>{t('保存')}</button><span className="live-status" role="status">{t(status)}</span></div>
                 </form>
                 <Notice error={error} />
               </section>
@@ -79,12 +86,12 @@ export function SettingsDialog({ value, notes, requests, loaded, loadError, init
             <div id="settings-permissions" hidden={section !== 'permissions'}><PermissionSettings requests={requests} refresh={refresh} /></div>
             <div id="settings-data" hidden={section !== 'data'}><DataSettings refresh={refresh} /></div>
             <div id="settings-notes" hidden={section !== 'notes'}>
-              {notes.length === 0 ? <p className="settings-empty">暂无笔记</p> : notes.map((item) => <details className="settings-note settings-card" key={item.id}>
+              {notes.length === 0 ? <p className="settings-empty">{t('暂无笔记')}</p> : notes.map((item) => <details className="settings-note settings-card" key={item.id}>
                 <summary><ChevronRight size={16} aria-hidden /><span className="settings-note-title">{item.title}</span><span className="muted">v{item.version}</span></summary>
                 <Markdown>{item.markdown}</Markdown>
-                <button className="button subtle" onClick={() => void copy(item.id)}>复制编号</button>
+                <button className="button subtle" onClick={() => void copy(item.id)}>{t('复制编号')}</button>
               </details>)}
-              <p className="live-status" role="status">{status}</p>
+              <p className="live-status" role="status">{t(status)}</p>
             </div>
           </>}
         </div>
