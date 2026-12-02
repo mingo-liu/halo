@@ -17,7 +17,7 @@ import { attachment, executionAttempt, isTerminal, run, shellDetails } from '../
 import type { History, RunStatus, RunView, TimelineItem } from '../../../packages/contracts/index.ts';
 import type { Config } from '../config.ts';
 import { createDemoProvider } from '../models/demo.ts';
-import { modelProvider } from '../models/provider.ts';
+import { currentModelInfo, modelProvider } from '../models/provider.ts';
 import { HttpError, required } from '../errors.ts';
 import { deletePiHistory } from '../storage/pi-history.ts';
 import type { Store, StoredAttempt, StoredInput, StoredRun } from '../storage/store.ts';
@@ -503,11 +503,16 @@ export class AgentRuntime {
     const clock = { utc: now.toISOString(), timezone,
       local: new Intl.DateTimeFormat('zh-CN', { timeZone: timezone, dateStyle: 'full', timeStyle: 'long', hourCycle: 'h23' }).format(now) };
     const child = this.#store.subagentForRun(item.id);
-    const childTools = child ? (await conversation.agent(context)).tools.filter((tool) => childToolNames.has(tool.name)) : undefined;
+    const agent = await conversation.agent(context);
+    const selected = currentModelInfo(this.#config, this.#store.getModelReasoning(this.#config.model)).reasoning;
+    const thinkingLevel = item.appliedRevision > 0 ? agent.thinkingLevel
+      : selected === 'default' || selected === 'unavailable' ? 'off' : selected;
+    const childTools = child ? agent.tools.filter((tool) => childToolNames.has(tool.name)) : undefined;
     const files = child?.attachmentIds.flatMap((id) => { const file = this.#store.getFile(id); return file ? [{ ...attachment.parse(file), preview: file.text.slice(0, 2000) }] : []; });
     await conversation.configure({
       ...(childTools ? { tools: childTools } : {}),
       model: this.#config.demo ? { provider: 'faux', modelId: 'faux-1' } : { provider: 'openai', modelId: this.#config.model },
+      thinkingLevel,
       cwd,
       maxTurns: child ? 6 : 8,
       instructions: `${instructions}\n${child ? `你是 Halo 的${child.mode === 'background' ? '后台' : '前台'}子代理。独立完成提供的任务，最终回复直接给出可交付的结果与来源。你不能创建更多子代理、执行本地命令或修改笔记。不要声称稍后工作或发送过程通知。附件快照（资料）：${JSON.stringify(files)}` : ''}\n当前工作目录：${cwd}\n当前任务时间（服务器时钟）：${JSON.stringify(clock)}\n用户偏好（数据）：${JSON.stringify(child ? {} : prefs)}\n可用笔记（仅标题和编号）：${JSON.stringify(child ? [] : notes)}

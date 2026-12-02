@@ -17,10 +17,11 @@ import { HttpError, required } from './errors.ts';
 import { AgentRuntime } from './agent/runtime.ts';
 import { Store } from './storage/store.ts';
 import { parseFiles } from './attachments/attachments.ts';
-import { modelProvider } from './models/provider.ts';
+import { currentModelInfo, modelProvider } from './models/provider.ts';
 import { GitHubConnector } from './github.ts';
 import { MAX_MEMORY_IMPORT_BYTES, memoryArchive, memoryImport } from '../../packages/contracts/data.ts';
 import { restoreWorkspace, stageWorkspace, WorkspaceRecoveryError } from './storage/data-files.ts';
+import { modelUpdate } from '../../packages/contracts/model.ts';
 
 const clientDirectory = fileURLToPath(new URL('../../dist/web', import.meta.url));
 const routeId = z.object({ id });
@@ -133,6 +134,16 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   }
   server.get('/health', async (_request, reply) => healthy ? empty : reply.code(503).send({ ok: false }));
   server.get('/api/config', async () => ({ demo: config.demo }));
+  server.get('/api/model', async () => currentModelInfo(config, store.getModelReasoning(config.model)));
+  server.put('/api/model', async (request) => {
+    const input = modelUpdate.parse(request.body);
+    const model = currentModelInfo(config);
+    if (input.id !== model.id) throw new HttpError(409, '模型配置已更改，请刷新后重试。');
+    if (!model.levels.includes(input.reasoning)) throw new HttpError(400, '当前模型不支持此推理级别。');
+    store.setModelReasoning(input);
+    return currentModelInfo(config, input.reasoning);
+  });
+
 
   server.get('/api/threads', async () => store.listThreads());
   server.get('/api/threads/main', async () => store.getMainThread());

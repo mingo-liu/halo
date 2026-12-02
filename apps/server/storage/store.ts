@@ -13,6 +13,7 @@ import type { ParsedFile } from '../attachments/attachments.ts';
 import { documentContent } from '../attachments/attachments.ts';
 import { dataSummary, memoryArchive, memoryImportResult } from '../../../packages/contracts/data.ts';
 import { EXECUTION_BUDGET_MS, MAX_RETRIES, retryDelay } from '../agent/execution-policy.ts';
+import { modelUpdate } from '../../../packages/contracts/model.ts';
 
 const active = "('queued', 'running', 'retry_wait', 'waiting_approval')";
 const sqlBoolean = z.union([z.literal(0), z.literal(1)]).transform(Boolean);
@@ -68,6 +69,9 @@ type RunDraft = {
 };
 
 const schema = `
+  CREATE TABLE IF NOT EXISTS model_settings (
+    id TEXT PRIMARY KEY, reasoning TEXT NOT NULL
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS threads (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, createdAt INTEGER NOT NULL,
     updatedAt INTEGER NOT NULL, piId INTEGER UNIQUE,
@@ -229,6 +233,14 @@ export class Store {
 
   close(): void { this.#db.close(); }
 
+  getModelReasoning(id: string) {
+    return this.#one(modelUpdate, 'SELECT * FROM model_settings WHERE id = ?', id)?.reasoning;
+  }
+  setModelReasoning(value: z.infer<typeof modelUpdate>) {
+    this.#db.prepare(`INSERT INTO model_settings VALUES (?, ?)
+      ON CONFLICT(id) DO UPDATE SET reasoning = excluded.reasoning`).run(value.id, value.reasoning);
+  }
+
   getGitHubConnection() { return this.#one(githubRow, 'SELECT * FROM github_connection WHERE id = 1'); }
   saveGitHubConnection(value: z.infer<typeof githubRow>) {
     this.#db.prepare(`INSERT INTO github_connection VALUES (1, ?, ?, ?, ?)
@@ -271,6 +283,7 @@ export class Store {
   }
 
   *exportRecords() {
+    yield* this.#exportRows('modelSetting', modelUpdate, 'SELECT * FROM model_settings ORDER BY id');
     yield { kind: 'preferences', value: this.getPreferences() };
     yield { kind: 'permissions', value: this.getPermissions() };
     yield* this.#exportRows('thread', threadRow.transform((value) => thread.parse(value)), 'SELECT * FROM threads ORDER BY createdAt');

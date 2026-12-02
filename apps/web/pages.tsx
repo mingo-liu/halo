@@ -15,6 +15,7 @@ import { encodeFile, FilePicker } from './conversation/file-picker.tsx';
 import { AccessRequestCard } from './conversation/access-request-card.tsx';
 import { MESSAGE_LIMIT, useSpeechInput } from './speech/use-speech-input.ts';
 import { SpeechInputButton, SpeechInputSession } from './speech/speech-input-button.tsx';
+import { ComposerModelInfo } from './conversation/model-info.tsx';
 
 const activeStatus = (run: Run) => !isTerminal(run.status);
 const triggerNames: Record<Run['trigger'], string> = { manual: '对话', schedule: '定时', trial: '试跑' };
@@ -47,6 +48,7 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
   const [preparingFiles, setPreparingFiles] = useState(false);
   const [state, setState] = useState<History>({ items: [], cursor: null });
   const [sending, setSending] = useState(false);
+  const [modelSaving, setModelSaving] = useState(false);
   const submitting = useRef(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [error, setError] = useState('');
@@ -103,7 +105,7 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = message.trim() || (files.length ? t('请阅读上传的文件。') : '');
-    if (!text || submitting.current || preparingFiles || speech.active) return;
+    if (!text || submitting.current || preparingFiles || modelSaving || speech.active) return;
     submitting.current = true;
     setSending(true);
     setError('');
@@ -133,7 +135,7 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
   function sendOnEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key !== 'Enter' || event.shiftKey) return;
     event.preventDefault();
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.repeat || submitting.current || preparingFiles || speech.active || (!message.trim() && !files.length)) return;
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.repeat || submitting.current || preparingFiles || modelSaving || speech.active || (!message.trim() && !files.length)) return;
     event.currentTarget.form?.requestSubmit();
   }
 
@@ -164,8 +166,9 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
       <label className="sr-only" htmlFor="message">{t('任务内容')}</label>
       <textarea ref={composer} id="message" rows={1} placeholder={t('描述你的任务…')} value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={sendOnEnter} maxLength={MESSAGE_LIMIT} required={!files.length} disabled={sending} readOnly={speech.active} />
       <div className="composer-bottom">
-        <SpeechInputButton speech={speech} disabled={sending} start={() => speech.start(message)} />
-        <button className="icon-button primary" type="submit" disabled={(!message.trim() && !files.length) || sending || speech.active} aria-label={t('提交任务')}><ArrowUp size={20} aria-hidden /></button>
+        <ComposerModelInfo onSavingChange={setModelSaving} />
+        <SpeechInputButton speech={speech} disabled={sending || modelSaving} start={() => speech.start(message)} />
+        <button className="icon-button primary" type="submit" disabled={(!message.trim() && !files.length) || sending || modelSaving || speech.active} aria-label={t('提交任务')}><ArrowUp size={20} aria-hidden /></button>
       </div>
       </>}
     </form>
@@ -215,9 +218,10 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
       <label className="sr-only" htmlFor="followup">{t('追问内容')}</label>
       <textarea ref={composer} id="followup" placeholder={busy ? t('补充要求或调整方向…') : current ? t('继续追问') : t('描述你的任务…')} value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={sendOnEnter} enterKeyHint="send" maxLength={MESSAGE_LIMIT} required={!files.length} disabled={sending || preparingFiles} readOnly={speech.active} />
       <div className="composer-bottom"><span>{busy ? t('可以继续发送消息') : t('发送到当前会话')}</span>
-        <SpeechInputButton speech={speech} disabled={sending || preparingFiles} start={() => speech.start(message)} />
+        <ComposerModelInfo onSavingChange={setModelSaving} />
+        <SpeechInputButton speech={speech} disabled={sending || preparingFiles || modelSaving} start={() => speech.start(message)} />
         {busy && current && <RunControls item={view?.run ?? current} refresh={refresh} compact />}
-        {(!busy || message.trim() || files.length > 0) && <button className="icon-button primary" type="submit" disabled={(!message.trim() && !files.length) || sending || preparingFiles || speech.active} aria-label={t('发送消息')}><ArrowUp size={20} aria-hidden /></button>}
+        {(!busy || message.trim() || files.length > 0) && <button className="icon-button primary" type="submit" disabled={(!message.trim() && !files.length) || sending || preparingFiles || modelSaving || speech.active} aria-label={t('发送消息')}><ArrowUp size={20} aria-hidden /></button>}
       </div>
       </>}
     </form>
