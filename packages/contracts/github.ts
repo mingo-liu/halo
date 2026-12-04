@@ -11,3 +11,16 @@ export const githubRead = z.discriminatedUnion('resource', [
   z.object({ resource: z.literal('issues'), owner: segment, repository: segment, page: z.number().int().min(1).max(100) }),
 ]);
 export type GitHubConnection = z.infer<typeof githubConnection>;
+export const githubAuthorizationConfig = z.object({ configured: z.boolean() });
+const githubAuthorizationUrl = z.url().refine((value) => {
+  const url = new URL(value);
+  return url.origin === 'https://github.com' && !url.username && !url.password
+    && (url.pathname === '/login/oauth/authorize' || /^\/apps\/[a-z0-9-]+\/installations\/new$/.test(url.pathname));
+});
+export const githubAuthorization = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('oauth'), url: githubAuthorizationUrl }),
+  z.object({ kind: z.literal('registration'), url: z.url().refine((value) => {
+    const url = new URL(value);
+    return url.origin === 'https://github.com' && !url.username && !url.password && url.pathname === '/settings/apps/new';
+  }), manifest: z.string().min(1).max(6000) }),
+]);

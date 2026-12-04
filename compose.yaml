@@ -9,6 +9,8 @@ services:
       HALO_ORIGIN: https://${HALO_DOMAIN:-halo.localhost}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
     volumes:
       - halo-data:/data
       - halo-workspace:/home/node/.halo/workspace

@@ -173,7 +173,7 @@ function Workspace({ demo }: { demo: boolean }) {
       </section>}
     </aside>
     {(mobileThreads || contextOpen) && <button className="panel-scrim" aria-label={t('关闭侧栏')} onClick={() => { setMobileThreads(false); setContextOpen(false); }} />}
-    {(settingsSection !== undefined || url.pathname === '/settings') && <SettingsDialog initialSection={settingsSection ?? 'general'}
+    {(settingsSection !== undefined || url.pathname === '/settings') && <SettingsDialog initialSection={settingsSection ?? (url.searchParams.get('section') === 'connectors' ? 'connectors' : 'general')}
       value={data.prefs} notes={data.notes} requests={data.requests} loaded={prefsLoaded} loadError={error} refresh={reload}
       onClose={() => { setSettingsSection(undefined); if (url.pathname === '/settings') navigate('/'); }} />}
   </div>;

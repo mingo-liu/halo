@@ -22,6 +22,8 @@ import { GitHubConnector } from './github.ts';
 import { MAX_MEMORY_IMPORT_BYTES, memoryArchive, memoryImport } from '../../packages/contracts/data.ts';
 import { restoreWorkspace, stageWorkspace, WorkspaceRecoveryError } from './storage/data-files.ts';
 import { modelUpdate } from '../../packages/contracts/model.ts';
+import { githubCallbackPath } from './github-oauth.ts';
+import { githubInstalledPath, githubRegistrationPath } from './github-registration.ts';
 
 const clientDirectory = fileURLToPath(new URL('../../dist/web', import.meta.url));
 const routeId = z.object({ id });
@@ -39,8 +41,8 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   let github: GitHubConnector;
   async function openWorkspace() {
     const nextStore = new Store(join(config.dataDir, 'app.sqlite'));
-    const nextGitHub = new GitHubConnector(nextStore, config.dataDir);
     try {
+      const nextGitHub = new GitHubConnector(nextStore, config.dataDir, config.github, config.origin ?? `http://${config.host}:${config.port}`);
       const nextRuntime = await AgentRuntime.open(nextStore, config, {
         report(error, runId) {
           server.log.warn({ runId, errorType: error instanceof Error ? error.name : 'runtime_report' }, 'Agent runtime event');
@@ -91,11 +93,12 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   server.addHook('onRequest', async (request, reply) => {
     reply.header('x-content-type-options', 'nosniff');
     reply.header('referrer-policy', 'no-referrer');
-    reply.header('content-security-policy', "default-src 'self'; object-src 'none'; img-src 'self' data: blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    reply.header('content-security-policy', "default-src 'self'; object-src 'none'; img-src 'self' data: blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://github.com");
     const path = request.url.split('?')[0];
     if (!path?.startsWith('/api/')) return;
     reply.header('cache-control', 'no-store');
     if (maintenance) throw new HttpError(503, '正在导出或重置工作台，请稍后重试。');
+    if ([githubCallbackPath, githubRegistrationPath, githubInstalledPath].includes(path)) mutations.add(request.id);
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       const expectedOrigin = config.origin ?? `${request.protocol}://${request.host}`;
       const origin = request.headers.origin;
@@ -320,6 +323,43 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   server.get('/api/preferences', async () => store.getPreferences());
   server.put('/api/preferences', async (request) => store.setPreferences(preferences.parse(request.body)));
   server.get('/api/connectors/github', async () => github.status());
+  server.get('/api/connectors/github/oauth', async () => ({ configured: github.oauth !== undefined }));
+  server.post('/api/connectors/github/oauth', async (request, reply) => {
+    const origin = request.headers.origin ?? `${request.protocol}://${request.host}`;
+    if (github.registration.origin !== origin) {
+      throw new HttpError(400, '请使用配置的 Halo 地址连接 GitHub。');
+    }
+    const authorization = github.beginAuthorization();
+    const { cookie, ...body } = authorization;
+    return reply.header('set-cookie', cookie).send(body);
+  });
+  server.get(githubRegistrationPath, { logLevel: 'silent' }, async (request, reply) => {
+    try {
+      const installation = await github.completeRegistration(request.query, request.headers.cookie);
+      return reply.header('set-cookie', installation.cookie).code(303).redirect(installation.url);
+    } catch {
+      return reply.header('set-cookie', github.registration.cookie('', 0)).code(303).redirect('/settings?section=connectors&github=failed');
+    }
+  });
+  server.get(githubInstalledPath, { logLevel: 'silent' }, async (request, reply) => {
+    try {
+      const authorization = github.completeInstallation(request.query, request.headers.cookie);
+      return reply.header('set-cookie', [github.registration.cookie('', 0), authorization.cookie]).code(303).redirect(authorization.url);
+    } catch {
+      return reply.header('set-cookie', github.registration.cookie('', 0)).code(303).redirect('/settings?section=connectors&github=failed');
+    }
+  });
+  // Authorization codes and state must never appear in request logs.
+  server.get(githubCallbackPath, { logLevel: 'silent' }, async (request, reply) => {
+    let result = 'connected';
+    try { await github.completeAuthorization(request.query, request.headers.cookie); }
+    catch (error) {
+      result = error instanceof HttpError && error.statusCode === 403 ? 'denied'
+        : error instanceof HttpError && error.statusCode === 400 ? 'expired' : 'failed';
+    }
+    if (github.oauth) reply.header('set-cookie', github.oauth.cookie('', 0));
+    return reply.code(303).redirect(`/settings?section=connectors&github=${result}`);
+  });
   server.put('/api/connectors/github', async (request) => github.connect(request.body));
   server.post('/api/connectors/github/check', async () => github.check());
   server.delete('/api/connectors/github', async () => github.disconnect());

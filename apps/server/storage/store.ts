@@ -158,6 +158,9 @@ const schema = `
     id INTEGER PRIMARY KEY CHECK (id = 1), login TEXT NOT NULL, encryptedToken TEXT NOT NULL,
     checkedAt INTEGER NOT NULL, message TEXT NOT NULL
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS github_app (
+    id INTEGER PRIMARY KEY CHECK (id = 1), encryptedCredentials TEXT NOT NULL
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS permissions (
     id INTEGER PRIMARY KEY CHECK (id = 1), web TEXT NOT NULL, github TEXT NOT NULL, notes TEXT NOT NULL
   ) STRICT;
@@ -242,6 +245,12 @@ export class Store {
   }
 
   getGitHubConnection() { return this.#one(githubRow, 'SELECT * FROM github_connection WHERE id = 1'); }
+  getGitHubApp() {
+    return this.#one(z.object({ encryptedCredentials: z.string() }), 'SELECT encryptedCredentials FROM github_app WHERE id = 1')?.encryptedCredentials;
+  }
+  saveGitHubApp(encryptedCredentials: string) {
+    this.#db.prepare('INSERT INTO github_app VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET encryptedCredentials = excluded.encryptedCredentials').run(encryptedCredentials);
+  }
   saveGitHubConnection(value: z.infer<typeof githubRow>) {
     this.#db.prepare(`INSERT INTO github_connection VALUES (1, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET login = excluded.login, encryptedToken = excluded.encryptedToken,
