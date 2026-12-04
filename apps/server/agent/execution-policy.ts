@@ -28,11 +28,15 @@ export function replayPolicy(tool: string): 'safe' | 'unsafe' {
     case 'github_read':
     case 'reuse_operation':
     case 'create_report':
+    case 'remember':
+    case 'update_memory':
+    case 'forget_memory':
     case 'replace_note': return 'safe';
     default: return 'unsafe';
   }
 }
 
 export function hasSideEffect(tool: string): boolean {
-  return tool === 'subagent' || tool === 'create_report' || tool === 'replace_note' || replayPolicy(tool) === 'unsafe';
+  return tool === 'subagent' || tool === 'create_report' || tool === 'replace_note'
+    || tool === 'remember' || tool === 'update_memory' || tool === 'forget_memory' || replayPolicy(tool) === 'unsafe';
 }

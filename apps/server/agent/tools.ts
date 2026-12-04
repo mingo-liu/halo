@@ -12,6 +12,7 @@ import type { Store } from '../storage/store.ts';
 import { GitHubConnector } from '../github.ts';
 import { childToolNames, subagentTool } from './subagents.ts';
 import { hasSideEffect, replayPolicy } from './execution-policy.ts';
+import { WorkspaceMemory, workspaceDirectory } from './workspace-memory.ts';
 
 export const approvalSignal = defineSignal({ name: 'halo.approval', version: 1, schema: obj({ allowed: bool() }) });
 export const approvalKey = 'decision';
@@ -28,6 +29,7 @@ function result(text: string) {
 }
 
 export function haloTools(store: Store, config: Config, github = new GitHubConnector(store, config.dataDir)) {
+  const memory = new WorkspaceMemory(workspaceDirectory(), store);
   async function permitted<T>(group: AccessRequest['group'], taskId: number, action: () => Promise<T>): Promise<T> {
     if (store.getPermissions()[group] === 'deny') throw new HttpError(403, '权限中心已禁止此操作。');
     const value = await action();
@@ -169,14 +171,43 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
     },
   });
 
+  const remember = defineTool({
+    name: 'remember', replay: 'safe', executionMode: 'sequential',
+    description: 'Save one concise durable fact or decision to MEMORY.md only when the user explicitly requested it or confirmed your exact suggestion. Never save assumptions, credentials or temporary progress. Pass the version from the workspace context or latest memory result. Report the saved text after success.',
+    parameters: obj({ text: str({ minLength: 1, maxLength: 2000 }), version: str({ minLength: 64, maxLength: 64 }) }),
+    async execute({ text, version }, api) {
+      const run = currentRun(api.conversationId);
+      return result(store.toolReceipt(api.taskId) ?? memory.change({ taskId: api.taskId, runId: run.id, version, change: { action: 'remember', text } }));
+    },
+  });
+  const updateMemory = defineTool({
+    name: 'update_memory', replay: 'safe', executionMode: 'sequential',
+    description: 'Update one existing MEMORY.md entry by exact ID, only at the user’s request or after confirmation. Pass the current version. Preserve other entries and report the saved text. A conflict returns current entries and version for review before retrying.',
+    parameters: obj({ id: str({ minLength: 1, maxLength: 100 }), text: str({ minLength: 1, maxLength: 2000 }), version: str({ minLength: 64, maxLength: 64 }) }),
+    async execute({ id, text, version }, api) {
+      const run = currentRun(api.conversationId);
+      return result(store.toolReceipt(api.taskId) ?? memory.change({ taskId: api.taskId, runId: run.id, version, change: { action: 'update_memory', id, text } }));
+    },
+  });
+  const forgetMemory = defineTool({
+    name: 'forget_memory', replay: 'safe', executionMode: 'sequential',
+    description: 'Remove one MEMORY.md entry by exact ID only at the user’s request. Pass the current version. Confirm removal after success. Never automatically recreate a forgotten entry from conversation history.',
+    parameters: obj({ id: str({ minLength: 1, maxLength: 100 }), version: str({ minLength: 64, maxLength: 64 }) }),
+    async execute({ id, version }, api) {
+      const run = currentRun(api.conversationId);
+      return result(store.toolReceipt(api.taskId) ?? memory.change({ taskId: api.taskId, runId: run.id, version, change: { action: 'forget_memory', id } }));
+    },
+  });
+
   return defineExtension({
     name: 'halo',
-    tools: [subagentTool(store, currentRun), search, read, readAttachment, analyzePdf, report, replace, githubRead, reuse],
+    tools: [subagentTool(store, currentRun), search, read, readAttachment, analyzePdf, report, replace, githubRead, reuse, remember, updateMemory, forgetMemory],
     hooks: [hook(ToolTask, {
       beforeTool(call, api) {
         if (store.toolReceipt(api.taskId) !== undefined) return undefined;
         const run = currentRun(api.conversationId);
         if (store.subagentForRun(run.id) && !childToolNames.has(call.name)) return { block: '子代理无权执行此工具。' };
+        if (['remember', 'update_memory', 'forget_memory'].includes(call.name) && (run.trigger !== 'manual' || run.scheduleId !== null)) return { block: '计划任务无权修改长期记忆。' };
         if (!store.reserveTool(run.id, api.taskId)) return { block: '本任务的工具调用预算已用完。' };
         if (store.operationsForRun(run.id).some((entry) => entry.replay === 'unsafe' && entry.status === 'uncertain')) {
           return { block: '先前操作的结果不确定，请核实后手动重新发起任务。' };

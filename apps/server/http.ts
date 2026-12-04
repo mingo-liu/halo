@@ -21,6 +21,8 @@ import { currentModelInfo, modelProvider } from './models/provider.ts';
 import { GitHubConnector } from './github.ts';
 import { MAX_MEMORY_IMPORT_BYTES, memoryArchive, memoryImport } from '../../packages/contracts/data.ts';
 import { restoreWorkspace, stageWorkspace, WorkspaceRecoveryError } from './storage/data-files.ts';
+import { workspaceFileName, workspaceFileUpdate } from '../../packages/contracts/workspace.ts';
+import { contentHash, memoryEntries, readWorkspaceFile, replaceWorkspaceFile, workspaceDirectory } from './agent/workspace-memory.ts';
 import { modelUpdate } from '../../packages/contracts/model.ts';
 import { githubCallbackPath } from './github-oauth.ts';
 import { githubInstalledPath, githubRegistrationPath } from './github-registration.ts';
@@ -147,6 +149,21 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     return currentModelInfo(config, input.reasoning);
   });
 
+  server.get('/api/workspace-files/:name', async (request) => {
+    const { name } = z.object({ name: workspaceFileName }).parse(request.params);
+    const content = readWorkspaceFile(workspaceDirectory(), name);
+    return { name, content, version: contentHash(content) };
+  });
+  server.put('/api/workspace-files/:name', { bodyLimit: 200 * 1024 }, async (request) => {
+    const { name } = z.object({ name: workspaceFileName }).parse(request.params);
+    const input = workspaceFileUpdate.parse(request.body);
+    if (name === 'MEMORY.md') {
+      try { memoryEntries(input.content); }
+      catch { throw new HttpError(400, '记忆条目标记无效或编号重复，请保留完整的条目注释。'); }
+    }
+    replaceWorkspaceFile(workspaceDirectory(), name, input.content, input.version);
+    return { name, content: input.content, version: contentHash(input.content) };
+  });
 
   server.get('/api/threads', async () => store.listThreads());
   server.get('/api/threads/main', async () => store.getMainThread());

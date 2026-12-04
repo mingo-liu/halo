@@ -569,7 +569,7 @@ html:has(.workspace), .sidebar-history, .main-content { scrollbar-width: none; }
 .settings-header h2 { font-size: 1.45rem; font-weight: 600; line-height: 1.5; }
 .settings-close { display: grid; place-items: center; flex-shrink: 0; width: 2.6rem; height: 2.6rem; padding: 0; border: 0; border-radius: 50%; background: var(--surface); box-shadow: 0 3px 18px #0001; }
 .settings-close:hover { background: var(--hover); }
-.settings-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 1.25rem 1.25rem; scrollbar-width: thin; }
+.settings-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 1.25rem 1.25rem; scrollbar-width: thin; scrollbar-gutter: stable; }
 .settings-section + .settings-section { margin-top: 1rem; }
 .settings-section > h3 { margin-bottom: .4rem; font-size: .9rem; font-weight: 600; color: var(--muted); }
 .settings-card { border-radius: 1rem; background: var(--hover); }
@@ -622,6 +622,22 @@ html:has(.workspace), .sidebar-history, .main-content { scrollbar-width: none; }
 .settings-note-title { flex: 1; min-width: 0; }
 .settings-note > .markdown { margin-top: 1rem; }
 .settings-note > .button { margin-top: .75rem; }
+.workspace-file-editor { display: grid; gap: .6rem; padding-block: .5rem 1.25rem; min-inline-size: 0; }
+.settings-dialog.settings-dialog-expanded { width: min(60rem, calc(100dvw - 1rem)); height: min(46rem, calc(100dvh - 2rem)); }
+.settings-dialog-expanded .settings-layout { grid-template-columns: minmax(0, 1fr); }
+.settings-dialog-expanded .settings-sidebar, .workspace-file-editor[hidden] { display: none; }
+.workspace-file-editor + .workspace-file-editor { padding-block-start: 1.25rem; border-block-start: 1px solid var(--line); }
+.workspace-file-editor.workspace-file-editor-expanded { padding-block-start: .5rem; border-block-start: 0; }
+.workspace-file-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; }
+.workspace-file-heading .button { font-size: .8rem; }
+.workspace-file-editor h3 { font-size: 1rem; font-weight: 600; }
+.workspace-file-editor > p, .workspace-file-editor > label { font-size: .85rem; line-height: 1.6; }
+.workspace-file-editor > textarea { inline-size: 100%; min-block-size: 10rem; padding: .75rem; border: 1px solid var(--control-line); border-radius: .65rem; background: var(--surface); font-family: ui-monospace, monospace; font-size: 1rem; line-height: 1.6; resize: vertical; }
+.workspace-file-editor-expanded > textarea { min-block-size: min(50dvh, 24rem); }
+.workspace-file-editor > textarea[aria-invalid=true] { border-color: light-dark(#b23641, #ffb3b8); }
+.workspace-file-latest { font-size: .85rem; }
+.workspace-file-latest pre { max-block-size: 15rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: .75rem; border: 1px solid var(--line); border-radius: .65rem; }
+@media (pointer: coarse) { .settings-dialog .workspace-file-editor .button { min-block-size: 3rem; } }
 @media (max-width: 700px) {
   .settings-dialog { width: calc(100dvw - 1rem); height: min(32rem, calc(100dvh - 2rem)); border-radius: 1.25rem; }
   .settings-layout { grid-template-columns: 4rem minmax(0, 1fr); }

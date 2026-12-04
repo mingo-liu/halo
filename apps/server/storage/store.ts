@@ -13,6 +13,7 @@ import type { ParsedFile } from '../attachments/attachments.ts';
 import { documentContent } from '../attachments/attachments.ts';
 import { dataSummary, memoryArchive, memoryImportResult } from '../../../packages/contracts/data.ts';
 import { EXECUTION_BUDGET_MS, MAX_RETRIES, retryDelay } from '../agent/execution-policy.ts';
+import { contextSnapshot, memoryWrite } from '../agent/workspace-memory.ts';
 import { modelUpdate } from '../../../packages/contracts/model.ts';
 
 const active = "('queued', 'running', 'retry_wait', 'waiting_approval')";
@@ -71,6 +72,15 @@ type RunDraft = {
 const schema = `
   CREATE TABLE IF NOT EXISTS model_settings (
     id TEXT PRIMARY KEY, reasoning TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS workspace_snapshots (
+    runId TEXT PRIMARY KEY REFERENCES runs(id), snapshot TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS memory_writes (
+    taskId INTEGER PRIMARY KEY, runId TEXT NOT NULL REFERENCES runs(id), data TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS memory_records (
+    id TEXT PRIMARY KEY, sourceRunId TEXT NOT NULL, contentHash TEXT NOT NULL, forgotten INTEGER NOT NULL, updatedAt INTEGER NOT NULL
   ) STRICT;
   CREATE TABLE IF NOT EXISTS threads (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, createdAt INTEGER NOT NULL,
@@ -242,6 +252,51 @@ export class Store {
   setModelReasoning(value: z.infer<typeof modelUpdate>) {
     this.#db.prepare(`INSERT INTO model_settings VALUES (?, ?)
       ON CONFLICT(id) DO UPDATE SET reasoning = excluded.reasoning`).run(value.id, value.reasoning);
+  }
+
+  workspaceSnapshot(runId: string, load: () => z.infer<typeof contextSnapshot>) {
+    return this.#transaction(() => {
+      const existing = this.#one(z.object({ snapshot: z.string() }), 'SELECT snapshot FROM workspace_snapshots WHERE runId = ?', runId);
+      if (existing) return contextSnapshot.parse(JSON.parse(existing.snapshot));
+      const snapshot = contextSnapshot.parse(load());
+      this.#db.prepare('INSERT INTO workspace_snapshots VALUES (?, ?)').run(runId, JSON.stringify(snapshot));
+      return snapshot;
+    });
+  }
+  getMemoryWrite(taskId: number) {
+    const row = this.#one(z.object({ data: z.string() }), 'SELECT data FROM memory_writes WHERE taskId = ?', taskId);
+    return row ? memoryWrite.parse(JSON.parse(row.data)) : undefined;
+  }
+  pendingMemoryWrites() {
+    return this.#all(z.object({ data: z.string() }), "SELECT data FROM memory_writes WHERE json_extract(data, '$.state') = 'pending'")
+      .map(({ data }) => memoryWrite.parse(JSON.parse(data)));
+  }
+  prepareMemoryWrite(input: z.infer<typeof memoryWrite>) {
+    this.#db.prepare('INSERT INTO memory_writes VALUES (?, ?, ?)').run(input.taskId, input.runId, JSON.stringify(memoryWrite.parse(input)));
+  }
+  markMemoryUncertain(taskId: number) {
+    this.#transaction(() => {
+      const item = required(this.getMemoryWrite(taskId));
+      this.#db.prepare('UPDATE memory_writes SET data = ? WHERE taskId = ?').run(JSON.stringify({ ...item, state: 'uncertain' }), taskId);
+      this.#db.prepare("UPDATE tool_operations SET status = 'uncertain', replay = 'unsafe' WHERE taskId = ?").run(taskId);
+    });
+  }
+  completeMemoryWrite(taskId: number) {
+    return this.#transaction(() => {
+      const item = required(this.getMemoryWrite(taskId));
+      const previous = this.toolReceipt(taskId);
+      if (previous !== undefined) return previous;
+      this.#db.prepare('UPDATE memory_writes SET data = ? WHERE taskId = ?').run(JSON.stringify({ ...item, state: 'completed' }), taskId);
+      this.#db.prepare(`INSERT INTO memory_records VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET sourceRunId = excluded.sourceRunId, contentHash = excluded.contentHash,
+        forgotten = excluded.forgotten, updatedAt = excluded.updatedAt`)
+        .run(item.entryId, item.runId, item.contentHash, Number(item.action === 'forget_memory'), Date.now());
+      return this.#recordToolReceipt(taskId, item.result);
+    });
+  }
+  recordMemoryNoop(taskId: number, result: string) { return this.#transaction(() => this.#recordToolReceipt(taskId, result)); }
+  forgottenMemories() {
+    return this.#all(z.object({ id: z.string(), sourceRunId: z.string(), contentHash: z.string() }), 'SELECT id, sourceRunId, contentHash FROM memory_records WHERE forgotten = 1');
   }
 
   getGitHubConnection() { return this.#one(githubRow, 'SELECT * FROM github_connection WHERE id = 1'); }
@@ -435,6 +490,8 @@ export class Store {
     this.#db.prepare(`DELETE FROM tool_receipts WHERE taskId IN (SELECT taskId FROM tool_budget WHERE runId IN (${runs})
       UNION SELECT taskId FROM tool_operations WHERE runId IN (${runs}))`).run(id, id);
     this.#db.prepare(`DELETE FROM tool_budget WHERE runId IN (${runs})`).run(id);
+    this.#db.prepare(`DELETE FROM workspace_snapshots WHERE runId IN (${runs})`).run(id);
+    this.#db.prepare(`DELETE FROM memory_writes WHERE runId IN (${runs})`).run(id);
     this.#db.prepare(`DELETE FROM tool_operations WHERE runId IN (${runs})`).run(id);
     this.#db.prepare(`DELETE FROM attachments WHERE runId IN (${runs})`).run(id);
     this.#db.prepare(`DELETE FROM run_inputs WHERE runId IN (${runs})`).run(id);

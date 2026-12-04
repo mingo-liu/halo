@@ -24,7 +24,7 @@ export function AppearanceSettings() {
     setValue(next);
     try {
       localStorage.setItem(appearanceKey, JSON.stringify(next));
-      setStatus('已保存');
+      setStatus('');
     } catch { setStatus('外观已应用，但浏览器禁止保存，刷新后会恢复默认。'); }
   }
   return <section className="settings-section" aria-labelledby="appearance-heading">
@@ -45,6 +45,6 @@ export function AppearanceSettings() {
         </fieldset>
       </div>
     </div>
-    <p className={status === '已保存' ? 'sr-only' : 'live-status'} role="status">{t(status)}</p>
+    <p className="live-status" role="status">{t(status)}</p>
   </section>;
 }

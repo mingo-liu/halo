@@ -10,7 +10,7 @@ const authorizationMessages: Record<string, string> = {
   denied: 'GitHub 授权已取消。', expired: 'GitHub 授权已过期或校验失败，请重新连接。', failed: 'GitHub 授权失败，请重新连接。',
 };
 
-export function GitHubSettings({ navigationBlocked = false }: { navigationBlocked?: boolean }) {
+export function GitHubSettings({ beforeConnect }: { beforeConnect: () => Promise<boolean> }) {
   const [connection, setConnection] = useState<GitHubConnection>();
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -32,7 +32,7 @@ export function GitHubSettings({ navigationBlocked = false }: { navigationBlocke
   }, []);
   const connected = connection?.status === 'connected';
   async function changeConnection() {
-    if (busy || loading || (!connected && navigationBlocked)) return;
+    if (busy || loading) return;
     setBusy(true);
     setError('');
     try {
@@ -40,6 +40,7 @@ export function GitHubSettings({ navigationBlocked = false }: { navigationBlocke
         setConnection(await api('/connectors/github', githubConnection, { method: 'DELETE' }));
         setBusy(false);
       } else {
+        if (!await beforeConnect()) { setBusy(false); return; }
         const authorization = await api('/connectors/github/oauth', githubAuthorization, { method: 'POST' });
         if (authorization.kind === 'registration') {
           const form = document.createElement('form');
@@ -62,13 +63,12 @@ export function GitHubSettings({ navigationBlocked = false }: { navigationBlocke
         <div className="settings-connection-actions">
           {connection && connection.status !== 'disconnected' && <span className="muted settings-connection-account" title={connection.status === 'connected' ? connection.login : undefined}>{connection.status === 'connected' ? connection.login : t('连接异常')}</span>}
           <button type="button" className={`button ${connected ? 'subtle settings-danger' : 'primary'}`}
-            disabled={loading || busy || (!connected && navigationBlocked)} aria-busy={busy} onClick={() => void changeConnection()}>
+            disabled={loading || busy} aria-busy={busy} onClick={() => void changeConnection()}>
             {t(label)}
           </button>
         </div>
       </div>
     </div>
-    {!connected && navigationBlocked && <p role="status">{t('请先保存或撤销人格与记忆中的修改，再连接 GitHub。')}</p>}
     <Notice error={error || (connection?.status === 'error' ? connection.message : '')} />
   </section>;
 }
