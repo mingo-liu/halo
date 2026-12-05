@@ -39,6 +39,8 @@ export function PermissionSettings({ ref, requests, refresh, onUnsavedChange }: 
       <div className="settings-card">
         <label className="settings-row">{t('公开搜索')}<select name="web" defaultValue={value.web}><option value="allow">{t('允许')}</option><option value="ask">{t('每次询问')}</option><option value="deny">{t('禁止')}</option></select></label>
         <label className="settings-row">{t('GitHub 读取')}<select name="github" defaultValue={value.github}><option value="ask">{t('每次询问')}</option><option value="allow">{t('允许')}</option><option value="deny">{t('禁止')}</option></select></label>
+        <label className="settings-row">{t('Gmail 读取')}<select name="gmail" defaultValue={value.gmail}><option value="ask">{t('每次询问')}</option><option value="allow">{t('允许')}</option><option value="deny">{t('禁止')}</option></select></label>
+        <label className="settings-row">{t('Google Calendar 读取')}<select name="calendar" defaultValue={value.calendar}><option value="ask">{t('每次询问')}</option><option value="allow">{t('允许')}</option><option value="deny">{t('禁止')}</option></select></label>
         <label className="settings-row">{t('覆盖笔记')}<select name="notes" defaultValue={value.notes}><option value="ask">{t('每次审批')}</option><option value="deny">{t('禁止')}</option></select></label>
       </div>
     </form>}

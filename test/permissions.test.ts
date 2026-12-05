@@ -13,7 +13,7 @@ import { Store } from '../apps/server/storage/store.ts';
 test('permission requests enforce expiry, cancellation, revocation and conversation deletion', () => {
   const store = new Store(':memory:');
   try {
-    assert.deepEqual(store.getPermissions(), { web: 'allow', github: 'ask', notes: 'ask' });
+    assert.deepEqual(store.getPermissions(), { web: 'allow', github: 'ask', gmail: 'ask', calendar: 'ask', notes: 'ask' });
     const item = store.createRun({ prompt: '读取仓库', requestKey: randomUUID(), trigger: 'manual' });
     store.markDispatched(item.id, 1);
     const draft = { runId: item.id, group: 'github', tool: 'github_read', scope: '{"resource":"repositories"}', digest: 'exact-arguments-and-connection', expiresAt: Date.now() + 60_000 } satisfies Omit<Parameters<Store['createAccessRequest']>[0], 'taskId'>;

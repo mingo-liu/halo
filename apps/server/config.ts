@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { z } from 'zod';
 import { githubCallbackPath, githubOAuthConfig } from './github-oauth.ts';
+import { googleCallbackPath, googleOAuthConfig } from './google-oauth.ts';
 
 const schema = z.object({
   HALO_DATA_DIR: z.string().default('data'),
@@ -14,6 +15,8 @@ const schema = z.object({
   OPENAI_API_KEY: z.string().transform((value) => value.trim() || undefined).optional(),
   OPENAI_BASE_URL: z.string().transform((value) => value.trim() || undefined).optional(),
   HALO_MAX_ACTIVE_RUNS: z.coerce.number().int().min(1).max(8).default(2),
+  GOOGLE_CLIENT_ID: z.string().trim().transform((value) => value || undefined).optional(),
+  GOOGLE_CLIENT_SECRET: z.string().trim().transform((value) => value || undefined).optional(),
   GITHUB_CLIENT_ID: z.string().trim().transform((value) => value || undefined).optional(),
   GITHUB_CLIENT_SECRET: z.string().trim().transform((value) => value || undefined).optional(),
 });
@@ -30,7 +33,12 @@ export function readConfig(env: NodeJS.ProcessEnv) {
     clientId: value.GITHUB_CLIENT_ID, clientSecret: value.GITHUB_CLIENT_SECRET,
     callbackUrl: `${value.HALO_ORIGIN ?? `http://${value.HALO_HOST}:${value.HALO_PORT}`}${githubCallbackPath}`,
   }) : undefined;
+  const google = value.GOOGLE_CLIENT_ID || value.GOOGLE_CLIENT_SECRET ? googleOAuthConfig.parse({
+    clientId: value.GOOGLE_CLIENT_ID, clientSecret: value.GOOGLE_CLIENT_SECRET,
+    callbackUrl: `${value.HALO_ORIGIN ?? `http://${value.HALO_HOST}:${value.HALO_PORT}`}${googleCallbackPath}`,
+  }) : undefined;
   const common = {
+    ...(google ? { google } : {}),
     ...(github ? { github } : {}),
     dataDir: resolve(value.HALO_DATA_DIR),
     host: value.HALO_HOST,

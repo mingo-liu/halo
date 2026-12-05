@@ -14,6 +14,8 @@ export const statusNames: Record<RunStatus, string> = {
 export const toolNames: Record<string, string> = {
   subagent: '安排子代理任务',
   github_read: '读取 GitHub 仓库与 Issue',
+  gmail_read: '读取 Gmail 邮件',
+  google_calendar_read: '读取 Google Calendar 日程',
   read_attachment: '读取上传的文件',
   analyze_pdf: '分析 PDF 页面与图表',
   reuse_operation: '读取已完成操作的结果',

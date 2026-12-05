@@ -6,7 +6,7 @@ import {
   accessRequest, approval, artifact, attachment, executionAttempt, inboxItem, isTerminal, note, operation, permissions, preferences, run, schedule, source, subagent, thread,
 } from '../../../packages/contracts/index.ts';
 import type { Artifact, Preferences, Run, RunStatus, Schedule, ScheduleInput, Source, ThreadUpdate } from '../../../packages/contracts/index.ts';
-import type { AccessRequest, Permissions } from '../../../packages/contracts/index.ts';
+import type { AccessRequest } from '../../../packages/contracts/index.ts';
 import { HttpError, required } from '../errors.ts';
 import { nextOccurrence } from '../schedules.ts';
 import type { ParsedFile } from '../attachments/attachments.ts';
@@ -14,6 +14,7 @@ import { documentContent } from '../attachments/attachments.ts';
 import { dataSummary, memoryArchive, memoryImportResult } from '../../../packages/contracts/data.ts';
 import { EXECUTION_BUDGET_MS, MAX_RETRIES, retryDelay } from '../agent/execution-policy.ts';
 import { contextSnapshot, memoryWrite } from '../agent/workspace-memory.ts';
+import type { GoogleService } from '../../../packages/contracts/google.ts';
 import { modelUpdate } from '../../../packages/contracts/model.ts';
 
 const active = "('queued', 'running', 'retry_wait', 'waiting_approval')";
@@ -52,6 +53,11 @@ const subagentRow = subagent.omit({ status: true, delivered: true }).extend({
 export type StoredSubagent = z.infer<typeof subagentRow>;
 const receipt = z.object({ result: z.string() });
 const githubRow = z.object({ login: z.string(), encryptedToken: z.string(), checkedAt: z.number(), message: z.string() });
+const googleServiceState = z.object({ revision: z.uuid(), checkedAt: z.number(), message: z.string() });
+const googleServices = z.object({ gmail: googleServiceState.nullable(), calendar: googleServiceState.nullable() });
+const googleRow = z.object({ subject: z.string().min(1), email: z.email(), encryptedCredential: z.string(),
+  services: z.string().transform((value) => googleServices.parse(JSON.parse(value))),
+});
 const accessRow = accessRequest.extend({ taskId: z.number(), digest: z.string(), signalPending: sqlBoolean });
 export type StoredRun = z.infer<typeof runRow>;
 export type StoredInput = z.infer<typeof inputRow>;
@@ -171,13 +177,17 @@ const schema = `
   CREATE TABLE IF NOT EXISTS github_app (
     id INTEGER PRIMARY KEY CHECK (id = 1), encryptedCredentials TEXT NOT NULL
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS google_connection (
+    id INTEGER PRIMARY KEY CHECK (id = 1), subject TEXT NOT NULL, email TEXT NOT NULL,
+    encryptedCredential TEXT NOT NULL, services TEXT NOT NULL
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS permissions (
     id INTEGER PRIMARY KEY CHECK (id = 1), web TEXT NOT NULL, github TEXT NOT NULL, notes TEXT NOT NULL
   ) STRICT;
   CREATE TABLE IF NOT EXISTS memory_imports (
     requestKey TEXT PRIMARY KEY, digest TEXT NOT NULL, notes INTEGER NOT NULL, preferences INTEGER NOT NULL
   ) STRICT;
-  INSERT OR IGNORE INTO permissions VALUES (1, 'allow', 'ask', 'ask');
+  INSERT OR IGNORE INTO permissions (id, web, github, notes) VALUES (1, 'allow', 'ask', 'ask');
   CREATE TABLE IF NOT EXISTS access_requests (
     id TEXT PRIMARY KEY, runId TEXT NOT NULL REFERENCES runs(id), taskId INTEGER NOT NULL UNIQUE,
     "group" TEXT NOT NULL, tool TEXT NOT NULL, scope TEXT NOT NULL, digest TEXT NOT NULL,
@@ -194,6 +204,10 @@ export class Store {
     this.#db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
     this.#transaction(() => {
       this.#db.exec(schema);
+      const permissionColumns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(permissions)').all());
+      for (const name of ['gmail', 'calendar']) {
+        if (!permissionColumns.some((column) => column.name === name)) this.#db.exec(`ALTER TABLE permissions ADD COLUMN ${name} TEXT NOT NULL DEFAULT 'ask'`);
+      }
       const runColumns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(runs)').all());
       for (const [name, definition] of [['revision', 'INTEGER NOT NULL DEFAULT 0'], ['appliedRevision', 'INTEGER NOT NULL DEFAULT 0'], ['attemptId', 'INTEGER'],
         ['retryCount', 'INTEGER NOT NULL DEFAULT 0'], ['maxRetries', `INTEGER NOT NULL DEFAULT ${MAX_RETRIES}`],
@@ -314,6 +328,22 @@ export class Store {
   }
   deleteGitHubConnection() { this.#db.prepare('DELETE FROM github_connection').run(); }
 
+  getGoogleConnection() { return this.#one(googleRow, 'SELECT * FROM google_connection WHERE id = 1'); }
+  saveGoogleConnection(value: z.infer<typeof googleRow>, invalidatedService?: GoogleService) {
+    this.#transaction(() => {
+      this.#db.prepare(`INSERT INTO google_connection VALUES (1, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET subject = excluded.subject, email = excluded.email,
+        encryptedCredential = excluded.encryptedCredential, services = excluded.services`)
+        .run(value.subject, value.email, value.encryptedCredential, JSON.stringify(value.services));
+      if (invalidatedService) this.#invalidateGoogleAccess(invalidatedService);
+    });
+  }
+  #invalidateGoogleAccess(service: GoogleService) {
+    this.#db.prepare(`UPDATE access_requests SET status = 'cancelled', signalPending = 1
+      WHERE "group" = ? AND status IN ('pending', 'approved')`).run(service);
+  }
+  deleteGoogleConnection() { this.#db.prepare('DELETE FROM google_connection').run(); }
+
   dataSummary() {
     return dataSummary.parse(this.#db.prepare(`SELECT
       (SELECT count(*) FROM threads) AS threads, (SELECT count(*) FROM runs) AS runs,
@@ -369,11 +399,12 @@ export class Store {
     }
   }
 
-  getPermissions() { return permissions.parse(this.#db.prepare('SELECT web, github, notes FROM permissions WHERE id = 1').get()); }
-  setPermissions(value: Permissions) {
+  getPermissions() { return permissions.parse(this.#db.prepare('SELECT web, github, notes, gmail, calendar FROM permissions WHERE id = 1').get()); }
+  setPermissions(input: z.input<typeof permissions>) {
+    const value = permissions.parse({ ...this.getPermissions(), ...input });
     return this.#transaction(() => {
-      this.#db.prepare('UPDATE permissions SET web = ?, github = ?, notes = ? WHERE id = 1').run(value.web, value.github, value.notes);
-      for (const group of ['web', 'github'] satisfies AccessRequest['group'][]) {
+      this.#db.prepare('UPDATE permissions SET web = ?, github = ?, notes = ?, gmail = ?, calendar = ? WHERE id = 1').run(value.web, value.github, value.notes, value.gmail, value.calendar);
+      for (const group of ['web', 'github', 'gmail', 'calendar'] satisfies AccessRequest['group'][]) {
         if (value[group] === 'deny') this.#db.prepare(`UPDATE access_requests SET status = 'rejected', signalPending = 1 WHERE "group" = ? AND status IN ('pending', 'approved')`).run(group);
       }
       if (value.notes === 'deny') this.#db.prepare("UPDATE approvals SET status = 'rejected', signalPending = 1 WHERE status IN ('pending', 'approved')").run();

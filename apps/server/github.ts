@@ -1,10 +1,8 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { z } from 'zod';
 import { githubRead, githubToken } from '../../packages/contracts/index.ts';
 import type { GitHubConnection } from '../../packages/contracts/index.ts';
 import { HttpError, required } from './errors.ts';
+import { ConnectorCredentials } from './connector-credentials.ts';
 import type { Store } from './storage/store.ts';
 import { GitHubOAuth, refreshableCredential } from './github-oauth.ts';
 import type { GitHubOAuthConfig } from './github-oauth.ts';
@@ -13,11 +11,10 @@ import { GitHubRegistration, registeredGitHubApp } from './github-registration.t
 const user = z.object({ login: z.string().min(1) });
 const repository = z.object({ full_name: z.string(), description: z.string().nullable(), private: z.boolean(), html_url: z.url() });
 const issue = z.object({ number: z.number().int(), title: z.string(), state: z.string(), html_url: z.url(), body: z.string().nullable().optional(), pull_request: z.unknown().optional() });
-const sealed = z.object({ iv: z.string(), tag: z.string(), data: z.string() });
 
 export class GitHubConnector {
   readonly #store: Store;
-  readonly #keyPath: string;
+  readonly #credentials: ConnectorCredentials;
   #oauth: GitHubOAuth | undefined;
   readonly registration: GitHubRegistration;
   #app: z.infer<typeof registeredGitHubApp> | undefined;
@@ -26,9 +23,9 @@ export class GitHubConnector {
 
   constructor(store: Store, dataDir: string, oauth?: GitHubOAuthConfig, origin = 'http://127.0.0.1:8788') {
     this.#store = store;
-    this.#keyPath = join(dataDir, 'connector.key');
+    this.#credentials = new ConnectorCredentials(dataDir);
     const saved = !oauth ? store.getGitHubApp() : undefined;
-    this.#app = saved ? registeredGitHubApp.parse(JSON.parse(this.#decrypt(saved))) : undefined;
+    this.#app = saved ? registeredGitHubApp.parse(JSON.parse(this.#credentials.decrypt(saved))) : undefined;
     const configured = oauth ?? this.#app;
     this.#oauth = configured ? new GitHubOAuth(configured) : undefined;
     this.registration = new GitHubRegistration(configured ? new URL(configured.callbackUrl).origin : origin);
@@ -40,32 +37,6 @@ export class GitHubConnector {
     const saved = this.#store.getGitHubConnection();
     return saved ? { status: saved.message ? 'error' : 'connected', login: saved.login, checkedAt: saved.checkedAt, message: saved.message }
       : { status: 'disconnected' };
-  }
-
-  #key(create: boolean): Buffer {
-    if (create && !existsSync(this.#keyPath)) writeFileSync(this.#keyPath, randomBytes(32), { flag: 'wx', mode: 0o600 });
-    try {
-      const key = readFileSync(this.#keyPath);
-      if (key.length === 32) return key;
-    } catch {}
-    throw new HttpError(503, '无法读取连接密钥，请恢复 connector.key 或重新连接 GitHub。');
-  }
-
-  #encrypt(token: string): string {
-    const iv = randomBytes(12);
-    const cipher = createCipheriv('aes-256-gcm', this.#key(true), iv);
-    const data = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()]);
-    return JSON.stringify({ iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: data.toString('base64') });
-  }
-
-  #decrypt(value: string): string {
-    const key = this.#key(false);
-    try {
-      const parsed = sealed.parse(JSON.parse(value));
-      const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(parsed.iv, 'base64'));
-      decipher.setAuthTag(Buffer.from(parsed.tag, 'base64'));
-      return Buffer.concat([decipher.update(Buffer.from(parsed.data, 'base64')), decipher.final()]).toString('utf8');
-    } catch { throw new HttpError(503, '连接凭据无法解密，请重新连接 GitHub。'); }
   }
 
   async #request<T>(path: string, token: string, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
@@ -97,7 +68,7 @@ export class GitHubConnector {
     const generation = ++this.#generation;
     const account = await this.#request('/user', token, user);
     if (generation !== this.#generation) throw new HttpError(409, '连接操作已被新的操作取代。');
-    this.#store.saveGitHubConnection({ login: account.login, encryptedToken: this.#encrypt(token), checkedAt: Date.now(), message: '' });
+    this.#store.saveGitHubConnection({ login: account.login, encryptedToken: this.#credentials.encrypt(token), checkedAt: Date.now(), message: '' });
     return this.status();
   }
 
@@ -111,7 +82,7 @@ export class GitHubConnector {
   async completeRegistration(query: unknown, cookies: string | undefined) {
     const { app, generation } = await this.registration.complete(query, cookies);
     if (this.oauth || generation !== this.#generation) throw new HttpError(409, '连接操作已被新的操作取代。');
-    this.#store.saveGitHubApp(this.#encrypt(JSON.stringify(app)));
+    this.#store.saveGitHubApp(this.#credentials.encrypt(JSON.stringify(app)));
     this.#app = app;
     this.#oauth = new GitHubOAuth(app);
     return this.registration.install(app.slug, generation);
@@ -121,7 +92,7 @@ export class GitHubConnector {
     const generation = this.registration.installed(query, cookies);
     if (!this.oauth || !this.#app || generation !== this.#generation) throw new HttpError(409, '连接操作已被新的操作取代。');
     const app = { ...this.#app, installed: true };
-    this.#store.saveGitHubApp(this.#encrypt(JSON.stringify(app)));
+    this.#store.saveGitHubApp(this.#credentials.encrypt(JSON.stringify(app)));
     this.#app = app;
     return this.oauth.begin(generation);
   }
@@ -134,7 +105,7 @@ export class GitHubConnector {
     const account = await this.#request('/user', token, user);
     if (generation !== this.#generation) throw new HttpError(409, '连接操作已被新的操作取代。');
     this.#store.saveGitHubConnection({ login: account.login,
-      encryptedToken: this.#encrypt(typeof credential === 'string' ? credential : JSON.stringify(credential)), checkedAt: Date.now(), message: '' });
+      encryptedToken: this.#credentials.encrypt(typeof credential === 'string' ? credential : JSON.stringify(credential)), checkedAt: Date.now(), message: '' });
   }
 
   disconnect(): GitHubConnection {
@@ -149,7 +120,7 @@ export class GitHubConnector {
       const encryptedToken = await this.#currentToken(saved.encryptedToken);
       saved = { ...saved, encryptedToken };
       if (this.#store.getGitHubConnection()?.encryptedToken !== encryptedToken) throw new HttpError(409, 'GitHub 连接已更改，请重试。');
-      const decrypted = this.#decrypt(encryptedToken);
+      const decrypted = this.#credentials.decrypt(encryptedToken);
       const token = decrypted.startsWith('{') ? refreshableCredential.parse(JSON.parse(decrypted)).accessToken : decrypted;
       const result = await read(token);
       if (this.#store.getGitHubConnection()?.encryptedToken !== saved.encryptedToken) throw new HttpError(409, 'GitHub 连接已更改，请重试。');
@@ -164,7 +135,7 @@ export class GitHubConnector {
   }
 
   async #currentToken(encryptedToken: string): Promise<string> {
-    const decrypted = this.#decrypt(encryptedToken);
+    const decrypted = this.#credentials.decrypt(encryptedToken);
     if (!decrypted.startsWith('{')) return encryptedToken;
     const credential = refreshableCredential.parse(JSON.parse(decrypted));
     if (credential.expiresAt > Date.now() + 60_000) return encryptedToken;
@@ -180,7 +151,7 @@ export class GitHubConnector {
     const next = await this.oauth.exchange({ grant_type: 'refresh_token', refresh_token: credential.refreshToken });
     const saved = this.#store.getGitHubConnection();
     if (saved?.encryptedToken !== encryptedToken) throw new HttpError(409, 'GitHub 连接已更改，请重试。');
-    const encrypted = this.#encrypt(typeof next === 'string' ? next : JSON.stringify(next));
+    const encrypted = this.#credentials.encrypt(typeof next === 'string' ? next : JSON.stringify(next));
     this.#store.saveGitHubConnection({ ...saved, encryptedToken: encrypted, checkedAt: Date.now(), message: '' });
     return encrypted;
   }

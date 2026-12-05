@@ -19,6 +19,9 @@ import { Store } from './storage/store.ts';
 import { parseFiles } from './attachments/attachments.ts';
 import { currentModelInfo, modelProvider } from './models/provider.ts';
 import { GitHubConnector } from './github.ts';
+import { GoogleConnector, googleOAuthNotConfigured } from './google.ts';
+import { googleCallbackPath } from './google-oauth.ts';
+import { googleOAuthState, googleService } from '../../packages/contracts/google.ts';
 import { MAX_MEMORY_IMPORT_BYTES, memoryArchive, memoryImport } from '../../packages/contracts/data.ts';
 import { restoreWorkspace, stageWorkspace, WorkspaceRecoveryError } from './storage/data-files.ts';
 import { workspaceFileName, workspaceFileUpdate } from '../../packages/contracts/workspace.ts';
@@ -41,24 +44,26 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   let store: Store;
   let runtime: AgentRuntime;
   let github: GitHubConnector;
+  let google: GoogleConnector;
   async function openWorkspace() {
     const nextStore = new Store(join(config.dataDir, 'app.sqlite'));
     try {
       const nextGitHub = new GitHubConnector(nextStore, config.dataDir, config.github, config.origin ?? `http://${config.host}:${config.port}`);
+      const nextGoogle = new GoogleConnector(nextStore, config.dataDir, config.google);
       const nextRuntime = await AgentRuntime.open(nextStore, config, {
         report(error, runId) {
           server.log.warn({ runId, errorType: error instanceof Error ? error.name : 'runtime_report' }, 'Agent runtime event');
         },
         completion(event) { server.log.info(event, 'Agent task finished'); },
-      }, nextGitHub);
-      return { store: nextStore, runtime: nextRuntime, github: nextGitHub };
+      }, nextGitHub, nextGoogle);
+      return { store: nextStore, runtime: nextRuntime, github: nextGitHub, google: nextGoogle };
     } catch (error) {
       nextStore.close();
       throw error;
     }
   }
   try {
-    ({ store, runtime, github } = await openWorkspace());
+    ({ store, runtime, github, google } = await openWorkspace());
   } catch (error) {
     release();
     throw error;
@@ -100,7 +105,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     if (!path?.startsWith('/api/')) return;
     reply.header('cache-control', 'no-store');
     if (maintenance) throw new HttpError(503, '正在导出或重置工作台，请稍后重试。');
-    if ([githubCallbackPath, githubRegistrationPath, githubInstalledPath].includes(path)) mutations.add(request.id);
+    if ([githubCallbackPath, githubRegistrationPath, githubInstalledPath, googleCallbackPath].includes(path)) mutations.add(request.id);
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       const expectedOrigin = config.origin ?? `${request.protocol}://${request.host}`;
       const origin = request.headers.origin;
@@ -380,9 +385,43 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   server.put('/api/connectors/github', async (request) => github.connect(request.body));
   server.post('/api/connectors/github/check', async () => github.check());
   server.delete('/api/connectors/github', async () => github.disconnect());
+  server.get('/api/connectors/google', async () => google.status());
+  server.post('/api/connectors/google/oauth', async (request, reply) => {
+    const { service } = z.object({ service: googleService }).strict().parse(request.body);
+    if (!google.oauth) throw new HttpError(503, googleOAuthNotConfigured);
+    const origin = request.headers.origin ?? `${request.protocol}://${request.host}`;
+    if (new URL(google.oauth.config.callbackUrl).origin !== origin) throw new HttpError(400, '请使用配置的 Halo 地址连接 Google。');
+    const { cookie, ...body } = google.beginAuthorization(service);
+    return reply.header('set-cookie', cookie).send(body);
+  });
+  server.get(googleCallbackPath, { logLevel: 'silent' }, async (request, reply) => {
+    let result = 'connected';
+    try { await google.completeAuthorization(request.query, request.headers.cookie); }
+    catch (error) {
+      result = error instanceof HttpError && error.statusCode === 403 ? 'denied'
+        : error instanceof HttpError && error.statusCode === 400 ? 'expired'
+        : error instanceof HttpError && error.statusCode === 409 ? 'changed' : 'failed';
+    }
+    if (google.oauth) reply.header('set-cookie', google.oauth.cookie('', 0));
+    const parsed = z.object({ state: googleOAuthState }).safeParse(request.query);
+    const fragment = new URLSearchParams({ googleOAuth: parsed.success ? parsed.data.state : '', result });
+    return reply.code(303).redirect(`/settings?section=connectors#${fragment}`);
+  });
+  server.post('/api/connectors/google/oauth/cancel', { logLevel: 'silent' }, async (request) => {
+    const { state } = z.object({ state: googleOAuthState }).strict().parse(request.body);
+    google.cancelAuthorization(state);
+    return empty;
+  });
+  server.post('/api/connectors/google/:service/check', async (request) => google.check(z.object({ service: googleService }).parse(request.params).service));
+  server.delete('/api/connectors/google/:service', async (request) => {
+    const result = google.disable(z.object({ service: googleService }).parse(request.params).service);
+    void runtime.tick();
+    return result;
+  });
+  server.delete('/api/connectors/google', async () => google.disconnect());
   server.get('/api/permissions', async () => store.getPermissions());
   server.put('/api/permissions', async (request) => {
-    const result = store.setPermissions(permissions.parse(request.body));
+    const result = store.setPermissions(permissions.partial().parse(request.body));
     void runtime.tick();
     return result;
   });
@@ -419,6 +458,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
         yield JSON.stringify({ kind: 'manifest', version: 1, exportedAt: new Date().toISOString(), format: 'halo-ndjson' }) + '\n';
         for (const record of store.exportRecords()) yield JSON.stringify(record) + '\n';
         yield JSON.stringify({ kind: 'githubConnection', value: github.status() }) + '\n';
+        yield JSON.stringify({ kind: 'googleConnections', value: google.status() }) + '\n';
         for (const item of store.listThreads(true)) {
           let before: number | undefined;
           do {
@@ -456,7 +496,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
         if (replacement) { try { await replacement.runtime.close(); } finally { replacement.store.close(); } }
         try {
           if (staged) await restoreWorkspace(config.dataDir, staged);
-          ({ store, runtime, github } = await openWorkspace());
+          ({ store, runtime, github, google } = await openWorkspace());
           await runtime.pauseAdmission();
           await runtime.start();
           watchRuntime(runtime);
@@ -468,7 +508,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
         server.log.error({ errorType: error instanceof Error ? error.name : 'unknown' }, 'Workspace reset rolled back');
         throw new HttpError(500, '重置失败，原工作台已恢复。');
       }
-      ({ store, runtime, github } = replacement);
+      ({ store, runtime, github, google } = replacement);
       watchRuntime(runtime);
       if (staged) {
         try { await rm(staged, { recursive: true }); }

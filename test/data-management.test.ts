@@ -112,7 +112,7 @@ test('reset requires explicit confirmation and an idle workspace, removes both s
     assert.deepEqual(dataSummary.parse((await server.inject({ url: '/api/data/summary' })).json()), { threads: 1, runs: 0, notes: 0, attachments: 0, schedules: 0, activeRuns: 0 });
     assert.equal((await server.inject({ url: '/health' })).statusCode, 200);
     assert.equal(githubConnection.parse((await server.inject({ url: '/api/connectors/github' })).json()).status, 'disconnected');
-    assert.deepEqual(permissions.parse((await server.inject({ url: '/api/permissions' })).json()), { web: 'allow', github: 'ask', notes: 'ask' });
+    assert.deepEqual(permissions.parse((await server.inject({ url: '/api/permissions' })).json()), { web: 'allow', github: 'ask', gmail: 'ask', calendar: 'ask', notes: 'ask' });
     assert.equal((await server.inject({ url: `/api/threads/${item.threadId}/messages` })).statusCode, 404);
     const names = await readdir(fixture.directory);
     assert.ok(!names.includes('connector.key'));

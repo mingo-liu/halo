@@ -7,6 +7,7 @@ import type { AccessRequest, InboxItem, Note, Preferences, Run, Schedule, Thread
 import { api, appConfig, errorMessage } from './api.ts';
 import { Link, navigate, useLocation } from './navigation.tsx';
 import { Chat, Inbox, Schedules, Tasks, schemas } from './pages.tsx';
+import { GoogleAuthorizationResult } from './settings/google-authorization-result.tsx';
 import { SettingsDialog } from './settings/settings-dialog.tsx';
 import type { SettingsSection } from './settings/settings-dialog.tsx';
 import { ThreadItem } from './conversation/thread-item.tsx';
@@ -200,4 +201,5 @@ function App() {
 }
 
 const root = document.getElementById('root');
-if (root) createRoot(root).render(<App />);
+if (root) createRoot(root).render(location.pathname === '/settings' && new URLSearchParams(location.hash.slice(1)).has('googleOAuth')
+  ? <GoogleAuthorizationResult /> : <App />);

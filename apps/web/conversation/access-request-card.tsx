@@ -27,7 +27,7 @@ export function AccessRequestCard({ item, refresh }: { item: AccessRequest; refr
     <div className="row between"><h3>{t(toolNames[item.tool] ?? item.tool)}</h3><span className="tag">{t(labels[current.status])}</span></div>
     <p className="muted">{t('截止 {expires} · 仅授权本次工具调用', { expires: dateText(item.expiresAt) })}</p>
     <pre className="preserve permission-scope">{item.scope}</pre>
-    {item.group === 'github' && <p className="muted">{t('读取结果可能含私有信息，将发送给当前模型服务。')}</p>}
+    {item.group !== 'web' && <p className="muted">{t('读取结果可能含私有信息，将发送给当前模型服务。')}</p>}
     {current.status === 'pending' && <div className="actions">
       <button className="button primary" disabled={busy} onClick={() => void decide('approved')}>{t('允许本次操作')}</button>
       <button className="button secondary" disabled={busy} onClick={() => void decide('rejected')}>{t('拒绝')}</button>

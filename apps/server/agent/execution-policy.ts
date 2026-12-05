@@ -26,6 +26,8 @@ export function replayPolicy(tool: string): 'safe' | 'unsafe' {
     case 'read_attachment':
     case 'analyze_pdf':
     case 'github_read':
+    case 'gmail_read':
+    case 'google_calendar_read':
     case 'reuse_operation':
     case 'create_report':
     case 'remember':
