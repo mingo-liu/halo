@@ -10,7 +10,6 @@ import { ToolCall } from './tool-call.tsx';
 import { UserMessage } from './user-message.tsx';
 import { MessageActions } from './message-actions.tsx';
 import { SubagentActivity } from './subagents.tsx';
-import { AccessRequestCard } from './access-request-card.tsx';
 
 export function useRunView(id: string | undefined, minimumRevision = 0) {
   const [view, setView] = useState<RunView>();
@@ -211,7 +210,6 @@ export function RunSummary({ view, refresh }: { view: RunView; refresh: () => vo
       </li>)}</ul>
     </details>}
     <Notice error={view.run.status === 'retry_wait' ? '' : view.run.error ?? ''} />
-    {view.accessRequests.map((item) => <AccessRequestCard key={item.id} item={item} refresh={refresh} />)}
     {view.approvals.map((item) => <ApprovalCard key={item.id} item={item} refresh={refresh} />)}
     {view.artifacts.map((item) => <ReportCard key={item.id} item={item} />)}
   </section>;

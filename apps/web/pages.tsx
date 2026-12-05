@@ -36,7 +36,7 @@ function mergeTimeline(base: TimelineItem[], live: TimelineItem[]): TimelineItem
   });
 }
 
-export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run[]; refresh: () => void }) {
+export function Chat({ selected, runs, refresh, showApprovals }: { selected?: Thread; runs: Run[]; refresh: () => void; showApprovals: () => void }) {
   const latest = selected && runs.find((item) => item.threadId === selected.id);
   const [children, setChildren] = useState<Subagent[]>([]);
   const [backgroundNotice, setBackgroundNotice] = useState<string[]>([]);
@@ -206,7 +206,8 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
         {adjusting ? <span>{t('正在根据新要求调整…')}</span> : <><span className="sr-only">{connection === 'reconnecting' ? t('正在重新连接任务进度…') : t('Halo 正在回复…')}</span>
           <span className="typing-dots" aria-hidden="true"><span /><span /><span /></span></>}
       </div>}
-      {view && (!busy || view.run.status === 'waiting_approval' || view.run.status === 'retry_wait') && (view.artifacts.length > 0 || view.approvals.length > 0 || view.accessRequests.length > 0 || view.run.error || view.run.retryCount > 0) && <RunSummary view={view} refresh={refresh} />}
+      {view?.run.status === 'waiting_approval' && <div className="chat-approval-notice" role="status"><span>{t('等待你确认')}</span><button type="button" className="button subtle" onClick={showApprovals}>{t('查看审批')}</button></div>}
+      {view && (!busy || view.run.status === 'waiting_approval' || view.run.status === 'retry_wait') && (view.artifacts.length > 0 || view.approvals.length > 0 || view.run.error || view.run.retryCount > 0) && <RunSummary view={view} refresh={refresh} />}
       {view && !busy && view.artifacts.length === 0 && view.approvals.length === 0 && !view.run.error && view.run.retryCount === 0
         && <div className="chat-run-actions"><RunControls item={view.run} refresh={refresh} /></div>}
     </div>
@@ -230,7 +231,7 @@ export function Chat({ selected, runs, refresh }: { selected?: Thread; runs: Run
   </div>;
 }
 
-export function Tasks({ runs, selected, refresh }: { runs: Run[]; selected?: string; refresh: () => void }) {
+export function Tasks({ runs, selected, refresh, showApprovals }: { runs: Run[]; selected?: string; refresh: () => void; showApprovals: () => void }) {
   const { view, connection, error } = useRunView(selected);
   return <div className="page">
     <PageTitle title={t('任务')} description={t('查看后台执行、结果与遇到的问题。')} action={<Link className="button primary" href="/?new=1"><Plus size={16} aria-hidden />{t('新建任务')}</Link>} />
@@ -239,6 +240,7 @@ export function Tasks({ runs, selected, refresh }: { runs: Run[]; selected?: str
       <div className="row between"><h2>{view.run.prompt}</h2><Link href={`/?thread=${(view.delegation?.parentThreadId ?? view.run.threadId)}`}>{t('打开对话')}</Link></div>
       <Timeline items={view.items} partial={view.partial} />
       <RunSummary view={view} refresh={refresh} />
+      {view.accessRequests.length > 0 && <button type="button" className="button subtle" onClick={showApprovals}>{t('查看审批')}</button>}
       <p className="live-status" role="status">{connection === 'reconnecting' && !isTerminal(view.run.status) ? t('正在重新连接任务进度…') : ''}</p>
     </section>}
     {runs.length === 0 ? <Blank title={t('暂无任务')} text={t('从对话发起一项任务后，它会出现在这里。')} /> : (

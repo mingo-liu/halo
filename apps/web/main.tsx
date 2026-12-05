@@ -1,5 +1,5 @@
 import { t, useLocale } from './i18n.ts';
-import { Archive, Bell, CalendarClock, CheckCheck, CheckCircle2, ListTodo, Menu, MessageSquare, PanelRight, Plus, Search, Settings as SettingsIcon, X } from 'lucide-react';
+import { Archive, Bell, CalendarClock, CheckCheck, CheckCircle2, ListTodo, Menu, MessageSquare, PanelRight, Plus, Search, Settings as SettingsIcon, ShieldCheck, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { accessRequest, inboxItem, isTerminal, preferences } from '../../packages/contracts/index.ts';
@@ -11,6 +11,7 @@ import { GoogleAuthorizationResult } from './settings/google-authorization-resul
 import { SettingsDialog } from './settings/settings-dialog.tsx';
 import type { SettingsSection } from './settings/settings-dialog.tsx';
 import { ThreadItem } from './conversation/thread-item.tsx';
+import { AccessRequestCard } from './conversation/access-request-card.tsx';
 import { dateText, Mark, Notice, statusNames } from './ui.tsx';
 import './styles.css';
 import { appearanceKey, applyAppearance, parseAppearance } from './settings/appearance.ts';
@@ -42,7 +43,7 @@ function Workspace({ demo }: { demo: boolean }) {
   const [showArchived, setShowArchived] = useState(false);
   const [mobileThreads, setMobileThreads] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
-  const [contextTab, setContextTab] = useState<'activity' | 'notes'>('activity');
+  const [contextTab, setContextTab] = useState<'activity' | 'approvals' | 'notes'>('activity');
   const [keyboardFocus, setKeyboardFocus] = useState(true);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>();
   useEffect(() => { setSettingsSection(undefined); }, [url.pathname, url.search]);
@@ -75,7 +76,8 @@ function Workspace({ demo }: { demo: boolean }) {
     return () => { clearInterval(timer); controller.abort(); };
   }, [refresh]);
   const reload = () => { void refresh(); };
-  const unread = data.inbox.filter((item) => !item.read).length + data.requests.filter((item) => item.status === 'pending').length;
+  const pendingApprovals = data.requests.filter((item) => item.status === 'pending').length;
+  const unread = data.inbox.filter((item) => !item.read).length + pendingApprovals;
   const mainThread = data.threads.find((item) => item.kind === 'main');
   const newChat = url.searchParams.get('new') === '1' && !url.searchParams.has('thread');
   const threadId = url.searchParams.get('thread') ?? (newChat ? undefined : mainThread?.id);
@@ -86,6 +88,8 @@ function Workspace({ demo }: { demo: boolean }) {
   const threads = data.threads.filter((item) => item.kind !== 'main' && item.archived === showArchived && item.title.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
   const recent = (thread ? data.runs.filter((item) => item.threadId === thread.id) : data.runs).slice(0, 8);
   const goTo = (path: string) => { setMobileThreads(false); setContextOpen(false); navigate(path); };
+  const showApprovals = () => { setContextTab('approvals'); setContextOpen(true); setMobileThreads(false); reload(); };
+  const approvalRequests = [...data.requests].sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending'));
 
   return <div className={`workspace${mobileThreads ? ' threads-open' : ''}${contextOpen ? ' context-open' : ''}${keyboardFocus ? ' keyboard-focus' : ''}`}
     onPointerDownCapture={() => setKeyboardFocus(false)}
@@ -137,41 +141,67 @@ function Workspace({ demo }: { demo: boolean }) {
         </div>
         {demo && <span className="demo-label">{t('演示模式')}</span>}
         <div className="topbar-actions">
-          <button className="icon-button context-toggle" aria-label={t('打开助理面板')} aria-expanded={contextOpen} onClick={() => { setContextOpen(!contextOpen); setMobileThreads(false); }}><PanelRight size={20} /></button></div>
+          <button className="icon-button context-toggle" aria-label={t('打开助理面板')} aria-expanded={contextOpen} onClick={() => { setContextOpen(!contextOpen); setMobileThreads(false); }}><PanelRight size={20} />{pendingApprovals > 0 && <span className="rail-count">{pendingApprovals}</span>}</button></div>
       </header>
       <div className="main-content">
         <Notice error={error} />
-        {url.pathname === '/runs' ? <Tasks runs={data.runs} selected={url.searchParams.get('run') ?? undefined} refresh={reload} />
+        {url.pathname === '/runs' ? <Tasks runs={data.runs} selected={url.searchParams.get('run') ?? undefined} refresh={reload} showApprovals={showApprovals} />
           : url.pathname === '/inbox' ? <Inbox items={data.inbox} runs={data.runs} requests={data.requests} refresh={reload} />
           : url.pathname === '/schedules' ? <Schedules items={data.schedules} origin={itemFrom} refresh={reload} />
           : !newChat && !thread ? <p className="loading" role="status">{!prefsLoaded ? t('正在加载对话…') : t('找不到这个会话，请从侧栏选择其他对话。')}</p>
-          : <Chat key={threadId ?? 'new'} selected={thread} runs={data.runs} refresh={reload} />}
+          : <Chat key={threadId ?? 'new'} selected={thread} runs={data.runs} refresh={reload} showApprovals={showApprovals} />}
       </div>
     </main>
     <aside className="context-panel" aria-label={t('助理面板')}>
       <button className="icon-button close-context" aria-label={t('关闭助理面板')} onClick={() => setContextOpen(false)}><X size={19} /></button>
       <div className="assistant-profile"><Mark size={58} /><h2>Halo</h2></div>
-      <div className="context-tabs" role="group" aria-label={t('助理信息')}>
-        <button aria-pressed={contextTab === 'activity'} onClick={() => setContextTab('activity')}><ListTodo size={16} aria-hidden />{t('动态')}</button>
-        <button aria-pressed={contextTab === 'notes'} onClick={() => setContextTab('notes')}><CheckCheck size={16} aria-hidden />{t('笔记')}</button>
+      <div className="context-tabs" role="tablist" aria-label={t('助理面板')} onKeyDown={(event) => {
+        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+        event.preventDefault();
+        const tabs = ['activity', 'approvals', 'notes'] as const;
+        const index = tabs.indexOf(contextTab);
+        const next = tabs[event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length];
+        if (!next) return;
+        setContextTab(next);
+        event.currentTarget.querySelector<HTMLButtonElement>(`#context-tab-${next}`)?.focus();
+      }}>
+        <button type="button" role="tab" id="context-tab-activity" aria-selected={contextTab === 'activity'} tabIndex={contextTab === 'activity' ? 0 : -1} onClick={() => setContextTab('activity')}>
+          <ListTodo size={18} aria-hidden /><span>{t('动态')}</span>
+        </button>
+        <button type="button" role="tab" id="context-tab-approvals" aria-selected={contextTab === 'approvals'} tabIndex={contextTab === 'approvals' ? 0 : -1} onClick={() => setContextTab('approvals')}>
+          <ShieldCheck size={18} aria-hidden /><span>{t('审批')}</span>{pendingApprovals > 0 && <span className="context-count">{pendingApprovals}</span>}
+        </button>
+        <button type="button" role="tab" id="context-tab-notes" aria-selected={contextTab === 'notes'} tabIndex={contextTab === 'notes' ? 0 : -1} onClick={() => setContextTab('notes')}>
+          <CheckCheck size={18} aria-hidden /><span>{t('笔记')}</span>
+        </button>
       </div>
+      <div className="context-tab-content context-scroll" role="tabpanel" aria-labelledby={`context-tab-${contextTab}`} tabIndex={0}>
       {contextTab === 'activity' ? <>
-        <section className="context-section"><div className="context-heading"><h3>{t('执行计划')}</h3><Link href="/schedules" title={t('管理执行计划')}><Plus size={17} aria-hidden /><span className="sr-only">{t('管理执行计划')}</span></Link></div>
-          {data.schedules.filter((item) => item.enabled).length === 0 ? <div className="context-empty"><CalendarClock size={20} aria-hidden /><p>{t('让 Halo 定期为你做事。')}</p><Link href="/schedules" onClick={() => setContextOpen(false)}>{t('创建执行计划')}</Link></div>
-            : data.schedules.filter((item) => item.enabled).slice(0, 3).map((item) => <button className="context-item" key={item.id} onClick={() => goTo('/schedules')}>
-              <span className="context-icon"><CalendarClock size={18} aria-hidden /></span><span><strong>{item.title}</strong><small>{item.nextRunAt ? dateText(item.nextRunAt) : item.time}</small></span></button>)}
-        </section>
-        <section className="context-section context-scroll"><div className="context-heading"><h3>{thread ? t('会话动态') : t('最近动态')}</h3><Link href="/runs" onClick={() => setContextOpen(false)}>{t('查看全部')}</Link></div>
-          {recent.length === 0 ? <p className="context-empty-text">{t('任务的进展和结果会显示在这里。')}</p> : recent.map((item) => <button key={item.id} className="context-item" onClick={() => goTo(`/runs?run=${item.id}`)}>
-            <span className="context-icon"><CheckCircle2 size={18} strokeWidth={1.5} aria-hidden /></span>
-            <span><strong>{item.prompt}</strong><small>{t(statusNames[item.status])} · {dateText(item.updatedAt)}</small></span>
-          </button>)}
-        </section>
-      </> : <section className="context-section context-scroll"><div className="context-heading"><h3>{t('个人笔记')}</h3><Link href="/settings" onClick={(event) => { event.preventDefault(); openSettings('notes'); }}>{t('查看全部')}</Link></div>
+      <section className="context-section"><div className="context-heading"><h3>{t('执行计划')}</h3><Link href="/schedules" title={t('管理执行计划')}><Plus size={17} aria-hidden /><span className="sr-only">{t('管理执行计划')}</span></Link></div>
+        {data.schedules.filter((item) => item.enabled).length === 0 ? <div className="context-empty"><CalendarClock size={20} aria-hidden /><p>{t('让 Halo 定期为你做事。')}</p><Link href="/schedules" onClick={() => setContextOpen(false)}>{t('创建执行计划')}</Link></div>
+          : data.schedules.filter((item) => item.enabled).slice(0, 3).map((item) => <button className="context-item" key={item.id} onClick={() => goTo('/schedules')}>
+            <span className="context-icon"><CalendarClock size={18} aria-hidden /></span><span><strong>{item.title}</strong><small>{item.nextRunAt ? dateText(item.nextRunAt) : item.time}</small></span></button>)}
+      </section>
+      <section className="context-section"><div className="context-heading"><h3>{thread ? t('会话动态') : t('最近动态')}</h3><Link href="/runs" onClick={() => setContextOpen(false)}>{t('查看全部')}</Link></div>
+        {recent.length === 0 ? <p className="context-empty-text">{t('任务的进展和结果会显示在这里。')}</p> : recent.map((item) => <button key={item.id} className="context-item" onClick={() => goTo(`/runs?run=${item.id}`)}>
+          <span className="context-icon"><CheckCircle2 size={18} strokeWidth={1.5} aria-hidden /></span>
+          <span><strong>{item.prompt}</strong><small>{t(statusNames[item.status])} · {dateText(item.updatedAt)}</small></span>
+        </button>)}
+      </section>
+      </> : contextTab === 'notes' ? <section className="context-section"><div className="context-heading"><h3>{t('个人笔记')}</h3><Link href="/settings" onClick={(event) => { event.preventDefault(); openSettings('notes'); }}>{t('查看全部')}</Link></div>
         {data.notes.length === 0 ? <p className="context-empty-text">{t('将任务报告存为笔记，方便下次使用。')}</p> : data.notes.slice(0, 8).map((item) => <button className="context-item" key={item.id} onClick={() => openSettings('notes')}>
           <span className="context-icon"><CheckCheck size={18} aria-hidden /></span><span><strong>{item.title}</strong><small>{dateText(item.updatedAt)}</small></span>
         </button>)}
+      </section> : approvalRequests.length === 0 ? <div className="approvals-empty">
+        <ShieldCheck size={36} strokeWidth={1.5} aria-hidden /><h2>{t('任务审批')}</h2><p>{t('暂无审批')}</p>
+      </div> : <section className="context-approvals">
+        <h2>{t('任务审批')}</h2>
+        {approvalRequests.map((item) => <div className="context-approval" key={item.id}>
+          <Link className="approval-origin" href={`/runs?run=${item.runId}`} onClick={() => setContextOpen(false)}>{data.runs.find((run) => run.id === item.runId)?.prompt ?? t('查看任务')}</Link>
+          <AccessRequestCard item={item} refresh={reload} />
+        </div>)}
       </section>}
+      </div>
     </aside>
     {(mobileThreads || contextOpen) && <button className="panel-scrim" aria-label={t('关闭侧栏')} onClick={() => { setMobileThreads(false); setContextOpen(false); }} />}
     {(settingsSection !== undefined || url.pathname === '/settings') && <SettingsDialog initialSection={settingsSection ?? (url.searchParams.get('section') === 'connectors' ? 'connectors' : 'general')}
