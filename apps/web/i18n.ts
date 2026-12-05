@@ -33,7 +33,7 @@ function applyLocale(locale: Locale): void {
   current = locale;
   if (typeof document !== 'undefined') {
     document.documentElement.lang = locale;
-    document.title = t('Halo · 个人工作台');
+    document.title = 'Halo';
   }
   for (const listener of listeners) listener();
 }

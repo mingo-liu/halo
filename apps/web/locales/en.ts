@@ -385,7 +385,6 @@ export const english: Readonly<Record<string, string>> = {
   "语音已转为文字，可编辑后发送。": "Speech converted to text. Edit it before sending.",
   "本次语音输入已达 60 秒，已保留确认的文字。": "Voice input reached 60 seconds. Confirmed text was kept.",
   "无法启动语音输入，请检查麦克风权限后重试。": "Unable to start voice input. Check microphone permissions and try again.",
-  "Halo · 个人工作台": "Halo · Personal workspace",
   "界面语言": "Interface language",
   "语言已切换，但浏览器禁止保存，刷新后会恢复默认。": "Language changed, but browser storage is blocked. Reloading will restore the default.",
   "更多操作：{v0}": "More actions: {v0}",
