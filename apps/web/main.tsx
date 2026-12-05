@@ -96,7 +96,6 @@ function Workspace({ demo }: { demo: boolean }) {
     onKeyDownCapture={(event) => { if (event.key === 'Tab') setKeyboardFocus(true); }}>
     <a className="skip-link" href="#main">{t('跳到主要内容')}</a>
     <aside className="nav-rail">
-      <Link href="/" className="rail-brand" aria-label={t('Halo 首页')}><Mark /><span className="rail-brand-name">Halo</span></Link>
       <nav aria-label={t('工作台导航')}>
         {nav.map(({ href, title, icon: Icon }) => href === '/settings'
           ? <button key={href} type="button" title={t(title)} aria-label={t(title)} aria-haspopup="dialog" onClick={() => openSettings()}><Icon size={21} strokeWidth={1.7} aria-hidden /></button>

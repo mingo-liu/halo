@@ -186,11 +186,8 @@ summary { cursor: pointer; line-height: 1.6; font-weight: 650; }
 html:has(.chat-active), html:has(.chat-active) body { overflow: hidden; overscroll-behavior-y: none; }
 .workspace:has(.chat-active) { position: fixed; inset: 0; }
 .main-content:has(> .chat-active) { overflow: hidden; }
-.nav-rail { display: flex; flex-direction: column; align-items: center; border-right: 1px solid var(--line); padding: 1.6rem .6rem 1rem; gap: 1.4rem; background: var(--surface-soft); min-height: 0; }
-.rail-brand { display: flex; flex-direction: column; align-items: center; gap: .35rem; }
-.rail-brand-name { font-size: .75rem; font-weight: 650; line-height: 1.2; }
-.rail-brand .brand-mark { width: 2.25rem; height: 2.25rem; border-radius: .7rem; }
-.nav-rail nav { display: grid; gap: .65rem; margin-top: 4rem; }
+.nav-rail { display: flex; flex-direction: column; align-items: center; justify-content: safe center; border-right: 1px solid var(--line); padding: 1rem .6rem; gap: 1.4rem; background: var(--surface-soft); min-height: 0; }
+.nav-rail nav { display: grid; gap: .65rem; }
 .nav-rail nav a, .nav-rail nav button, .rail-new { position: relative; display: grid; place-items: center; width: 2.75rem; height: 2.75rem; color: var(--muted); border-radius: .9rem; }
 .nav-rail nav button { padding: 0; border: 0; background: transparent; }
 .nav-rail a:hover, .nav-rail button:hover { color: var(--link); background: var(--hover); text-decoration: none; }
