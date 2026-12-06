@@ -1,4 +1,4 @@
-import { t } from '../i18n.ts';
+import { t } from '../i18n/index.ts';
 import { useId, useRef } from 'react';
 import { MessageActions } from './message-actions.tsx';
 import { MessageFiles } from './file-picker.tsx';

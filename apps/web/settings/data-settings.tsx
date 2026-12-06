@@ -1,10 +1,10 @@
-import { t } from '../i18n.ts';
+import { t } from '../i18n/index.ts';
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
 import { z } from 'zod';
 import { dataSummary, MAX_MEMORY_IMPORT_BYTES, memoryArchive, memoryImportResult } from '../../../packages/contracts/data.ts';
-import { api, download, errorMessage, success } from '../api.ts';
-import { Notice } from '../ui.tsx';
+import { api, download, errorMessage, success } from '../shared/api.ts';
+import { Notice } from '../shared/ui.tsx';
 
 const nativeInvoker = 'commandForElement' in HTMLButtonElement.prototype;
 

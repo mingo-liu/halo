@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import ts from 'typescript';
-import { defaultLocale, getLocale, parseLocale, setLocale, t, translate } from '../apps/web/i18n.ts';
-import { english } from '../apps/web/locales/en.ts';
+import { defaultLocale, getLocale, parseLocale, setLocale, t, translate } from '../apps/web/i18n/index.ts';
+import { english } from '../apps/web/i18n/locales/en.ts';
 
 test('interface language defaults to Chinese and rejects unsupported stored values', () => {
   for (const value of [null, undefined, '', '{}', 'fr', 'en-US', 1]) {
@@ -40,7 +40,7 @@ test('language still applies when browser storage is unavailable', () => {
 
 test('all Chinese UI messages have English translations', () => {
   const root = new URL('../apps/web/', import.meta.url);
-  for (const path of readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((path) => /\.(ts|tsx)$/.test(path) && !path.startsWith('locales/'))) {
+  for (const path of readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((path) => /\.(ts|tsx)$/.test(path) && !path.startsWith('i18n/locales/'))) {
     const source = ts.createSourceFile(path, readFileSync(new URL(path, root), 'utf8'), ts.ScriptTarget.Latest, true,
       path.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
     function visit(node: ts.Node): void {

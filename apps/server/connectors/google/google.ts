@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { GoogleConnections, GoogleService } from '../../packages/contracts/google.ts';
-import { ConnectorCredentials } from './connector-credentials.ts';
-import { HttpError, required } from './errors.ts';
+import type { GoogleConnections, GoogleService } from '../../../../packages/contracts/google.ts';
+import { ConnectorCredentials } from '../connector-credentials.ts';
+import { HttpError, required } from '../../errors.ts';
 import { GoogleOAuth, googleCredential, googleScopes } from './google-oauth.ts';
 import type { GoogleOAuthConfig } from './google-oauth.ts';
-import type { Store } from './storage/store.ts';
+import type { Store } from '../../storage/store.ts';
 
 const account = z.object({ sub: z.string().min(1), email: z.email(), email_verified: z.literal(true) });
 export const googleOAuthNotConfigured = 'Google 连接尚未配置 OAuth 客户端。';

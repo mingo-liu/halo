@@ -1,8 +1,8 @@
-import { t } from '../i18n.ts';
+import { t } from '../i18n/index.ts';
 import { Check, ChevronRight, Copy } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { TimelineItem } from '../../../packages/contracts/index.ts';
-import { toolNames } from '../ui.tsx';
+import { toolNames } from '../shared/ui.tsx';
 
 type ToolItem = Extract<TimelineItem, { kind: 'tool' }>;
 const stateNames = { done: '完成', error: '未完成', waiting: '等待确认', running: '进行中' };

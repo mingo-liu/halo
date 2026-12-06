@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
-import { HttpError } from './errors.ts';
+import { HttpError } from '../../errors.ts';
 import { githubCallbackPath, githubOAuthConfig } from './github-oauth.ts';
 
 export const githubRegistrationPath = '/api/connectors/github/registration/callback';

@@ -3,9 +3,9 @@ import { Maximize2, Minimize2 } from 'lucide-react';
 import type { Ref } from 'react';
 import { workspaceFile, workspaceFileLimits } from '../../../packages/contracts/workspace.ts';
 import type { WorkspaceFile, WorkspaceFileName } from '../../../packages/contracts/workspace.ts';
-import { api, ApiError, errorMessage } from '../api.ts';
-import { t } from '../i18n.ts';
-import { Notice } from '../ui.tsx';
+import { api, ApiError, errorMessage } from '../shared/api.ts';
+import { t } from '../i18n/index.ts';
+import { Notice } from '../shared/ui.tsx';
 
 type FileEditorHandle = { save: () => Promise<boolean> };
 export type WorkspaceSettingsHandle = { save: () => Promise<WorkspaceFileName | null> };

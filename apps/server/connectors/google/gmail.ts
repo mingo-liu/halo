@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { gmailRead } from '../../packages/contracts/google.ts';
+import { gmailRead } from '../../../../packages/contracts/google.ts';
 import { GoogleConnector, googleRequest } from './google.ts';
 
 const header = z.object({ name: z.string(), value: z.string() });

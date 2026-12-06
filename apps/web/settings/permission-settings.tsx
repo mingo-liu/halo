@@ -1,10 +1,10 @@
-import { t } from '../i18n.ts';
+import { t } from '../i18n/index.ts';
 import { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type { Ref } from 'react';
 import { permissions } from '../../../packages/contracts/index.ts';
 import type { AccessRequest, Permissions } from '../../../packages/contracts/index.ts';
-import { api, errorMessage } from '../api.ts';
-import { Notice } from '../ui.tsx';
+import { api, errorMessage } from '../shared/api.ts';
+import { Notice } from '../shared/ui.tsx';
 import { AccessRequestCard } from '../conversation/access-request-card.tsx';
 
 export type PermissionSettingsHandle = { save: () => Promise<boolean> };

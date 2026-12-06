@@ -9,7 +9,7 @@ import { createServer as createModelServer } from 'node:http';
 import { setTimeout } from 'node:timers/promises';
 import { z } from 'zod';
 import { readConfig } from '../apps/server/config.ts';
-import { GitHubConnector } from '../apps/server/github.ts';
+import { GitHubConnector } from '../apps/server/connectors/github/github.ts';
 import { createServer } from '../apps/server/http.ts';
 import { Store } from '../apps/server/storage/store.ts';
 import { githubConnection, run, runView, thread } from '../packages/contracts/index.ts';

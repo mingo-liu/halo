@@ -1,4 +1,4 @@
-import { t } from '../i18n.ts';
+import { t } from '../i18n/index.ts';
 import { useEffect, useState } from 'react';
 import { Check, Monitor, Moon, Sun } from 'lucide-react';
 import { appearanceKey, applyAppearance, defaultAppearance, parseAppearance } from './appearance.ts';

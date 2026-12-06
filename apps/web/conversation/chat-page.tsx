@@ -1,24 +1,20 @@
-import { t } from './i18n.ts';
-import { ArrowUp, Bell, CalendarDays, Clock3, ListTodo, Plus, Trash2 } from 'lucide-react';
+import { t } from '../i18n/index.ts';
+import { ArrowUp } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
-import {
-  history, isTerminal, note, run, runSubmission, schedule, scheduleInput, subagent, thread,
-} from '../../packages/contracts/index.ts';
-import type { AccessRequest, Attachment, History, InboxItem, Run, Schedule, Subagent, Thread, TimelineItem } from '../../packages/contracts/index.ts';
-import { api, errorMessage, success } from './api.ts';
-import { Link, navigate } from './navigation.tsx';
-import { SubagentActivity } from './conversation/subagents.tsx';
-import { RunControls, RunSummary, Timeline, useRunView } from './conversation/run-view.tsx';
-import { Blank, dateText, Notice, PageTitle, Status } from './ui.tsx';
-import { encodeFile, FilePicker } from './conversation/file-picker.tsx';
-import { AccessRequestCard } from './conversation/access-request-card.tsx';
-import { MESSAGE_LIMIT, useSpeechInput } from './speech/use-speech-input.ts';
-import { SpeechInputButton, SpeechInputSession } from './speech/speech-input-button.tsx';
-import { ComposerModelInfo } from './conversation/model-info.tsx';
+import { history, isTerminal, runSubmission, subagent, thread } from '../../../packages/contracts/index.ts';
+import type { Attachment, History, Run, Subagent, Thread, TimelineItem } from '../../../packages/contracts/index.ts';
+import { api, errorMessage } from '../shared/api.ts';
+import { navigate } from '../shared/navigation.tsx';
+import { Notice } from '../shared/ui.tsx';
+import { SubagentActivity } from './subagents.tsx';
+import { RunControls, RunSummary, Timeline, useRunView } from './run-view.tsx';
+import { encodeFile, FilePicker } from './file-picker.tsx';
+import { MESSAGE_LIMIT, useSpeechInput } from '../speech/use-speech-input.ts';
+import { SpeechInputButton, SpeechInputSession } from '../speech/speech-input-button.tsx';
+import { ComposerModelInfo } from './model-info.tsx';
 
 const activeStatus = (run: Run) => !isTerminal(run.status);
-const triggerNames: Record<Run['trigger'], string> = { manual: '对话', schedule: '定时', trial: '试跑' };
 
 function mergeTimeline(base: TimelineItem[], live: TimelineItem[]): TimelineItem[] {
   const flattened = new Map<string, TimelineItem>();
@@ -230,136 +226,3 @@ export function Chat({ selected, runs, refresh, showApprovals }: { selected?: Th
     </div>
   </div>;
 }
-
-export function Tasks({ runs, selected, refresh, showApprovals }: { runs: Run[]; selected?: string; refresh: () => void; showApprovals: () => void }) {
-  const { view, connection, error } = useRunView(selected);
-  return <div className="page">
-    <PageTitle title={t('任务')} description={t('查看后台执行、结果与遇到的问题。')} action={<Link className="button primary" href="/?new=1"><Plus size={16} aria-hidden />{t('新建任务')}</Link>} />
-    <Notice error={error} />
-    {selected && view && <section className="selected-run">
-      <div className="row between"><h2>{view.run.prompt}</h2><Link href={`/?thread=${(view.delegation?.parentThreadId ?? view.run.threadId)}`}>{t('打开对话')}</Link></div>
-      <Timeline items={view.items} partial={view.partial} />
-      <RunSummary view={view} refresh={refresh} />
-      {view.accessRequests.length > 0 && <button type="button" className="button subtle" onClick={showApprovals}>{t('查看审批')}</button>}
-      <p className="live-status" role="status">{connection === 'reconnecting' && !isTerminal(view.run.status) ? t('正在重新连接任务进度…') : ''}</p>
-    </section>}
-    {runs.length === 0 ? <Blank title={t('暂无任务')} text={t('从对话发起一项任务后，它会出现在这里。')} /> : (
-      <ul className="entry-list">{runs.map((item) => <li key={item.id}>
-        <Link className="entry" href={`/runs?run=${item.id}`} aria-current={selected === item.id ? 'true' : undefined}>
-          <span className="entry-icon"><ListTodo size={18} aria-hidden /></span>
-          <span className="entry-text"><strong>{item.prompt}</strong><small>{t(triggerNames[item.trigger])} · {dateText(item.createdAt)}</small></span>
-          <Status run={item} />
-        </Link>
-      </li>)}</ul>
-    )}
-  </div>;
-}
-
-export function Inbox({ items, runs, requests, refresh }: { items: InboxItem[]; runs: Run[]; requests: AccessRequest[]; refresh: () => void }) {
-  const [error, setError] = useState('');
-  const labels: Record<InboxItem['kind'], string> = { approval: '等待你确认', result: '任务已完成', failure: '任务未完成', skipped: '已跳过' };
-  async function read(item: InboxItem) {
-    try {
-      if (!item.read) await api(`/inbox/${item.id}`, success, { method: 'PATCH' });
-      refresh();
-      navigate(`/runs?run=${item.runId}`);
-    } catch (cause) { setError(errorMessage(cause)); }
-  }
-  return <div className="page"><PageTitle title={t('收件箱')} description={t('处理确认事项，查看后台与定时任务交付。')} />
-    <Notice error={error} />
-    {requests.filter((item) => item.status === 'pending').map((item) => <AccessRequestCard key={item.id} item={item} refresh={refresh} />)}
-    {items.length === 0 && !requests.some((item) => item.status === 'pending') ? <Blank title={t('收件箱已清空')} text={t('需要你确认的操作和后台任务结果会汇集在这里。')} /> :
-      <ul className="entry-list">{items.map((item) => <li key={item.id}><button className="entry" onClick={() => void read(item)}>
-        <span className="entry-icon"><Bell size={18} aria-hidden /></span><span className="entry-text">
-          <strong>{t(labels[item.kind])}{!item.read && <span className="unread" aria-label={t('未读')} />}</strong>
-          <small>{runs.find((run) => run.id === item.runId)?.prompt ?? dateText(item.time)}</small>
-        </span><time dateTime={new Date(item.time).toISOString()}>{dateText(item.time)}</time>
-      </button></li>)}</ul>}
-  </div>;
-}
-
-const weekdays = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
-function ScheduleForm({ previous, origin, onClose, refresh }: { previous?: Schedule; origin?: Run; onClose: () => void; refresh: () => void }) {
-  const [cadence, setCadence] = useState(previous?.period.kind ?? 'weekly');
-  const [error, setError] = useState('');
-  const [saving, setSaving] = useState(false);
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    setSaving(true);
-    setError('');
-    try {
-      const input = scheduleInput.parse({
-        title: form.get('title'), prompt: form.get('prompt'), time: form.get('time'), timezone: form.get('timezone'),
-        enabled: previous?.enabled ?? true,
-        period: cadence === 'daily' ? { kind: 'daily' } : { kind: 'weekly', weekday: Number(form.get('weekday')) },
-      });
-      await api(previous ? `/schedules/${previous.id}` : '/schedules', schedule, { method: previous ? 'PATCH' : 'POST', body: input });
-      refresh();
-      onClose();
-    } catch (cause) { setError(cause instanceof Error && cause.name === 'ZodError' ? '请检查任务内容、执行时间和 IANA 时区。' : errorMessage(cause)); }
-    finally { setSaving(false); }
-  }
-  return <form className="panel-form" onSubmit={(event) => void save(event)}>
-    <h2>{previous ? t('编辑执行计划') : t('新建执行计划')}</h2>
-    <label>{t('计划名称')}<input name="title" defaultValue={previous?.title ?? (origin ? [...origin.prompt].slice(0, 42).join('') : '')} required maxLength={120} /></label>
-    <label>{t('任务内容')}<textarea name="prompt" defaultValue={previous?.prompt ?? origin?.prompt} required maxLength={12000} rows={4} /></label>
-    <div className="form-grid">
-      <label>{t('重复频率')}<select value={cadence} onChange={(event) => setCadence(event.target.value === 'daily' ? 'daily' : 'weekly')}>
-        <option value="daily">{t('每日')}</option><option value="weekly">{t('每周')}</option>
-      </select></label>
-      {cadence === 'weekly' && <label>{t('执行日期')}<select name="weekday" defaultValue={previous?.period.kind === 'weekly' ? previous.period.weekday : 1}>
-        {weekdays.map((day, index) => <option key={day} value={index + 1}>{t(day)}</option>)}
-      </select></label>}
-      <label>{t('本地时间')}<input type="time" name="time" defaultValue={previous?.time ?? '09:00'} required /></label>
-      <label>{t('时区')}<input name="timezone" defaultValue={previous?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone} required /></label>
-    </div>
-    <Notice error={error} />
-    <div className="actions"><button className="button primary" disabled={saving}>{t('保存计划')}</button><button type="button" className="button secondary" onClick={onClose}>{t('取消')}</button></div>
-  </form>;
-}
-
-export function Schedules({ items, origin, refresh }: { items: Schedule[]; origin?: Run; refresh: () => void }) {
-  const [form, setForm] = useState<Schedule | 'new'>();
-  const [working, setWorking] = useState('');
-  const [confirmDelete, setConfirmDelete] = useState('');
-  const [error, setError] = useState('');
-  const editing = form ?? (origin ? 'new' : undefined);
-  function closeForm() { setForm(undefined); if (origin) navigate('/schedules'); }
-  async function change(item: Schedule, action: 'trial' | 'toggle' | 'delete') {
-    setWorking(item.id);
-    setError('');
-    try {
-      if (action === 'delete') await api(`/schedules/${item.id}`, success, { method: 'DELETE' });
-      if (action === 'toggle') await api(`/schedules/${item.id}`, schedule, { method: 'PATCH', body: { enabled: !item.enabled } });
-      if (action === 'trial') {
-        const value = await api(`/schedules/${item.id}/runs`, run, { method: 'POST', body: { key: crypto.randomUUID() } });
-        navigate(`/runs?run=${value.id}`);
-      }
-      refresh();
-    } catch (cause) { setError(errorMessage(cause)); }
-    finally { setWorking(''); }
-  }
-  return <div className="page">
-    <PageTitle title={t('定时任务')} description={t('把重复的工作交给 Halo，结果会送到站内收件箱。')}
-      action={<button className="button primary" onClick={() => setForm('new')}><Plus size={16} aria-hidden />{t('新建计划')}</button>} />
-    {editing && <ScheduleForm key={editing === 'new' ? 'new' : editing.id} previous={editing === 'new' ? undefined : editing} origin={origin} onClose={closeForm} refresh={refresh} />}
-    <Notice error={error} />
-    {items.length === 0 && !editing && <Blank title={t('暂无执行计划')} text={t('试跑一项任务，再为它设置每日或每周运行时间。')} />}
-    <div className="cards">{items.map((item) => <article key={item.id} className="schedule-card">
-      <div className="row"><CalendarDays size={20} aria-hidden /><h2>{item.title}</h2><span className="tag">{item.enabled ? t('已启用') : t('已暂停')}</span></div>
-      <p className="preserve">{item.prompt}</p>
-      <p className="muted row"><Clock3 size={15} aria-hidden />{item.period.kind === 'daily' ? t('每日') : t(weekdays[item.period.weekday - 1] ?? '')} {item.time} · {item.timezone}</p>
-      {item.nextRunAt !== null && <p className="muted">{t('下次执行')} {dateText(item.nextRunAt)}</p>}
-      <div className="actions">
-        <button className="button secondary" disabled={working === item.id} onClick={() => void change(item, 'trial')}>{t('立即试跑')}</button>
-        <button className="button subtle" onClick={() => setForm(item)}>{t('编辑')}</button>
-        <button className="button subtle" disabled={working === item.id} onClick={() => void change(item, 'toggle')}>{item.enabled ? t('暂停') : t('启用')}</button>
-        {confirmDelete !== item.id ? <button className="button subtle" onClick={() => setConfirmDelete(item.id)}><Trash2 size={15} aria-hidden />{t('删除')}</button>
-          : <><button className="button danger" disabled={working === item.id} onClick={() => void change(item, 'delete')}>{t('确认删除')}</button><button className="button subtle" onClick={() => setConfirmDelete('')}>{t('保留')}</button></>}
-      </div>
-    </article>)}</div>
-  </div>;
-}
-
-export const schemas = { notes: note.array(), threads: thread.array(), runs: run.array(), schedules: schedule.array() };

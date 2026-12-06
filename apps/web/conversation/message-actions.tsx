@@ -1,4 +1,4 @@
-import { t } from '../i18n.ts';
+import { t } from '../i18n/index.ts';
 import { Check, Copy, Pencil, Share } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 

@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { CalendarDays, Mail } from 'lucide-react';
 import { googleConnections } from '../../../packages/contracts/google.ts';
 import type { GoogleConnections, GoogleService } from '../../../packages/contracts/google.ts';
-import { api, errorMessage } from '../api.ts';
-import { t } from '../i18n.ts';
-import { Notice } from '../ui.tsx';
+import { api, errorMessage } from '../shared/api.ts';
+import { t } from '../i18n/index.ts';
+import { Notice } from '../shared/ui.tsx';
 import { authorizeGoogle, googleAuthorizationMessages } from './google-authorization.ts';
 
 const services = [

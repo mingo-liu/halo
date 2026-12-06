@@ -1,4 +1,4 @@
-import { t } from '../i18n.ts';
+import { t } from '../i18n/index.ts';
 import { ArrowUp, Mic, Square, X } from 'lucide-react';
 import { useEffect, useId, useRef } from 'react';
 import type { useSpeechInput } from './use-speech-input.ts';

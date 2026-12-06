@@ -1,11 +1,11 @@
-import { t } from '../i18n.ts';
+import { t } from '../i18n/index.ts';
 import { ArrowDownToLine, Check, ExternalLink, FileText, RotateCcw, Square, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { approval, isTerminal, note, run, runView } from '../../../packages/contracts/index.ts';
 import type { Approval, Attachment, Run, RunView, TimelineItem } from '../../../packages/contracts/index.ts';
-import { api, errorMessage } from '../api.ts';
-import { Link, navigate } from '../navigation.tsx';
-import { dateText, Markdown, Notice, Status } from '../ui.tsx';
+import { api, errorMessage } from '../shared/api.ts';
+import { Link, navigate } from '../shared/navigation.tsx';
+import { dateText, Markdown, Notice, Status } from '../shared/ui.tsx';
 import { ToolCall } from './tool-call.tsx';
 import { UserMessage } from './user-message.tsx';
 import { MessageActions } from './message-actions.tsx';

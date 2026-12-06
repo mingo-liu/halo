@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { z } from 'zod';
-import { githubCallbackPath, githubOAuthConfig } from './github-oauth.ts';
-import { googleCallbackPath, googleOAuthConfig } from './google-oauth.ts';
+import { githubCallbackPath, githubOAuthConfig } from './connectors/github/github-oauth.ts';
+import { googleCallbackPath, googleOAuthConfig } from './connectors/google/google-oauth.ts';
 
 const schema = z.object({
   HALO_DATA_DIR: z.string().default('data'),

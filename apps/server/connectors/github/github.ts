@@ -1,9 +1,9 @@
 import { z } from 'zod';
-import { githubRead, githubToken } from '../../packages/contracts/index.ts';
-import type { GitHubConnection } from '../../packages/contracts/index.ts';
-import { HttpError, required } from './errors.ts';
-import { ConnectorCredentials } from './connector-credentials.ts';
-import type { Store } from './storage/store.ts';
+import { githubRead, githubToken } from '../../../../packages/contracts/index.ts';
+import type { GitHubConnection } from '../../../../packages/contracts/index.ts';
+import { HttpError, required } from '../../errors.ts';
+import { ConnectorCredentials } from '../connector-credentials.ts';
+import type { Store } from '../../storage/store.ts';
 import { GitHubOAuth, refreshableCredential } from './github-oauth.ts';
 import type { GitHubOAuthConfig } from './github-oauth.ts';
 import { GitHubRegistration, registeredGitHubApp } from './github-registration.ts';

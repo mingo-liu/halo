@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { AccessRequest, TimelineItem } from '../../../packages/contracts/index.ts';
 import { gmailRead, googleCalendarRead } from '../../../packages/contracts/google.ts';
 import { githubRead } from '../../../packages/contracts/github.ts';
-import { t } from '../i18n.ts';
+import { t } from '../i18n/index.ts';
 
 const webScope = z.object({ query: z.string().optional(), url: z.string().optional() });
 const mailMetadata = z.object({ id: z.string(), subject: z.string().default(''), from: z.string().default('') });

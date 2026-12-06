@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
-import type { GoogleService } from '../../packages/contracts/google.ts';
-import { HttpError } from './errors.ts';
+import type { GoogleService } from '../../../../packages/contracts/google.ts';
+import { HttpError } from '../../errors.ts';
 
 export const googleCallbackPath = '/api/connectors/google/oauth/callback';
 export const googleOAuthConfig = z.object({

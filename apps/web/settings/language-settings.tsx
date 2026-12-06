@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { getLocale, parseLocale, setLocale, t } from '../i18n.ts';
+import { getLocale, parseLocale, setLocale, t } from '../i18n/index.ts';
 
 export function LanguageSettings() {
   const [status, setStatus] = useState('');

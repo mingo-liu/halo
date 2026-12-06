@@ -111,4 +111,14 @@ npm run build
 
 Pi Durable、Pi AI、Pi Schema 和 Chord 固定为 `1.7.0`。升级前停止服务并备份，验证旧会话、审批和任务恢复。
 
-项目结构及开发约定见 [AGENTS.md](AGENTS.md)。
+代码按职责组织：
+
+- `apps/server/connectors/`：GitHub、Google 连接器和共用凭据加密；授权与服务读取代码分别放在 `github/`、`google/` 中。
+- `apps/server/agent/`、`models/`、`storage/`、`attachments/`：Agent 执行、模型适配、持久化和附件处理。
+- `apps/web/app/`：应用初始化和工作台布局；`main.tsx` 保留挂载入口。
+- `apps/web/conversation/`：聊天页面和会话组件；`pages/`：任务、收件箱和定时任务页面。
+- `apps/web/shared/`：跨页面共用的 API 客户端、导航和 UI；`i18n/`：语言切换与词典。
+- `apps/web/settings/`、`speech/`：设置和语音输入。
+- `packages/contracts/`：前后端共享类型及校验；`test/`：测试和 fixtures。
+
+开发约定见 [AGENTS.md](AGENTS.md)。

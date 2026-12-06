@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { readConfig } from '../apps/server/config.ts';
-import { GitHubConnector } from '../apps/server/github.ts';
-import { GitHubOAuth, githubCallbackPath } from '../apps/server/github-oauth.ts';
+import { GitHubConnector } from '../apps/server/connectors/github/github.ts';
+import { GitHubOAuth, githubCallbackPath } from '../apps/server/connectors/github/github-oauth.ts';
 import { createServer } from '../apps/server/http.ts';
 import { Store } from '../apps/server/storage/store.ts';
 

@@ -1,10 +1,10 @@
-import { t } from '../i18n.ts';
+import { t } from '../i18n/index.ts';
 import { useState } from 'react';
 import { isTerminal, run } from '../../../packages/contracts/index.ts';
 import type { Subagent } from '../../../packages/contracts/index.ts';
-import { api, errorMessage } from '../api.ts';
-import { Link } from '../navigation.tsx';
-import { Notice, statusNames } from '../ui.tsx';
+import { api, errorMessage } from '../shared/api.ts';
+import { Link } from '../shared/navigation.tsx';
+import { Notice, statusNames } from '../shared/ui.tsx';
 import './subagents.css';
 
 export function SubagentActivity({ items, refresh }: { items: Subagent[]; refresh: () => void }) {

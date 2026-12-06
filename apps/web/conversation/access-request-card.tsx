@@ -1,9 +1,9 @@
-import { t } from '../i18n.ts';
+import { t } from '../i18n/index.ts';
 import { useEffect, useState } from 'react';
 import { accessRequest, runView } from '../../../packages/contracts/index.ts';
 import type { AccessRequest } from '../../../packages/contracts/index.ts';
-import { api, errorMessage } from '../api.ts';
-import { dateText, Notice, toolNames } from '../ui.tsx';
+import { api, errorMessage } from '../shared/api.ts';
+import { dateText, Notice, toolNames } from '../shared/ui.tsx';
 import { accessRequestSummary, gmailMessageId, gmailMessageMetadata } from './access-request-summary.ts';
 import type { GmailMessageMetadata } from './access-request-summary.ts';
 

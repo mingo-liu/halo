@@ -1,11 +1,11 @@
-import { getLocale, t } from './i18n.ts';
+import { getLocale, t } from '../i18n/index.ts';
 import { ArrowDownToLine, Check, CircleAlert, Copy, Orbit } from 'lucide-react';
 import { isValidElement, useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { ComponentPropsWithoutRef, ReactNode } from 'react';
 import MarkdownRenderer from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
-import type { Run, RunStatus } from '../../packages/contracts/index.ts';
+import type { Run, RunStatus } from '../../../packages/contracts/index.ts';
 
 export const statusNames: Record<RunStatus, string> = {
   queued: '排队中', running: '运行中', retry_wait: '等待重试', waiting_approval: '待确认',

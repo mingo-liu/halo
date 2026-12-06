@@ -2,8 +2,8 @@ import { Check, ChevronDown, X } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { modelInfo } from '../../../packages/contracts/model.ts';
 import type { ModelInfo, ReasoningLevel } from '../../../packages/contracts/model.ts';
-import { api, errorMessage } from '../api.ts';
-import { t } from '../i18n.ts';
+import { api, errorMessage } from '../shared/api.ts';
+import { t } from '../i18n/index.ts';
 
 const nativePopover = 'popover' in HTMLElement.prototype;
 const nativeInvoker = 'commandForElement' in HTMLButtonElement.prototype;

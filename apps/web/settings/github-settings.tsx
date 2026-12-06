@@ -1,10 +1,10 @@
-import { t } from '../i18n.ts';
+import { t } from '../i18n/index.ts';
 import { useEffect, useState } from 'react';
 import { Github } from 'lucide-react';
 import { githubAuthorization, githubConnection } from '../../../packages/contracts/index.ts';
 import type { GitHubConnection } from '../../../packages/contracts/index.ts';
-import { api, errorMessage } from '../api.ts';
-import { Notice } from '../ui.tsx';
+import { api, errorMessage } from '../shared/api.ts';
+import { Notice } from '../shared/ui.tsx';
 
 const authorizationMessages: Record<string, string> = {
   denied: 'GitHub 授权已取消。', expired: 'GitHub 授权已过期或校验失败，请重新连接。', failed: 'GitHub 授权失败，请重新连接。',

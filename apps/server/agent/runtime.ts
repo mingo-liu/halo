@@ -21,8 +21,8 @@ import { HttpError, required } from '../errors.ts';
 import { deletePiHistory } from '../storage/pi-history.ts';
 import type { Store, StoredAttempt, StoredInput, StoredRun } from '../storage/store.ts';
 import { approvalKey, approvalSignal, haloTools } from './tools.ts';
-import type { GitHubConnector } from '../github.ts';
-import type { GoogleConnector } from '../google.ts';
+import type { GitHubConnector } from '../connectors/github/github.ts';
+import type { GoogleConnector } from '../connectors/google/google.ts';
 import { hasSideEffect, replayPolicy, transientFailure } from './execution-policy.ts';
 import { initializeWorkspace, loadWorkspaceContext, memoryEntries, WorkspaceMemory, workspaceDirectory } from './workspace-memory.ts';
 

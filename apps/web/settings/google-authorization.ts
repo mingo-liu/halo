@@ -1,7 +1,7 @@
 import { googleAuthorization, googleAuthorizationResult, googleConnections } from '../../../packages/contracts/google.ts';
 import type { GoogleService } from '../../../packages/contracts/google.ts';
-import { api, ApiError, success } from '../api.ts';
-import { t } from '../i18n.ts';
+import { api, ApiError, success } from '../shared/api.ts';
+import { t } from '../i18n/index.ts';
 
 export const googleAuthorizationMessages: Record<string, string> = {
   denied: 'Google 授权已取消或未授予所需权限，请重新连接。',

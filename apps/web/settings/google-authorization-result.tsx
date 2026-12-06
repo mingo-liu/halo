@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { googleAuthorizationResult } from '../../../packages/contracts/google.ts';
-import { t, useLocale } from '../i18n.ts';
-import { Mark } from '../ui.tsx';
+import { t, useLocale } from '../i18n/index.ts';
+import { Mark } from '../shared/ui.tsx';
 import { googleAuthorizationChannel, googleAuthorizationMessages } from './google-authorization.ts';
 
 export function GoogleAuthorizationResult() {

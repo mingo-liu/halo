@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { googleCalendarRead } from '../../packages/contracts/google.ts';
+import { googleCalendarRead } from '../../../../packages/contracts/google.ts';
 import { GoogleConnector, googleRequest } from './google.ts';
 
 const calendar = z.object({ id: z.string(), summary: z.string().default(''), timeZone: z.string().optional(),

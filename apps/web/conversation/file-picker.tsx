@@ -1,4 +1,4 @@
-import { t } from '../i18n.ts';
+import { t } from '../i18n/index.ts';
 import { FileText, Plus, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { fileExtension, fileExtensions, imageExtensions, MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_FILE_BYTES } from '../../../packages/contracts/attachments.ts';

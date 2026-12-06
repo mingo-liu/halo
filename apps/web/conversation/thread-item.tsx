@@ -1,12 +1,12 @@
-import { t } from '../i18n.ts';
+import { t } from '../i18n/index.ts';
 import { Archive, ArchiveRestore, Ellipsis, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
 import { thread } from '../../../packages/contracts/index.ts';
 import type { Thread, ThreadUpdate } from '../../../packages/contracts/index.ts';
-import { api, errorMessage, success } from '../api.ts';
-import { Link } from '../navigation.tsx';
-import { dateText, Notice } from '../ui.tsx';
+import { api, errorMessage, success } from '../shared/api.ts';
+import { Link } from '../shared/navigation.tsx';
+import { dateText, Notice } from '../shared/ui.tsx';
 
 const nativePopover = 'popover' in HTMLElement.prototype;
 const nativeInvoker = 'commandForElement' in HTMLButtonElement.prototype;

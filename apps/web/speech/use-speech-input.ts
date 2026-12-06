@@ -1,4 +1,4 @@
-import { getLocale, t } from '../i18n.ts';
+import { getLocale, t } from '../i18n/index.ts';
 import { useEffect, useRef, useState } from 'react';
 
 type SpeechResults = ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
