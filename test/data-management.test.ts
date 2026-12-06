@@ -4,6 +4,7 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { z } from 'zod';
 import { dataSummary, memoryArchive, memoryImportResult } from '../packages/contracts/data.ts';
@@ -36,7 +37,51 @@ async function submit(server: Server) {
   } })).json());
 }
 
-test('memory import validates atomically, appends notes and prevents duplicate submissions across restart', async () => {
+function seedLegacyNote(directory: string) {
+  const db = new DatabaseSync(join(directory, 'app.sqlite'));
+  const noteId = randomUUID();
+  try {
+    db.prepare('INSERT INTO notes VALUES (?, ?, ?, 2, ?)').run(noteId, '旧笔记', '原正文', Date.now());
+    return noteId;
+  } finally { db.close(); }
+}
+
+test('upgrade stops a run waiting for the retired tool and preserves its note and approval history', async () => {
+  const fixture = await workspace();
+  await fixture.server.close();
+  try {
+    const path = join(fixture.directory, 'app.sqlite');
+    const store = new Store(path);
+    const item = store.createRun({ prompt: '旧笔记修改', requestKey: randomUUID(), trigger: 'manual' });
+    store.close();
+    const noteId = seedLegacyNote(fixture.directory);
+    const approvalId = randomUUID();
+    const db = new DatabaseSync(path);
+    try {
+      db.prepare("UPDATE runs SET status = 'waiting_approval' WHERE id = ?").run(item.id);
+      db.prepare(`INSERT INTO approvals
+        (id, runId, taskId, noteId, noteTitle, version, before, after, digest, expiresAt, status)
+        VALUES (?, ?, 1, ?, '旧笔记', 2, '原正文', '未应用的新正文', 'fixture', ?, 'pending')`)
+        .run(approvalId, item.id, noteId, Date.now() + 60_000);
+      db.prepare("INSERT INTO inbox (id, runId, approvalId, eventKey, kind, time) VALUES (?, ?, ?, ?, 'approval', ?)")
+        .run(randomUUID(), item.id, approvalId, `approval:${approvalId}`, Date.now());
+    } finally { db.close(); }
+    const server = await createServer(fixture.config);
+    try {
+      const result = runView.parse((await server.inject({ url: `/api/runs/${item.id}` })).json());
+      assert.equal(result.run.status, 'cancelled');
+      assert.deepEqual((await server.inject({ url: '/api/inbox' })).json(), []);
+      const archive = memoryArchive.parse((await server.inject({ url: '/api/data/memory' })).json());
+      assert.deepEqual(archive.notes, [{ title: '旧笔记', markdown: '原正文' }]);
+      const exported = await server.inject({ url: '/api/data/export', headers });
+      assert.equal(exported.statusCode, 200);
+      assert.match(exported.body, /"kind":"noteApproval".*"status":"cancelled"/);
+      await finished(server, (await submit(server)).id);
+    } finally { await server.close(); }
+  } finally { await rm(fixture.directory, { recursive: true, force: true }); }
+});
+
+test('legacy memory import restores preferences only and remains idempotent across restart', async () => {
   const fixture = await workspace();
   let server = fixture.server;
   try {
@@ -44,18 +89,16 @@ test('memory import validates atomically, appends notes and prevents duplicate s
     assert.equal((await server.inject({ method: 'POST', url: '/api/data/memory', payload: { key, memory } })).statusCode, 403);
     const invalid = { ...memory, notes: [...memory.notes, { title: ' ', markdown: 'invalid' }] };
     assert.equal((await server.inject({ method: 'POST', url: '/api/data/memory', headers, payload: { key, memory: invalid } })).statusCode, 400);
-    assert.equal(dataSummary.parse((await server.inject({ url: '/api/data/summary' })).json()).notes, 0);
     const imported = await server.inject({ method: 'POST', url: '/api/data/memory', headers, payload: { key, memory } });
     assert.equal(imported.statusCode, 200);
-    assert.deepEqual(memoryImportResult.parse(imported.json()), { notes: 1, preferences: true });
+    assert.deepEqual(memoryImportResult.parse(imported.json()), { preferences: true });
     await server.close();
     server = await createServer(fixture.config);
     assert.equal((await server.inject({ method: 'POST', url: '/api/data/memory', headers, payload: { key, memory } })).statusCode, 200);
-    assert.equal(dataSummary.parse((await server.inject({ url: '/api/data/summary' })).json()).notes, 1);
     assert.equal((await server.inject({ method: 'POST', url: '/api/data/memory', headers, payload: { key, memory: { ...memory, notes: [{ title: '其他内容', markdown: 'x' }] } } })).statusCode, 409);
     const exported = await server.inject({ url: '/api/data/memory' });
     assert.match(exported.headers['content-disposition'] ?? '', /halo-memory.json/);
-    assert.deepEqual(memoryArchive.parse(exported.json()), memory);
+    assert.deepEqual(memoryArchive.parse(exported.json()), { ...memory, notes: [] });
   } finally { await server.close(); await rm(fixture.directory, { recursive: true, force: true }); }
 });
 
@@ -67,15 +110,14 @@ test('business export includes all tasks beyond UI limits, attachments and histo
     store.finishRun(item, 'succeeded', null);
   }
   store.close();
+  seedLegacyNote(directory);
   t.mock.method(globalThis, 'fetch', async () => Response.json({ login: 'octocat' }));
   const server = await createServer({ dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined, model: 'faux-1' });
   try {
     await server.inject({ method: 'PUT', url: '/api/connectors/github', headers, payload: { token: 'github_pat_DO_NOT_EXPORT' } });
     const item = await submit(server);
     const done = await finished(server, item.id);
-    const report = done.artifacts[0];
-    assert.ok(report);
-    await server.inject({ method: 'POST', url: '/api/notes', headers, payload: { artifactId: report.id } });
+    assert.equal(done.artifacts.length, 1);
     assert.equal((await server.inject({ url: '/api/data/export' })).statusCode, 403);
     const exported = await server.inject({ url: '/api/data/export', headers });
     assert.equal(exported.statusCode, 200);
@@ -106,13 +148,13 @@ test('reset requires explicit confirmation and an idle workspace, removes both s
     assert.equal((await server.inject({ method: 'POST', url: '/api/data/reset', headers, payload: { confirmation: '重置 Halo' } })).statusCode, 409);
     assert.equal((await server.inject({ url: '/api/data/export', headers })).statusCode, 409);
     await finished(server, item.id);
-    await server.inject({ method: 'PUT', url: '/api/permissions', headers, payload: { web: 'deny', github: 'deny', notes: 'deny' } });
+    await server.inject({ method: 'PUT', url: '/api/permissions', headers, payload: { web: 'deny', github: 'deny' } });
     const reset = await server.inject({ method: 'POST', url: '/api/data/reset', headers, payload: { confirmation: '重置 Halo' } });
     assert.equal(reset.statusCode, 200, reset.body);
-    assert.deepEqual(dataSummary.parse((await server.inject({ url: '/api/data/summary' })).json()), { threads: 1, runs: 0, notes: 0, attachments: 0, schedules: 0, activeRuns: 0 });
+    assert.deepEqual(dataSummary.parse((await server.inject({ url: '/api/data/summary' })).json()), { threads: 1, runs: 0, attachments: 0, schedules: 0, activeRuns: 0 });
     assert.equal((await server.inject({ url: '/health' })).statusCode, 200);
     assert.equal(githubConnection.parse((await server.inject({ url: '/api/connectors/github' })).json()).status, 'disconnected');
-    assert.deepEqual(permissions.parse((await server.inject({ url: '/api/permissions' })).json()), { web: 'allow', github: 'ask', gmail: 'ask', calendar: 'ask', notes: 'ask' });
+    assert.deepEqual(permissions.parse((await server.inject({ url: '/api/permissions' })).json()), { web: 'allow', github: 'ask', gmail: 'ask', calendar: 'ask' });
     assert.equal((await server.inject({ url: `/api/threads/${item.threadId}/messages` })).statusCode, 404);
     const names = await readdir(fixture.directory);
     assert.ok(!names.includes('connector.key'));
@@ -141,8 +183,7 @@ test('a reset startup failure restores original data and returns a failure inste
     assert.equal(result.statusCode, 500);
     assert.match(result.body, /原工作台已恢复/);
     assert.equal((await server.inject({ url: '/health' })).statusCode, 200);
-    assert.equal(dataSummary.parse((await server.inject({ url: '/api/data/summary' })).json()).notes, 1);
-    assert.match((await server.inject({ url: '/api/data/memory' })).body, /PRIVATE_MEMORY_MARKER/);
+    assert.equal(memoryArchive.parse((await server.inject({ url: '/api/data/memory' })).json()).preferences?.language, 'English');
   } finally { await server.close(); await rm(fixture.directory, { recursive: true, force: true }); }
 });
 

@@ -209,42 +209,6 @@ test('a model failure after a shell side effect never automatically reruns the c
   assert.equal(state.requests(), 2);
 });
 
-test('an approved note update is not applied twice when its final model request is retried', { timeout: 15_000 }, async (t) => {
-  let noteId = '';
-  let operationId = '';
-  const state = await fixture(t, (_body, response, index) => {
-    if (index === 0) call(response, 'replace_note', { noteId, markdown: '更新后的正文' });
-    else if (index === 1) fail(response);
-    else if (index === 2) call(response, 'reuse_operation', { operationId });
-    else answer(response, '笔记已经更新');
-  });
-  const store = new Store(join(state.dataDir, 'app.sqlite'));
-  try {
-    const seed = store.createRun({ prompt: '初始笔记', requestKey: randomUUID(), trigger: 'manual' });
-    store.createReport({ runId: seed.id, taskId: 10000, title: '笔记', markdown: '原文', urls: [] });
-    const report = store.artifactsForRun(seed.id)[0];
-    assert.ok(report);
-    noteId = store.saveNote(report.id).id;
-    store.finishRun(seed, 'succeeded', null);
-  } finally { store.close(); }
-  const original = await submit(state);
-  const parked = await waitFor(state, original.id, (view) => view.run.status === 'waiting_approval');
-  const approval = parked.approvals[0];
-  assert.ok(approval);
-  await state.app.inject({ method: 'POST', url: `/api/approvals/${approval.id}/decision`, headers, payload: { decision: 'approved' } });
-  const waiting = await waitFor(state, original.id, (view) => view.run.status === 'retry_wait');
-  operationId = waiting.operations[0]?.id ?? '';
-  assert.ok(operationId);
-  makeDue(state, original.id);
-  const done = await waitFor(state, original.id, (view) => isTerminal(view.run.status));
-  assert.equal(done.run.status, 'succeeded');
-  assert.equal(done.approvals.length, 1);
-  assert.equal(done.approvals[0]?.status, 'applied');
-  const db = new Store(join(state.dataDir, 'app.sqlite'));
-  try { assert.equal(db.getNote(noteId)?.version, 2); }
-  finally { db.close(); }
-});
-
 test('SIGKILL during a shell write recovers as uncertain and never repeats the side effect', { timeout: 15_000 }, async (t) => {
   let path = '';
   let pidPath = '';

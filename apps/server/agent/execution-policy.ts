@@ -32,13 +32,12 @@ export function replayPolicy(tool: string): 'safe' | 'unsafe' {
     case 'create_report':
     case 'remember':
     case 'update_memory':
-    case 'forget_memory':
-    case 'replace_note': return 'safe';
+    case 'forget_memory': return 'safe';
     default: return 'unsafe';
   }
 }
 
 export function hasSideEffect(tool: string): boolean {
-  return tool === 'subagent' || tool === 'create_report' || tool === 'replace_note'
+  return tool === 'subagent' || tool === 'create_report'
     || tool === 'remember' || tool === 'update_memory' || tool === 'forget_memory' || replayPolicy(tool) === 'unsafe';
 }

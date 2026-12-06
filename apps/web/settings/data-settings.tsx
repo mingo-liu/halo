@@ -12,7 +12,6 @@ export function DataSettings({ refresh }: { refresh: () => void }) {
   const [summary, setSummary] = useState<z.infer<typeof dataSummary>>();
   const [draft, setDraft] = useState<z.infer<typeof memoryArchive>>();
   const [importKey, setImportKey] = useState(crypto.randomUUID());
-  const [includePreferences, setIncludePreferences] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [resetError, setResetError] = useState('');
@@ -32,27 +31,28 @@ export function DataSettings({ refresh }: { refresh: () => void }) {
     setDraft(undefined);
     setError('');
     setStatus('');
-    setIncludePreferences(false);
     setImportKey(crypto.randomUUID());
     if (!file) return;
     if (file.size > MAX_MEMORY_IMPORT_BYTES) { setError('记忆文件不能超过 8 MB。'); return; }
     try {
       const value = memoryArchive.parse(JSON.parse(await file.text()));
-      if (selection === fileSelection.current) setDraft(value);
-    } catch { if (selection === fileSelection.current) setError('文件格式无效。请选择 Halo 导出的记忆 JSON，最多 2000 篇笔记，每篇正文不超过 60000 字符。'); }
+      if (selection !== fileSelection.current) return;
+      if (!value.preferences) { setError('文件中没有可导入的回答偏好。'); return; }
+      setDraft(value);
+    } catch { if (selection === fileSelection.current) setError('文件格式无效。请选择 Halo 导出的记忆 JSON。'); }
   }
   async function importFile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!draft) return;
+    if (!draft?.preferences) return;
     const form = event.currentTarget;
     setBusy(true);
     setError('');
     setStatus('');
     try {
-      const result = await api('/data/memory', memoryImportResult, { method: 'POST', body: {
-        key: importKey, memory: { version: 1, notes: draft.notes, ...(includePreferences && draft.preferences ? { preferences: draft.preferences } : {}) },
+      await api('/data/memory', memoryImportResult, { method: 'POST', body: {
+        key: importKey, memory: { version: 1, notes: draft.notes, preferences: draft.preferences },
       } });
-      setStatus(t(result.preferences ? '已追加 {count} 篇笔记，并更新回答偏好。' : '已追加 {count} 篇笔记。', { count: result.notes }));
+      setStatus('已更新回答偏好。');
       setDraft(undefined);
       form.reset();
       setSummary(await api('/data/summary', dataSummary));
@@ -80,7 +80,7 @@ export function DataSettings({ refresh }: { refresh: () => void }) {
     } catch (cause) { setResetError(errorMessage(cause)); setError(errorMessage(cause)); setBusy(false); }
   }
   return <section className="settings-section" aria-label={t('工作台数据')}>
-    {summary && <p className="settings-stats">{t('{threads} 个会话 · {runs} 项任务 · {notes} 篇笔记 · {attachments} 个附件', summary)}</p>}
+    {summary && <p className="settings-stats">{t('{threads} 个会话 · {runs} 项任务 · {attachments} 个附件', summary)}</p>}
     <div className="settings-card">
       <div className="settings-row"><span>{t('导出记忆')}</span><button className="button subtle" aria-label={t('导出记忆')} disabled={busy} onClick={() => void exportFile('memory')}>{t('导出')}</button></div>
       <div className="settings-row"><span>{t('导出工作台数据')}</span><button className="button subtle" aria-label={t('导出工作台数据')} disabled={busy} onClick={() => void exportFile('export')}>{t('导出')}</button></div>
@@ -89,19 +89,17 @@ export function DataSettings({ refresh }: { refresh: () => void }) {
       <div className="settings-row"><span>{t('导入记忆')}</span>
         <label className="button secondary settings-file">{t('选择文件')}<input className="sr-only" type="file" accept=".json,application/json" aria-label={t('记忆 JSON 文件')} disabled={busy} onChange={(event) => void preview(event)} /></label>
       </div>
-      {draft && <>
-        <div className="settings-import-preview"><p>{t('{count} 篇笔记', { count: draft.notes.length })}</p>
-          {draft.preferences && <label className="check-label"><input type="checkbox" checked={includePreferences} onChange={(event) => setIncludePreferences(event.target.checked)} />{t('同时覆盖回答偏好')}</label>}
-          <button className="button primary" disabled={busy || (!draft.notes.length && !includePreferences)}>{t('确认导入')}</button>
-        </div>
-      </>}
+      {draft && <div className="settings-import-preview">
+        <p>{t(draft.notes.length ? '导入将覆盖回答偏好。文件中的旧笔记不会导入。' : '导入将覆盖回答偏好。')}</p>
+        <button className="button primary" disabled={busy}>{t('确认导入')}</button>
+      </div>}
     </form>
     <div className="settings-card settings-reset"><div className="settings-row"><span>{t('重置工作台')}</span>
       <button className="button subtle settings-danger" disabled={busy} {...(nativeInvoker ? { commandfor: 'halo-reset-dialog', command: 'show-modal' } : {})}
         onClick={() => { setResetError(''); setConfirmation(''); if (!nativeInvoker) dialog.current?.showModal(); }}>{t('重置')}</button>
     </div></div>
     <details className="settings-help"><summary>{t('导入与导出说明')}</summary>
-      <p>{t('记忆 JSON 可追加笔记与偏好，上限 8 MB、2000 篇笔记。工作台导出包含会话、附件、报告与计划，不含连接凭据和任务检查点；完整恢复请使用数据库备份。导出前需等待任务完成。')}</p>
+      <p>{t('记忆 JSON 只导入回答偏好，上限 8 MB。旧笔记仍可随记忆或工作台数据导出。工作台导出不含连接凭据和任务检查点；完整恢复请使用数据库备份。导出工作台前需等待任务完成。')}</p>
     </details>
     <Notice error={error} /><p className="live-status" role="status">{t(status)}</p>
     <dialog ref={dialog} id="halo-reset-dialog" className="thread-dialog" aria-labelledby="reset-heading" aria-describedby="reset-progress" onCancel={(event) => { if (busy) event.preventDefault(); }}>

@@ -19,7 +19,7 @@ export const toolNames: Record<string, string> = {
   read_attachment: '读取上传的文件',
   analyze_pdf: '分析 PDF 页面与图表',
   reuse_operation: '读取已完成操作的结果',
-  search_web: '搜索公开资料', read_source: '阅读来源', create_report: '生成 Markdown 报告', replace_note: '修改笔记',
+  search_web: '搜索公开资料', read_source: '阅读来源', create_report: '生成 Markdown 报告',
 };
 export function Mark({ size = 38 }: { size?: number }) {
   return <span className={size > 38 ? "brand-mark large" : "brand-mark"}><Orbit aria-hidden size={size * 0.62} /></span>;

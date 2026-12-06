@@ -19,12 +19,7 @@ import { WorkspaceMemory, workspaceDirectory } from './workspace-memory.ts';
 
 export const approvalSignal = defineSignal({ name: 'halo.approval', version: 1, schema: obj({ allowed: bool() }) });
 export const approvalKey = 'decision';
-const replacement = z.object({ noteId: z.uuid(), markdown: z.string().min(1).max(60_000) });
 const demoUrl = 'https://sqlite.org/wal.html';
-
-function fingerprint(noteId: string, version: number, markdown: string): string {
-  return createHash('sha256').update(JSON.stringify([noteId, version, markdown])).digest('hex');
-}
 
 function result(text: string) {
   const type: 'text' = 'text';
@@ -60,7 +55,7 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
   const search = defineTool({
     name: 'search_web',
     replay: 'safe',
-    description: 'Use the model service’s native web search to find and read public sources. Send only public keywords, never private profile or note data. Prefer official sources.',
+    description: 'Use the model service’s native web search to find and read public sources. Send only public keywords, never private profile or memory data. Prefer official sources.',
     parameters: obj({ query: str({ minLength: 1, maxLength: 500 }) }),
     async execute({ query }, api, context) {
       const run = currentRun(api.conversationId);
@@ -138,24 +133,6 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
       return result(JSON.stringify({ name: file.name, mode: 'provider-pdf-analysis', text: await analyzePdfWithModel(config, file, question, context.abortSignal) }));
     },
   });
-  const replace = defineTool({
-    name: 'replace_note',
-    description: 'Request explicit owner approval to replace an existing Halo note with new Markdown. Use a note ID supplied in the workspace context.',
-    parameters: obj({ noteId: str(), markdown: str({ minLength: 1, maxLength: 60_000 }) }),
-    replay: 'safe',
-    executionMode: 'sequential',
-    async execute(args, api) {
-      const previous = store.toolReceipt(api.taskId);
-      if (previous !== undefined) return result(previous);
-      const target = required(store.approvalForTask(api.taskId));
-      const run = currentRun(api.conversationId);
-      return result(store.replaceNote({
-        taskId: api.taskId, runId: run.id,
-        digest: fingerprint(args.noteId, target.version, args.markdown),
-      }));
-    },
-  });
-
   const githubRead = defineTool({
     name: 'github_read',
     replay: 'safe',
@@ -227,7 +204,7 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
 
   return defineExtension({
     name: 'halo',
-    tools: [subagentTool(store, currentRun), search, read, readAttachment, analyzePdf, report, replace, githubRead, gmailRead, calendarRead, reuse, remember, updateMemory, forgetMemory],
+    tools: [subagentTool(store, currentRun), search, read, readAttachment, analyzePdf, report, githubRead, gmailRead, calendarRead, reuse, remember, updateMemory, forgetMemory],
     hooks: [hook(ToolTask, {
       beforeTool(call, api) {
         if (store.toolReceipt(api.taskId) !== undefined) return undefined;
@@ -264,20 +241,7 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
           if (decision.status !== 'pending') return { block: '用户未批准此操作。' };
           return { sleep: { signals: [approvalSignal.key(approvalKey)], until: decision.expiresAt } };
         }
-        if (call.name !== 'replace_note') return allow();
-        if (store.getPermissions().notes === 'deny') return { block: '权限中心已禁止覆盖笔记。' };
-        const args = replacement.parse(call.arguments);
-        const target = required(store.getNote(args.noteId), '找不到要覆盖的笔记。');
-        const existing = store.approvalForTask(api.taskId);
-        const digest = fingerprint(args.noteId, existing?.version ?? target.version, args.markdown);
-        const decision = existing ?? store.createApproval({
-          runId: run.id, taskId: api.taskId, note: target, digest, after: args.markdown,
-          expiresAt: Date.now() + 86_400_000,
-        });
-        if (decision.digest !== digest || decision.expiresAt <= Date.now()) return { block: '此修改的确认已失效。' };
-        if (decision.status === 'approved') return allow();
-        if (decision.status !== 'pending') return { block: '用户未批准此项修改。' };
-        return { sleep: { signals: [approvalSignal.key(approvalKey)], until: decision.expiresAt } };
+        return allow();
       },
       afterTool(_call, output, api) {
         store.settleOperation(api.taskId, output.isError === true);

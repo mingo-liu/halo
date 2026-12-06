@@ -9,7 +9,7 @@ import fastifyStatic from '@fastify/static';
 import { z } from 'zod';
 import type { ConversationView, ConversationWatch } from '@earendil-works/pi-durable';
 import {
-  accessRequest, approval, id, isTerminal, MAX_FILES, permissions, preferences, prompt, run, scheduleInput, threadUpdate, title, uploadFile,
+  accessRequest, id, isTerminal, MAX_FILES, permissions, preferences, prompt, run, scheduleInput, threadUpdate, title, uploadFile,
 } from '../../packages/contracts/index.ts';
 import type { Config } from './config.ts';
 import { acquireDataLock } from './storage/data-lock.ts';
@@ -301,12 +301,6 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     store.markRead(routeId.parse(request.params).id);
     return empty;
   });
-  server.post('/api/approvals/:id/decision', async (request) => {
-    const { decision } = z.object({ decision: z.enum(['approved', 'rejected']) }).parse(request.body);
-    const item = store.decideApproval(routeId.parse(request.params).id, decision);
-    void runtime.tick();
-    return approval.parse(item);
-  });
   server.get('/api/schedules', async () => store.listSchedules());
   server.post('/api/schedules', async (request, reply) => reply.code(201).send(store.writeSchedule(scheduleInput.parse(request.body))));
   server.patch('/api/schedules/:id', async (request) => {
@@ -336,11 +330,6 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     return reply.type('text/markdown; charset=utf-8')
       .header('content-disposition', `attachment; filename="halo-report.md"; filename*=UTF-8''${filename}.md`)
       .send(references ? `${item.markdown}\n\n## 来源\n\n${references}` : item.markdown);
-  });
-  server.get('/api/notes', async () => store.listNotes());
-  server.post('/api/notes', async (request, reply) => {
-    const input = z.object({ artifactId: id }).parse(request.body);
-    return reply.code(201).send(store.saveNote(input.artifactId));
   });
   server.get('/api/preferences', async () => store.getPreferences());
   server.put('/api/preferences', async (request) => store.setPreferences(preferences.parse(request.body)));

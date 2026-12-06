@@ -9,7 +9,7 @@ import { setTimeout } from 'node:timers/promises';
 import { z } from 'zod';
 import { createServer } from '../apps/server/http.ts';
 import { Store } from '../apps/server/storage/store.ts';
-import { history, note, run, runView, subagent, thread } from '../packages/contracts/index.ts';
+import { history, run, runView, subagent, thread } from '../packages/contracts/index.ts';
 
 test('existing databases gain persistent pin, rename and archive support without losing conversations', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'halo-thread-migration-'));
@@ -86,7 +86,7 @@ function assertPiDeleted(db: DatabaseSync, records: ReturnType<typeof piRecords>
   }
 }
 
-test('conversation deletion removes parent and child Pi history, preserves main history and notes, and stays deleted after restart', { timeout: 45_000 }, async (t) => {
+test('conversation deletion removes parent and child Pi history, preserves main history, and stays deleted after restart', { timeout: 45_000 }, async (t) => {
   for (const mode of ['前台', '后台']) await t.test(mode, async () => {
     const directory = await mkdtemp(join(tmpdir(), 'halo-pi-delete-'));
     const config = { dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 2, origin: undefined, model: 'faux-1' } satisfies Parameters<typeof createServer>[0];
@@ -109,7 +109,6 @@ test('conversation deletion removes parent and child Pi history, preserves main 
       const childResult = await finished(server, child.childRunId);
       const report = childResult.artifacts[0];
       assert.ok(report);
-      const saved = note.parse((await server.inject({ method: 'POST', url: '/api/notes', headers, payload: { artifactId: report.id } })).json());
       const ids = z.object({ piId: z.number() }).array().parse(app.prepare('SELECT piId FROM threads WHERE id IN (?, ?)').all(created.id, child.childThreadId)).map((item) => item.piId);
       assert.equal(ids.length, 2);
       const deleted = piRecords(pi, ids);
@@ -121,7 +120,6 @@ test('conversation deletion removes parent and child Pi history, preserves main 
       for (const { rows } of piRecords(pi, ids)) assert.deepEqual(rows, []);
       assert.deepEqual(piRecords(pi, [mainPiId]), retained);
       assert.deepEqual(app.prepare('SELECT * FROM pi_deletions').all(), []);
-      assert.deepEqual(note.array().parse((await server.inject({ url: '/api/notes' })).json()), [saved]);
       await server.close();
       server = await createServer(config);
       assertPiDeleted(pi, deleted);
@@ -183,7 +181,7 @@ test('failed Pi cleanup rolls back, returns failure and resumes the persisted de
   }
 });
 
-test('deleting a completed conversation clears related records, preserves saved notes and rejects active work', () => {
+test('deleting a completed conversation clears related records and rejects active work', () => {
   const store = new Store(':memory:');
   try {
     const created = store.createThread('待删除');
@@ -192,11 +190,9 @@ test('deleting a completed conversation clears related records, preserves saved 
     assert.ok(store.getThread(created.id));
     store.reserveTool(item.id, 1);
     store.storeSources(item.id, [{ title: 'SQLite', url: 'https://sqlite.org/wal.html', accessedAt: Date.now() }]);
-    store.createReport({ taskId: 1, runId: item.id, title: '报告', markdown: '保留这份笔记', urls: ['https://sqlite.org/wal.html'] });
+    store.createReport({ taskId: 1, runId: item.id, title: '报告', markdown: '调研正文', urls: ['https://sqlite.org/wal.html'] });
     const report = store.artifactsForRun(item.id)[0];
     assert.ok(report);
-    const note = store.saveNote(report.id);
-    const approval = store.createApproval({ runId: item.id, taskId: 2, note, after: '新内容', digest: 'fixture', expiresAt: Date.now() + 60_000 });
     store.finishRun(item, 'succeeded', null);
     const retry = store.createRun({ threadId: created.id, prompt: '重试', requestKey: randomUUID(), trigger: 'manual', retryOf: item.id });
     store.finishRun(retry, 'succeeded', null);
@@ -205,11 +201,9 @@ test('deleting a completed conversation clears related records, preserves saved 
     assert.equal(store.getThread(created.id), undefined);
     assert.deepEqual(store.listRuns(), []);
     assert.deepEqual(store.listInbox(), []);
-    assert.equal(store.getApproval(approval.id), undefined);
     assert.equal(store.getArtifact(report.id), undefined);
     assert.equal(store.findSource(item.id, 'https://sqlite.org/wal.html'), undefined);
     assert.equal(store.toolReceipt(1), undefined);
-    assert.equal(store.getNote(note.id)?.markdown, '保留这份笔记');
     assert.throws(() => store.createRun({ threadId: created.id, prompt: '旧链接', requestKey: randomUUID(), trigger: 'manual' }), /找不到/);
   } finally { store.close(); }
 });

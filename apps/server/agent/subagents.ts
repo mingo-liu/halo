@@ -15,7 +15,7 @@ export const childToolNames = new Set(['search_web', 'read_source', 'read_attach
 export function subagentTool(store: Store, currentRun: (conversationId: number) => StoredRun) {
   return defineTool({
     name: 'subagent', replay: 'safe', executionMode: 'sequential',
-    description: 'Delegate a self-contained research or attachment analysis task with isolated context. Provide all requirements explicitly; the child sees only this task and a snapshot of attachments. Use foreground when this reply needs the result (waits); use background for independent lengthy work so the user can keep chatting (returns a task receipt; Halo delivers the final result later). Children cannot write files, run shell commands, change notes, or delegate again. At most three children per parent task. Do not delegate simple questions.',
+    description: 'Delegate a self-contained research or attachment analysis task with isolated context. Provide all requirements explicitly; the child sees only this task and a snapshot of attachments. Use foreground when this reply needs the result (waits); use background for independent lengthy work so the user can keep chatting (returns a task receipt; Halo delivers the final result later). Children cannot write files, run shell commands, or delegate again. At most three children per parent task. Do not delegate simple questions.',
     parameters: obj({ mode: oneOf(['foreground', 'background']), title: str({ minLength: 1, maxLength: 120 }), task: str({ minLength: 1, maxLength: 12_000 }) }),
     async execute(args, api, context) {
       const parent = currentRun(api.conversationId);

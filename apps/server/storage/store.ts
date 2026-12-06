@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 import { z } from 'zod';
 import {
-  accessRequest, approval, artifact, attachment, executionAttempt, inboxItem, isTerminal, note, operation, permissions, preferences, run, schedule, source, subagent, thread,
+  accessRequest, artifact, attachment, executionAttempt, id, inboxItem, isTerminal, operation, permissions, preferences, run, schedule, source, subagent, thread, title,
 } from '../../../packages/contracts/index.ts';
 import type { Artifact, Preferences, Run, RunStatus, Schedule, ScheduleInput, Source, ThreadUpdate } from '../../../packages/contracts/index.ts';
 import type { AccessRequest } from '../../../packages/contracts/index.ts';
@@ -11,7 +11,7 @@ import { HttpError, required } from '../errors.ts';
 import { nextOccurrence } from '../schedules.ts';
 import type { ParsedFile } from '../attachments/attachments.ts';
 import { documentContent } from '../attachments/attachments.ts';
-import { dataSummary, memoryArchive, memoryImportResult } from '../../../packages/contracts/data.ts';
+import { dataSummary, memoryImport, memoryImportResult } from '../../../packages/contracts/data.ts';
 import { EXECUTION_BUDGET_MS, MAX_RETRIES, retryDelay } from '../agent/execution-policy.ts';
 import { contextSnapshot, memoryWrite } from '../agent/workspace-memory.ts';
 import type { GoogleService } from '../../../packages/contracts/google.ts';
@@ -34,9 +34,14 @@ const attemptRow = executionAttempt.extend({
   afterEntry: z.number(), lastEntry: sqliteId, submissionId: sqliteId, createdAt: z.number(),
 });
 const operationRow = operation.extend({ arguments: z.string() });
-const approvalRow = approval.extend({ taskId: z.number(), digest: z.string(), signalPending: sqlBoolean });
 const scheduleRow = schedule.omit({ period: true }).extend({
   enabled: sqlBoolean, cadence: z.enum(['daily', 'weekly']), weekday: z.number().nullable(),
+});
+const legacyNote = z.object({ id, title, markdown: z.string(), version: z.number(), updatedAt: z.number() });
+const legacyNoteApproval = z.object({
+  id, runId: id, noteId: id, noteTitle: title, version: z.number(),
+  before: z.string(), after: z.string(), expiresAt: z.number(),
+  status: z.enum(['pending', 'approved', 'rejected', 'expired', 'applied', 'conflict', 'cancelled']),
 });
 const inboxRow = inboxItem.extend({ read: sqlBoolean });
 const jsonSources = z.string().transform((value) => source.array().parse(JSON.parse(value)));
@@ -62,7 +67,6 @@ const accessRow = accessRequest.extend({ taskId: z.number(), digest: z.string(),
 export type StoredRun = z.infer<typeof runRow>;
 export type StoredInput = z.infer<typeof inputRow>;
 export type StoredAttempt = z.infer<typeof attemptRow>;
-export type StoredApproval = z.infer<typeof approvalRow>;
 export type StoredThread = z.infer<typeof threadRow>;
 type RunDraft = {
   threadId?: string;
@@ -252,6 +256,11 @@ export class Store {
         this.#db.exec("ALTER TABLE threads ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat' CHECK (kind IN ('chat', 'main'))");
       }
       this.#db.exec("CREATE UNIQUE INDEX IF NOT EXISTS threads_one_main ON threads(kind) WHERE kind = 'main'");
+      // Stop only runs with unfinished approvals for the retired note tool before Pi resumes.
+      this.#db.exec(`UPDATE runs SET cancelRequested = 1 WHERE status IN ${active}
+        AND id IN (SELECT runId FROM approvals WHERE status IN ('pending', 'approved') OR signalPending = 1);
+        UPDATE approvals SET status = 'cancelled' WHERE status IN ('pending', 'approved');
+        UPDATE approvals SET signalPending = 0 WHERE signalPending = 1;`);
       const now = Date.now();
       this.#db.prepare(`INSERT INTO threads (id, title, createdAt, updatedAt, kind)
         VALUES (?, '主会话', ?, ?, 'main') ON CONFLICT DO NOTHING`).run(randomUUID(), now, now);
@@ -347,28 +356,25 @@ export class Store {
   dataSummary() {
     return dataSummary.parse(this.#db.prepare(`SELECT
       (SELECT count(*) FROM threads) AS threads, (SELECT count(*) FROM runs) AS runs,
-      (SELECT count(*) FROM notes) AS notes, (SELECT count(*) FROM attachments) AS attachments,
+      (SELECT count(*) FROM attachments) AS attachments,
       (SELECT count(*) FROM schedules) AS schedules, (SELECT count(*) FROM runs WHERE status IN ${active}) AS activeRuns`).get());
   }
 
   exportMemory() {
-    return { version: 1, notes: this.listNotes().map(({ title, markdown }) => ({ title, markdown })), preferences: this.getPreferences() };
+    return { version: 1, notes: this.#all(legacyNote.pick({ title: true, markdown: true }), 'SELECT title, markdown FROM notes ORDER BY updatedAt DESC'), preferences: this.getPreferences() };
   }
 
-  importMemory(input: z.infer<typeof memoryArchive>, key: string) {
+  importMemory(input: z.infer<typeof memoryImport>['memory'], key: string) {
     return this.#transaction(() => {
       const digest = createHash('sha256').update(JSON.stringify(input)).digest('hex');
-      const previous = this.#one(z.object({ digest: z.string(), notes: z.number(), preferences: sqlBoolean }), 'SELECT * FROM memory_imports WHERE requestKey = ?', key);
+      const previous = this.#one(z.object({ digest: z.string(), preferences: sqlBoolean }), 'SELECT digest, preferences FROM memory_imports WHERE requestKey = ?', key);
       if (previous) {
         if (previous.digest !== digest) throw new HttpError(409, '此导入标识已用于另一份文件。');
         return memoryImportResult.parse(previous);
       }
-      const insert = this.#db.prepare('INSERT INTO notes (id, title, markdown, version, updatedAt) VALUES (?, ?, ?, 1, ?)');
-      for (const item of input.notes) insert.run(randomUUID(), item.title, item.markdown, Date.now());
-      if (input.preferences) this.setPreferences(input.preferences);
-      const result = { notes: input.notes.length, preferences: input.preferences !== undefined };
-      this.#db.prepare('INSERT INTO memory_imports VALUES (?, ?, ?, ?)').run(key, digest, result.notes, +result.preferences);
-      return result;
+      this.setPreferences(input.preferences);
+      this.#db.prepare('INSERT INTO memory_imports VALUES (?, ?, 0, 1)').run(key, digest);
+      return { preferences: true };
     });
   }
 
@@ -387,11 +393,11 @@ export class Store {
     yield* this.#exportRows('subagent', subagentRow, 'SELECT * FROM subagents ORDER BY createdAt');
     yield* this.#exportRows('operation', operationRow, 'SELECT * FROM tool_operations ORDER BY rowid');
     for (const item of this.listSchedules()) yield { kind: 'schedule', value: item };
-    yield* this.#exportRows('note', note, 'SELECT * FROM notes ORDER BY updatedAt');
+    yield* this.#exportRows('note', legacyNote, 'SELECT * FROM notes ORDER BY updatedAt');
     yield* this.#exportRows('report', artifactRow, 'SELECT * FROM artifacts ORDER BY createdAt');
     yield* this.#exportRows('source', source.extend({ runId: z.uuid() }), 'SELECT * FROM sources ORDER BY rowid');
     yield* this.#exportRows('inbox', inboxRow, 'SELECT * FROM inbox ORDER BY time');
-    yield* this.#exportRows('noteApproval', approval, 'SELECT * FROM approvals ORDER BY rowid');
+    yield* this.#exportRows('noteApproval', legacyNoteApproval, 'SELECT * FROM approvals ORDER BY rowid');
     yield* this.#exportRows('accessRequest', accessRequest, 'SELECT * FROM access_requests ORDER BY rowid');
     for (const row of this.#db.prepare('SELECT a.*, r.threadId FROM attachments a JOIN runs r ON r.id = a.runId ORDER BY a.rowid').iterate()) {
       const item = fileRow.parse(row);
@@ -399,15 +405,14 @@ export class Store {
     }
   }
 
-  getPermissions() { return permissions.parse(this.#db.prepare('SELECT web, github, notes, gmail, calendar FROM permissions WHERE id = 1').get()); }
+  getPermissions() { return permissions.parse(this.#db.prepare('SELECT web, github, gmail, calendar FROM permissions WHERE id = 1').get()); }
   setPermissions(input: z.input<typeof permissions>) {
     const value = permissions.parse({ ...this.getPermissions(), ...input });
     return this.#transaction(() => {
-      this.#db.prepare('UPDATE permissions SET web = ?, github = ?, notes = ?, gmail = ?, calendar = ? WHERE id = 1').run(value.web, value.github, value.notes, value.gmail, value.calendar);
+      this.#db.prepare('UPDATE permissions SET web = ?, github = ?, gmail = ?, calendar = ? WHERE id = 1').run(value.web, value.github, value.gmail, value.calendar);
       for (const group of ['web', 'github', 'gmail', 'calendar'] satisfies AccessRequest['group'][]) {
         if (value[group] === 'deny') this.#db.prepare(`UPDATE access_requests SET status = 'rejected', signalPending = 1 WHERE "group" = ? AND status IN ('pending', 'approved')`).run(group);
       }
-      if (value.notes === 'deny') this.#db.prepare("UPDATE approvals SET status = 'rejected', signalPending = 1 WHERE status IN ('pending', 'approved')").run();
       return this.getPermissions();
     });
   }
@@ -720,7 +725,6 @@ export class Store {
     });
   }
   cancelPendingApprovals(runId: string) {
-    this.#db.prepare("UPDATE approvals SET status = 'cancelled', signalPending = 0 WHERE runId = ? AND status IN ('pending', 'approved')").run(runId);
     this.#db.prepare("UPDATE access_requests SET status = 'cancelled', signalPending = 0 WHERE runId = ? AND status IN ('pending', 'approved')").run(runId);
   }
   retryRun(previousId: string, requestKey: string, afterEntry: number) {
@@ -781,8 +785,6 @@ export class Store {
       this.#db.prepare(`UPDATE run_attempts SET phase = ?, finishedAt = COALESCE(finishedAt, ?),
         lastEntry = COALESCE(?, lastEntry), errorCode = ?, error = ? WHERE id = ? AND phase != 'failed'`)
         .run(state, now, lastEntry, errorCode, error, item.attemptId);
-      this.#db.prepare(`UPDATE approvals SET status = 'cancelled', signalPending = 0 WHERE runId = ?
-        AND status IN ('pending', 'approved')`).run(item.id);
       this.#db.prepare(`UPDATE access_requests SET status = 'cancelled', signalPending = 0 WHERE runId = ?
         AND status IN ('pending', 'approved')`).run(item.id);
       this.#db.prepare('UPDATE threads SET updatedAt = ? WHERE id = ?').run(now, item.threadId);
@@ -839,58 +841,20 @@ export class Store {
     return this.getPreferences();
   }
 
-  #notify(runId: string, kind: 'approval' | 'result' | 'failure', at: number, approvalId?: string) {
-    this.#db.prepare('INSERT OR IGNORE INTO inbox (id, runId, approvalId, eventKey, kind, time) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(randomUUID(), runId, approvalId ?? null, `${kind}:${approvalId ?? runId}`, kind, at);
+  #notify(runId: string, kind: 'result' | 'failure', at: number) {
+    this.#db.prepare('INSERT OR IGNORE INTO inbox (id, runId, eventKey, kind, time) VALUES (?, ?, ?, ?, ?)')
+      .run(randomUUID(), runId, `${kind}:${runId}`, kind, at);
   }
-  listInbox() { return this.#all(inboxRow, 'SELECT * FROM inbox ORDER BY time DESC LIMIT 200'); }
+  listInbox() { return this.#all(inboxRow, 'SELECT * FROM inbox WHERE approvalId IS NULL ORDER BY time DESC LIMIT 200'); }
   markRead(id: string) { this.#db.prepare('UPDATE inbox SET read = 1 WHERE id = ?').run(id); }
-  getApproval(id: string) { return this.#one(approvalRow, 'SELECT * FROM approvals WHERE id = ?', id); }
-  approvalForTask(taskId: number) { return this.#one(approvalRow, 'SELECT * FROM approvals WHERE taskId = ?', taskId); }
-  approvalsForRun(runId: string) {
-    return this.#all(approval, 'SELECT * FROM approvals WHERE runId = ? ORDER BY expiresAt', runId);
-  }
-  pendingSignals() { return [...this.#all(approvalRow, 'SELECT * FROM approvals WHERE signalPending = 1'), ...this.#all(accessRow, 'SELECT * FROM access_requests WHERE signalPending = 1')]; }
+  pendingSignals() { return this.#all(accessRow, 'SELECT * FROM access_requests WHERE signalPending = 1'); }
   markSignalSent(id: string) {
-    this.#db.prepare('UPDATE approvals SET signalPending = 0 WHERE id = ?').run(id);
     this.#db.prepare('UPDATE access_requests SET signalPending = 0 WHERE id = ?').run(id);
   }
   expireApprovals(now = Date.now()) {
-    this.#db.prepare(`UPDATE approvals SET status = 'expired', signalPending = 0
-      WHERE status IN ('pending', 'approved') AND expiresAt <= ?`).run(now);
     this.#db.prepare(`UPDATE access_requests SET status = 'expired', signalPending = 0
       WHERE status IN ('pending', 'approved') AND expiresAt <= ?`).run(now);
   }
-  createApproval({ runId, taskId, note: target, after, digest, expiresAt }: {
-    runId: string; taskId: number; note: z.infer<typeof note>; after: string; digest: string; expiresAt: number;
-  }): StoredApproval {
-    return this.#transaction(() => {
-      const existing = this.approvalForTask(taskId);
-      if (existing) return existing;
-      const id = randomUUID();
-      this.#db.prepare(`INSERT INTO approvals
-        (id, runId, taskId, noteId, noteTitle, version, before, after, digest, expiresAt, status)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`)
-        .run(id, runId, taskId, target.id, target.title, target.version, target.markdown, after, digest, expiresAt);
-      this.#notify(runId, 'approval', Date.now(), id);
-      this.markWaiting(runId, true);
-      return required(this.getApproval(id));
-    });
-  }
-  decideApproval(id: string, decision: 'approved' | 'rejected', now = Date.now()) {
-    this.expireApprovals(now);
-    return this.#transaction(() => {
-      const item = required(this.getApproval(id));
-      if (item.status === decision || (item.status === 'applied' && decision === 'approved')) return item;
-      if (item.status !== 'pending') throw new HttpError(409, '此确认事项已处理或已过期。');
-      const parent = required(this.getRun(item.runId));
-      if (parent.cancelRequested || isTerminal(parent.status)) throw new HttpError(409, '任务正在停止或已经结束。');
-      this.#db.prepare('UPDATE approvals SET status = ?, signalPending = 1 WHERE id = ?').run(decision, id);
-      this.#db.prepare('UPDATE inbox SET read = 1 WHERE approvalId = ?').run(id);
-      return required(this.getApproval(id));
-    });
-  }
-
   toolReceipt(taskId: number) {
     return this.#one(receipt, 'SELECT result FROM tool_receipts WHERE taskId = ?', taskId)?.result;
   }
@@ -984,37 +948,6 @@ export class Store {
       this.#db.prepare('INSERT INTO artifacts VALUES (?, ?, ?, ?, ?, ?)')
         .run(id, runId, title, markdown, JSON.stringify(sources), Date.now());
       return this.#recordToolReceipt(taskId, `报告已保存。编号 ${id}`);
-    });
-  }
-  listNotes() { return this.#all(note, 'SELECT * FROM notes ORDER BY updatedAt DESC'); }
-  getNote(id: string) { return this.#one(note, 'SELECT * FROM notes WHERE id = ?', id); }
-  saveNote(artifactId: string) {
-    return this.#transaction(() => {
-      const report = required(this.getArtifact(artifactId));
-      const existing = this.getNote(artifactId);
-      if (existing) return existing;
-      this.#db.prepare('INSERT INTO notes VALUES (?, ?, ?, 1, ?)')
-        .run(artifactId, report.title, report.markdown, Date.now());
-      return required(this.getNote(artifactId));
-    });
-  }
-  replaceNote({ taskId, runId, digest }: { taskId: number; runId: string; digest: string }): string {
-    return this.#transaction(() => {
-      const existing = this.toolReceipt(taskId);
-      if (existing !== undefined) return existing;
-      if (this.getPermissions().notes === 'deny') throw new HttpError(403, '权限中心已禁止覆盖笔记。');
-      const item = required(this.approvalForTask(taskId));
-      const parent = required(this.getRun(runId));
-      if (item.status !== 'approved' || item.runId !== runId || item.digest !== digest
-        || item.expiresAt <= Date.now() || parent.cancelRequested || this.isSuperseding(parent) || isTerminal(parent.status)) {
-        throw new HttpError(409, '此修改的确认已失效。');
-      }
-      const now = Date.now();
-      const changed = this.#db.prepare('UPDATE notes SET markdown = ?, version = version + 1, updatedAt = ? WHERE id = ? AND version = ?')
-        .run(item.after, now, item.noteId, item.version);
-      this.#db.prepare('UPDATE approvals SET status = ? WHERE id = ?')
-        .run(changed.changes ? 'applied' : 'conflict', item.id);
-      return this.#recordToolReceipt(taskId, changed.changes ? '笔记已更新。' : '笔记已有新版本，修改未执行。');
     });
   }
 }

@@ -315,9 +315,9 @@ test('old databases acquire safe permission defaults without losing prior polici
   old.close();
   const store = new Store(path);
   try {
-    assert.deepEqual(store.getPermissions(), { web: 'deny', github: 'allow', notes: 'ask', gmail: 'ask', calendar: 'ask' });
+    assert.deepEqual(store.getPermissions(), { web: 'deny', github: 'allow', gmail: 'ask', calendar: 'ask' });
     store.setPermissions({ gmail: 'deny', calendar: 'allow' });
-    store.setPermissions({ web: 'allow', github: 'ask', notes: 'ask' });
+    store.setPermissions({ web: 'allow', github: 'ask' });
     assert.equal(store.getPermissions().gmail, 'deny');
     assert.equal(store.getPermissions().calendar, 'allow');
   } finally { store.close(); }

@@ -13,7 +13,7 @@ import { Store } from '../apps/server/storage/store.ts';
 test('permission requests enforce expiry, cancellation, revocation and conversation deletion', () => {
   const store = new Store(':memory:');
   try {
-    assert.deepEqual(store.getPermissions(), { web: 'allow', github: 'ask', gmail: 'ask', calendar: 'ask', notes: 'ask' });
+    assert.deepEqual(store.getPermissions(), { web: 'allow', github: 'ask', gmail: 'ask', calendar: 'ask' });
     const item = store.createRun({ prompt: '读取仓库', requestKey: randomUUID(), trigger: 'manual' });
     store.markDispatched(item.id, 1);
     const draft = { runId: item.id, group: 'github', tool: 'github_read', scope: '{"resource":"repositories"}', digest: 'exact-arguments-and-connection', expiresAt: Date.now() + 60_000 } satisfies Omit<Parameters<Store['createAccessRequest']>[0], 'taskId'>;
@@ -27,7 +27,7 @@ test('permission requests enforce expiry, cancellation, revocation and conversat
     const expired = store.createAccessRequest({ ...draft, taskId: 2, expiresAt: Date.now() - 1 });
     assert.throws(() => store.decideAccessRequest(expired.id, 'approved'), /过期/);
     const revoked = store.createAccessRequest({ ...draft, taskId: 3 });
-    store.setPermissions({ web: 'allow', github: 'deny', notes: 'ask' });
+    store.setPermissions({ web: 'allow', github: 'deny' });
     assert.equal(store.accessForTask(3)?.status, 'rejected');
     assert.throws(() => store.decideAccessRequest(revoked.id, 'approved'), /已处理/);
     assert.ok(store.pendingSignals().some((signal) => signal.id === revoked.id));
@@ -64,7 +64,7 @@ test('tool gates park before execution, survive restart, and enforce denied poli
     for (const payload of [{ notes: 'allow' }, { web: 'invalid' }, { unknown: true }]) {
       assert.equal((await server.inject({ method: 'PUT', url: '/api/permissions', headers, payload })).statusCode, 400);
     }
-    assert.equal((await server.inject({ method: 'PUT', url: '/api/permissions', headers, payload: { web: 'ask', github: 'ask', notes: 'ask' } })).statusCode, 200);
+    assert.equal((await server.inject({ method: 'PUT', url: '/api/permissions', headers, payload: { web: 'ask', github: 'ask' } })).statusCode, 200);
     const item = await submit();
     const parked = await waitFor(item.id, (view) => view.accessRequests.some((entry) => entry.status === 'pending'));
     assert.equal(parked.run.status, 'waiting_approval');
@@ -87,7 +87,7 @@ test('tool gates park before execution, survive restart, and enforce denied poli
     assert.ok(done.accessRequests.every((entry) => entry.status === 'applied'));
     const revokedRun = await submit();
     await waitFor(revokedRun.id, (view) => view.accessRequests.some((entry) => entry.status === 'pending'));
-    await server.inject({ method: 'PUT', url: '/api/permissions', headers, payload: { web: 'deny', github: 'deny', notes: 'deny' } });
+    await server.inject({ method: 'PUT', url: '/api/permissions', headers, payload: { web: 'deny', github: 'deny' } });
     const revoked = await waitFor(revokedRun.id, (view) => view.run.status === 'succeeded');
     assert.equal(revoked.artifacts.length, 0);
     assert.equal(revoked.accessRequests[0]?.status, 'rejected');

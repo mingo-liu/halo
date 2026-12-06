@@ -51,12 +51,6 @@ export const operation = z.object({
 });
 export const source = z.object({ title: z.string(), url: z.url({ protocol: /^https?$/ }), accessedAt: z.number() });
 export const artifact = z.object({ id, runId: id, title, markdown: z.string(), sources: z.array(source), createdAt: z.number() });
-export const note = z.object({ id, title, markdown: z.string(), version: z.number(), updatedAt: z.number() });
-export const approval = z.object({
-  id, runId: id, noteId: id, noteTitle: title, version: z.number(),
-  before: z.string(), after: z.string(), expiresAt: z.number(),
-  status: z.enum(['pending', 'approved', 'rejected', 'expired', 'applied', 'conflict', 'cancelled']),
-});
 export const inboxItem = z.object({
   id, runId: id, approvalId: id.nullable(), time: z.number(), read: z.boolean(),
   kind: z.enum(['approval', 'result', 'failure', 'skipped']),
@@ -99,7 +93,7 @@ export const history = z.object({ items: z.array(timelineItem), cursor: z.string
 export const runSubmission = run.extend({ message: timelineItem });
 export const runView = z.object({
   run, items: z.array(timelineItem), partial: z.string(), artifacts: z.array(artifact.omit({ markdown: true })),
-  approvals: z.array(approval), cursor: z.string().nullable(),
+  cursor: z.string().nullable(),
   accessRequests: accessRequest.array().default([]),
   adjusting: z.boolean().default(false),
   attempts: executionAttempt.array().default([]),
@@ -113,8 +107,6 @@ export type ThreadUpdate = z.infer<typeof threadUpdate>;
 export type Run = z.infer<typeof run>;
 export type Source = z.infer<typeof source>;
 export type Artifact = z.infer<typeof artifact>;
-export type Note = z.infer<typeof note>;
-export type Approval = z.infer<typeof approval>;
 export type InboxItem = z.infer<typeof inboxItem>;
 export type Preferences = z.infer<typeof preferences>;
 export type ScheduleInput = z.infer<typeof scheduleInput>;

@@ -6,7 +6,6 @@ export const permissions = z.object({
   github: permissionMode.default('ask'),
   gmail: permissionMode.default('ask'),
   calendar: permissionMode.default('ask'),
-  notes: z.enum(['ask', 'deny']).default('ask'),
 }).strict();
 export const accessRequest = z.object({
   id: z.uuid(), runId: z.uuid(), group: z.enum(['web', 'github', 'gmail', 'calendar']),

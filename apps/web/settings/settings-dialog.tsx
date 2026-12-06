@@ -1,8 +1,8 @@
 import { t } from '../i18n/index.ts';
-import { BookOpen, ChevronRight, Database, FileText, PanelsTopLeft, Plug, ShieldCheck, X } from 'lucide-react';
+import { Database, FileText, PanelsTopLeft, Plug, ShieldCheck, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { preferences } from '../../../packages/contracts/index.ts';
-import type { AccessRequest, Note, Preferences } from '../../../packages/contracts/index.ts';
+import type { AccessRequest, Preferences } from '../../../packages/contracts/index.ts';
 import { api, errorMessage } from '../shared/api.ts';
 import { LanguageSettings } from './language-settings.tsx';
 import { AppearanceSettings } from './appearance-settings.tsx';
@@ -11,23 +11,22 @@ import { GoogleSettings } from './google-settings.tsx';
 import { PermissionSettings } from './permission-settings.tsx';
 import type { PermissionSettingsHandle } from './permission-settings.tsx';
 import { DataSettings } from './data-settings.tsx';
-import { Markdown, Notice } from '../shared/ui.tsx';
+import { Notice } from '../shared/ui.tsx';
 import { WorkspaceSettings } from './workspace-settings.tsx';
 import type { WorkspaceSettingsHandle } from './workspace-settings.tsx';
 import type { WorkspaceFileName } from '../../../packages/contracts/workspace.ts';
 
-export type SettingsSection = 'general' | 'workspace' | 'connectors' | 'permissions' | 'data' | 'notes';
+export type SettingsSection = 'general' | 'workspace' | 'connectors' | 'permissions' | 'data';
 const sections = [
   { id: 'general', label: '常规', icon: PanelsTopLeft },
   { id: 'workspace', label: '人格与记忆', icon: FileText },
   { id: 'connectors', label: '第三方连接', icon: Plug },
   { id: 'permissions', label: '权限中心', icon: ShieldCheck },
   { id: 'data', label: '数据管理', icon: Database },
-  { id: 'notes', label: '笔记', icon: BookOpen },
 ] satisfies { id: SettingsSection; label: string; icon: typeof PanelsTopLeft }[];
 
-export function SettingsDialog({ value, notes, requests, loaded, loadError, initialSection, refresh, onClose }: {
-  value: Preferences; notes: Note[]; requests: AccessRequest[]; loaded: boolean; loadError: string; initialSection: SettingsSection;
+export function SettingsDialog({ value, requests, loaded, loadError, initialSection, refresh, onClose }: {
+  value: Preferences; requests: AccessRequest[]; loaded: boolean; loadError: string; initialSection: SettingsSection;
   refresh: () => void; onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -40,7 +39,6 @@ export function SettingsDialog({ value, notes, requests, loaded, loadError, init
   const [section, setSection] = useState(initialSection);
   const [expandedFile, setExpandedFile] = useState<WorkspaceFileName | null>(null);
   const [error, setError] = useState('');
-  const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [preferencesDirty, setPreferencesDirty] = useState(false);
   const [permissionsDirty, setPermissionsDirty] = useState(false);
@@ -86,10 +84,6 @@ export function SettingsDialog({ value, notes, requests, loaded, loadError, init
   async function requestClose() {
     if (await saveChanges()) dialog.current?.close();
   }
-  async function copy(id: string) {
-    try { await navigator.clipboard.writeText(id); setStatus('编号已复制'); }
-    catch { setStatus(t('请手动复制：{id}', { id })); }
-  }
   return <dialog ref={dialog} className={`settings-dialog${expandedFile ? ' settings-dialog-expanded' : ''}`} aria-labelledby="settings-title" aria-busy={busy} closedby={busy ? 'none' : 'closerequest'} onCancel={(event) => { if (event.target !== event.currentTarget) return; event.preventDefault(); if (expandedFile && !saving.current) setExpandedFile(null); else void requestClose(); }} onClose={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <p className="sr-only" role="status">{busy ? t('正在保存…') : ''}</p>
     <div className="settings-layout">
@@ -128,14 +122,6 @@ export function SettingsDialog({ value, notes, requests, loaded, loadError, init
             <div id="settings-workspace" hidden={section !== 'workspace'}><WorkspaceSettings ref={workspaceSettings} onUnsavedChange={onUnsavedChange} expandedFile={expandedFile} onExpandedChange={(name) => { setExpandedFile(name); content.current?.scrollTo(0, 0); }} /></div>
             <div id="settings-permissions" hidden={section !== 'permissions'}><PermissionSettings ref={permissionSettings} requests={requests} refresh={refresh} onUnsavedChange={setPermissionsDirty} /></div>
             <div id="settings-data" hidden={section !== 'data'}><DataSettings refresh={refresh} /></div>
-            <div id="settings-notes" hidden={section !== 'notes'}>
-              {notes.length === 0 ? <p className="settings-empty">{t('暂无笔记')}</p> : notes.map((item) => <details className="settings-note settings-card" key={item.id}>
-                <summary><ChevronRight size={16} aria-hidden /><span className="settings-note-title">{item.title}</span><span className="muted">v{item.version}</span></summary>
-                <Markdown>{item.markdown}</Markdown>
-                <button className="button subtle" onClick={() => void copy(item.id)}>{t('复制编号')}</button>
-              </details>)}
-              <p className="live-status" role="status">{t(status)}</p>
-            </div>
           </>}
         </div>
       </div>

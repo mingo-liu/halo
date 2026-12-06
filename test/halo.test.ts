@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout } from 'node:timers/promises';
 import type { InjectOptions } from 'fastify';
 import { z } from 'zod';
-import { approval, history, inboxItem, note, run, runView, schedule, thread } from '../packages/contracts/index.ts';
+import { history, inboxItem, run, runView, schedule, thread } from '../packages/contracts/index.ts';
 import type { RunView } from '../packages/contracts/index.ts';
 import { createServer } from '../apps/server/http.ts';
 import type { Config } from '../apps/server/config.ts';
@@ -46,7 +46,7 @@ test('due schedules create one task per occurrence and skip old backlogs', () =>
   } finally { store.close(); }
 });
 
-test('SQLite-backed API completes a report and resumes a parked approval after reopen', { timeout: 35_000 }, async () => {
+test('SQLite-backed API keeps report downloads after reopen and no longer exposes note routes', { timeout: 35_000 }, async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'halo-test-'));
   const config = {
     dataDir, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1,
@@ -115,39 +115,13 @@ test('SQLite-backed API completes a report and resumes a parked approval after r
     assert.ok(report);
     const download = await request('GET', `/api/artifacts/${report.id}`);
     assert.match(download.body, /https:\/\/sqlite\.org\/wal\.html/);
-    const saved = note.parse((await request('POST', '/api/notes', { artifactId: report.id })).json());
+    assert.equal((await request('GET', '/api/notes')).statusCode, 404);
+    assert.equal((await request('POST', '/api/notes', { artifactId: report.id })).statusCode, 404);
+    assert.equal((await request('POST', `/api/approvals/${randomUUID()}/decision`, { decision: 'approved' })).statusCode, 404);
 
-    const edit = run.parse((await request('POST', submitUrl, {
-      key: randomUUID(), prompt: `更新笔记 ${saved.id} 本次审批更新后的笔记。`,
-    })).json());
-    const waiting = await waitFor(edit.id, (view) => view.run.status === 'waiting_approval' && view.approvals.length === 1);
-    const approvalId = waiting.approvals[0]?.id;
-    assert.ok(approvalId);
     await server.close();
     server = await createServer(config);
-
-    const decision = await request('POST', `/api/approvals/${approvalId}/decision`, { decision: 'approved' });
-    assert.equal(decision.statusCode, 200);
-    assert.equal(approval.parse(decision.json()).id, approvalId);
-    const complete = await waitFor(edit.id, (view) => view.run.status === 'succeeded');
-    assert.equal(complete.approvals[0]?.status, 'applied');
-    const notes = note.array().parse((await request('GET', '/api/notes')).json());
-    assert.equal(notes[0]?.markdown, '本次审批更新后的笔记。');
-    assert.equal(notes[0]?.version, 2);
-    const repeated = await request('POST', `/api/approvals/${approvalId}/decision`, { decision: 'approved' });
-    assert.equal(approval.parse(repeated.json()).status, 'applied');
-
-    const laterEdit = run.parse((await request('POST', submitUrl, {
-      key: randomUUID(), prompt: `更新笔记 ${saved.id} 这次写入应被拒绝。`,
-    })).json());
-    const waitingAgain = await waitFor(laterEdit.id, (view) => view.run.status === 'waiting_approval' && view.approvals.length === 1);
-    const rejectedId = waitingAgain.approvals[0]?.id;
-    assert.ok(rejectedId);
-    await request('POST', `/api/approvals/${rejectedId}/decision`, { decision: 'rejected' });
-    const rejected = await waitFor(laterEdit.id, (view) => view.run.status === 'succeeded');
-    assert.equal(rejected.approvals[0]?.status, 'rejected');
-    assert.equal(note.array().parse((await request('GET', '/api/notes')).json())[0]?.version, 2);
-
+    assert.equal((await request('GET', `/api/artifacts/${report.id}`)).body, download.body);
     const plan = schedule.parse((await request('POST', '/api/schedules', draft)).json());
     const trial = run.parse((await request('POST', `/api/schedules/${plan.id}/runs`, { key: randomUUID() })).json());
     await waitFor(trial.id, (view) => view.run.status === 'succeeded');

@@ -203,8 +203,8 @@ export function Chat({ selected, runs, refresh, showApprovals }: { selected?: Th
           <span className="typing-dots" aria-hidden="true"><span /><span /><span /></span></>}
       </div>}
       {view?.run.status === 'waiting_approval' && <div className="chat-approval-notice" role="status"><span>{t('等待你确认')}</span><button type="button" className="button subtle" onClick={showApprovals}>{t('查看审批')}</button></div>}
-      {view && (!busy || view.run.status === 'waiting_approval' || view.run.status === 'retry_wait') && (view.artifacts.length > 0 || view.approvals.length > 0 || view.run.error || view.run.retryCount > 0) && <RunSummary view={view} refresh={refresh} />}
-      {view && !busy && view.artifacts.length === 0 && view.approvals.length === 0 && !view.run.error && view.run.retryCount === 0
+      {view && (!busy || view.run.status === 'waiting_approval' || view.run.status === 'retry_wait') && (view.artifacts.length > 0 || view.run.error || view.run.retryCount > 0) && <RunSummary view={view} refresh={refresh} />}
+      {view && !busy && view.artifacts.length === 0 && !view.run.error && view.run.retryCount === 0
         && <div className="chat-run-actions"><RunControls item={view.run} refresh={refresh} /></div>}
     </div>
     <div className="composer-layer" ref={composerLayer}>

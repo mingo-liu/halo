@@ -147,7 +147,7 @@ export function ThreadItem({ item, selected, running, onSelect, onChanged }: {
       {dialog && <form onSubmit={(event) => void submitDialog(event)}>
         <h1 id={`${id}-heading`}>{dialog === 'rename' ? t('重命名对话') : t('删除对话？')}</h1>
         {dialog === 'rename' ? <label>{t('对话名称')}<input value={draft} onChange={(event) => setDraft(event.target.value)} maxLength={120} required autoFocus /></label>
-          : <p>{t('确定删除「{title}」及相关任务和报告吗？删除后无法从工作台恢复，已保存的笔记会保留。', { title: item.title })}</p>}
+          : <p>{t('确定删除「{title}」及相关任务和报告吗？删除后无法从工作台恢复。', { title: item.title })}</p>}
         <Notice error={error} />
         <div className="actions">
           <button type="button" className="button secondary" autoFocus={dialog === 'delete'} disabled={working} onClick={() => modal.current?.close()}>{t('取消')}</button>

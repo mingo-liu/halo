@@ -1,8 +1,8 @@
 import { t } from '../i18n/index.ts';
-import { Archive, Bell, CalendarClock, CheckCheck, CheckCircle2, ListTodo, Menu, MessageSquare, PanelRight, Plus, Search, Settings as SettingsIcon, ShieldCheck, X } from 'lucide-react';
+import { Archive, Bell, CalendarClock, CheckCircle2, ListTodo, Menu, MessageSquare, PanelRight, Plus, Search, Settings as SettingsIcon, ShieldCheck, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { accessRequest, inboxItem, isTerminal, note as noteSchema, preferences, run as runSchema, schedule as scheduleSchema, thread as threadSchema } from '../../../packages/contracts/index.ts';
-import type { AccessRequest, InboxItem, Note, Preferences, Run, Schedule, Thread } from '../../../packages/contracts/index.ts';
+import { accessRequest, inboxItem, isTerminal, preferences, run as runSchema, schedule as scheduleSchema, thread as threadSchema } from '../../../packages/contracts/index.ts';
+import type { AccessRequest, InboxItem, Preferences, Run, Schedule, Thread } from '../../../packages/contracts/index.ts';
 import { api, errorMessage } from '../shared/api.ts';
 import { Link, navigate, useLocation } from '../shared/navigation.tsx';
 import { Chat } from '../conversation/chat-page.tsx';
@@ -24,8 +24,8 @@ const nav = [
   { href: '/settings', title: '设置', icon: SettingsIcon },
 ];
 const defaultPreferences: Preferences = { language: '简体中文', format: '', topics: '' };
-type WorkspaceData = { threads: Thread[]; runs: Run[]; inbox: InboxItem[]; schedules: Schedule[]; notes: Note[]; prefs: Preferences; requests: AccessRequest[] };
-const initialData: WorkspaceData = { threads: [], runs: [], inbox: [], schedules: [], notes: [], prefs: defaultPreferences, requests: [] };
+type WorkspaceData = { threads: Thread[]; runs: Run[]; inbox: InboxItem[]; schedules: Schedule[]; prefs: Preferences; requests: AccessRequest[] };
+const initialData: WorkspaceData = { threads: [], runs: [], inbox: [], schedules: [], prefs: defaultPreferences, requests: [] };
 
 export function Workspace({ demo }: { demo: boolean }) {
   useEffect(() => {
@@ -43,7 +43,7 @@ export function Workspace({ demo }: { demo: boolean }) {
   const [showArchived, setShowArchived] = useState(false);
   const [mobileThreads, setMobileThreads] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
-  const [contextTab, setContextTab] = useState<'activity' | 'approvals' | 'notes'>('activity');
+  const [contextTab, setContextTab] = useState<'activity' | 'approvals'>('activity');
   const [keyboardFocus, setKeyboardFocus] = useState(true);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>();
   useEffect(() => { setSettingsSection(undefined); }, [url.pathname, url.search]);
@@ -54,13 +54,13 @@ export function Workspace({ demo }: { demo: boolean }) {
   }
   const refresh = useCallback(async (signal?: AbortSignal) => {
     try {
-      const [threads, runs, inbox, schedules, notes, prefs, requests] = await Promise.all([
+      const [threads, runs, inbox, schedules, prefs, requests] = await Promise.all([
         api('/threads', threadSchema.array(), { signal }), api('/runs', runSchema.array(), { signal }),
         api('/inbox', inboxItem.array(), { signal }), api('/schedules', scheduleSchema.array(), { signal }),
-        api('/notes', noteSchema.array(), { signal }), api('/preferences', preferences, { signal }),
+        api('/preferences', preferences, { signal }),
         api('/access-requests', accessRequest.array(), { signal }),
       ]);
-      setData({ threads, runs, inbox, schedules, notes, prefs, requests });
+      setData({ threads, runs, inbox, schedules, prefs, requests });
       setPrefsLoaded(true);
       setError('');
     } catch (cause) {
@@ -156,10 +156,7 @@ export function Workspace({ demo }: { demo: boolean }) {
       <div className="context-tabs" role="tablist" aria-label={t('助理面板')} onKeyDown={(event) => {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
         event.preventDefault();
-        const tabs = ['activity', 'approvals', 'notes'] as const;
-        const index = tabs.indexOf(contextTab);
-        const next = tabs[event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length];
-        if (!next) return;
+        const next = event.key === 'Home' ? 'activity' : event.key === 'End' ? 'approvals' : contextTab === 'activity' ? 'approvals' : 'activity';
         setContextTab(next);
         event.currentTarget.querySelector<HTMLButtonElement>(`#context-tab-${next}`)?.focus();
       }}>
@@ -168,9 +165,6 @@ export function Workspace({ demo }: { demo: boolean }) {
         </button>
         <button type="button" role="tab" id="context-tab-approvals" aria-selected={contextTab === 'approvals'} tabIndex={contextTab === 'approvals' ? 0 : -1} onClick={() => setContextTab('approvals')}>
           <ShieldCheck size={18} aria-hidden /><span>{t('审批')}</span>{pendingApprovals > 0 && <span className="context-count">{pendingApprovals}</span>}
-        </button>
-        <button type="button" role="tab" id="context-tab-notes" aria-selected={contextTab === 'notes'} tabIndex={contextTab === 'notes' ? 0 : -1} onClick={() => setContextTab('notes')}>
-          <CheckCheck size={18} aria-hidden /><span>{t('笔记')}</span>
         </button>
       </div>
       <div className="context-tab-content context-scroll" role="tabpanel" aria-labelledby={`context-tab-${contextTab}`} tabIndex={0}>
@@ -186,11 +180,7 @@ export function Workspace({ demo }: { demo: boolean }) {
           <span><strong>{item.prompt}</strong><small>{t(statusNames[item.status])} · {dateText(item.updatedAt)}</small></span>
         </button>)}
       </section>
-      </> : contextTab === 'notes' ? <section className="context-section"><div className="context-heading"><h3>{t('个人笔记')}</h3><Link href="/settings" onClick={(event) => { event.preventDefault(); openSettings('notes'); }}>{t('查看全部')}</Link></div>
-        {data.notes.length === 0 ? <p className="context-empty-text">{t('将任务报告存为笔记，方便下次使用。')}</p> : data.notes.slice(0, 8).map((item) => <button className="context-item" key={item.id} onClick={() => openSettings('notes')}>
-          <span className="context-icon"><CheckCheck size={18} aria-hidden /></span><span><strong>{item.title}</strong><small>{dateText(item.updatedAt)}</small></span>
-        </button>)}
-      </section> : approvalRequests.length === 0 ? <div className="approvals-empty">
+      </> : approvalRequests.length === 0 ? <div className="approvals-empty">
         <ShieldCheck size={36} strokeWidth={1.5} aria-hidden /><h2>{t('任务审批')}</h2><p>{t('暂无审批')}</p>
       </div> : <section className="context-approvals">
         <h2>{t('任务审批')}</h2>
@@ -203,7 +193,7 @@ export function Workspace({ demo }: { demo: boolean }) {
     </aside>
     {(mobileThreads || contextOpen) && <button className="panel-scrim" aria-label={t('关闭侧栏')} onClick={() => { setMobileThreads(false); setContextOpen(false); }} />}
     {(settingsSection !== undefined || url.pathname === '/settings') && <SettingsDialog initialSection={settingsSection ?? (url.searchParams.get('section') === 'connectors' ? 'connectors' : 'general')}
-      value={data.prefs} notes={data.notes} requests={data.requests} loaded={prefsLoaded} loadError={error} refresh={reload}
+      value={data.prefs} requests={data.requests} loaded={prefsLoaded} loadError={error} refresh={reload}
       onClose={() => { setSettingsSection(undefined); if (url.pathname === '/settings') navigate('/'); }} />}
   </div>;
 }

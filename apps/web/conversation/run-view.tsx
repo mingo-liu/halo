@@ -1,8 +1,8 @@
 import { t } from '../i18n/index.ts';
-import { ArrowDownToLine, Check, ExternalLink, FileText, RotateCcw, Square, X } from 'lucide-react';
+import { ArrowDownToLine, ExternalLink, FileText, RotateCcw, Square } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
-import { approval, isTerminal, note, run, runView } from '../../../packages/contracts/index.ts';
-import type { Approval, Attachment, Run, RunView, TimelineItem } from '../../../packages/contracts/index.ts';
+import { isTerminal, run, runView } from '../../../packages/contracts/index.ts';
+import type { Attachment, Run, RunView, TimelineItem } from '../../../packages/contracts/index.ts';
 import { api, errorMessage } from '../shared/api.ts';
 import { Link, navigate } from '../shared/navigation.tsx';
 import { dateText, Markdown, Notice, Status } from '../shared/ui.tsx';
@@ -102,55 +102,7 @@ export function Timeline({ items, partial, onEdit }: { items: TimelineItem[]; pa
   </div>;
 }
 
-const approvalStatus: Record<Approval['status'], string> = {
-  pending: '待确认', approved: '已批准，等待执行', rejected: '已拒绝', expired: '已过期',
-  applied: '已更新笔记', conflict: '版本冲突', cancelled: '已停止',
-};
-
-export function ApprovalCard({ item, refresh }: { item: Approval; refresh: () => void }) {
-  const [busy, setBusy] = useState(false);
-  const [local, setLocal] = useState<Approval['status']>();
-  const [error, setError] = useState('');
-  async function decide(decision: 'approved' | 'rejected') {
-    setBusy(true);
-    setError('');
-    try {
-      const update = await api(`/approvals/${item.id}/decision`, approval, { method: 'POST', body: { decision } });
-      setLocal(update.status);
-      refresh();
-    } catch (cause) { setError(errorMessage(cause)); }
-    finally { setBusy(false); }
-  }
-  const status = item.status === 'pending' ? (local ?? item.status) : item.status;
-  return <article className="approval-card">
-    <div className="row between"><h3>{t('更新「{title}」', { title: item.noteTitle })}</h3><span className="tag">{t(approvalStatus[status])}</span></div>
-    <p className="muted">{t('当前版本 {version} · 截止 {expires}', { version: item.version, expires: dateText(item.expiresAt) })}</p>
-    <details open={status === 'pending'}>
-      <summary>{t('查看覆盖内容')}</summary>
-      <div className="comparison">
-        <div><h4>{t('现有内容')}</h4><pre>{item.before}</pre></div>
-        <div><h4>{t('拟更新内容')}</h4><pre>{item.after}</pre></div>
-      </div>
-    </details>
-    {status === 'pending' && <div className="actions">
-      <button className="button primary" disabled={busy} onClick={() => void decide('approved')}><Check size={16} aria-hidden />{t('批准修改')}</button>
-      <button className="button secondary" disabled={busy} onClick={() => void decide('rejected')}><X size={16} aria-hidden />{t('拒绝')}</button>
-    </div>}
-    <Notice error={error} />
-  </article>;
-}
-
 function ReportCard({ item }: { item: RunView['artifacts'][number] }) {
-  const [busy, setBusy] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [error, setError] = useState('');
-  async function save() {
-    setBusy(true);
-    setError('');
-    try { await api('/notes', note, { method: 'POST', body: { artifactId: item.id } }); setSaved(true); }
-    catch (cause) { setError(errorMessage(cause)); }
-    finally { setBusy(false); }
-  }
   return <article className="report-card">
     <div className="row"><FileText size={20} aria-hidden /><h3>{item.title}</h3></div>
     {item.sources.length > 0 && <details>
@@ -162,9 +114,7 @@ function ReportCard({ item }: { item: RunView['artifacts'][number] }) {
     </details>}
     <div className="actions">
       <a className="button secondary" href={`/api/artifacts/${item.id}`} download><ArrowDownToLine size={16} aria-hidden />{t('下载 Markdown')}</a>
-      <button className="button subtle" onClick={() => void save()} disabled={busy || saved}>{saved ? t('已存入笔记') : t('存为笔记')}</button>
     </div>
-    <Notice error={error} />
   </article>;
 }
 
@@ -210,7 +160,6 @@ export function RunSummary({ view, refresh }: { view: RunView; refresh: () => vo
       </li>)}</ul>
     </details>}
     <Notice error={view.run.status === 'retry_wait' ? '' : view.run.error ?? ''} />
-    {view.approvals.map((item) => <ApprovalCard key={item.id} item={item} refresh={refresh} />)}
     {view.artifacts.map((item) => <ReportCard key={item.id} item={item} />)}
   </section>;
 }

@@ -16,9 +16,8 @@ test('interface language defaults to Chinese and rejects unsupported stored valu
 test('translations preserve parameters, unknown messages, and repeat-announcement whitespace', () => {
   assert.equal(translate('en', '设置'), 'Settings');
   assert.equal(translate('zh-CN', '设置'), '设置');
-  assert.equal(translate('en', '更新「{title}」', { title: '<script>用户笔记</script>' }), 'Update “<script>用户笔记</script>”');
-  assert.equal(translate('zh-CN', '{count} 篇笔记', { count: 3 }), '3 篇笔记');
-  assert.equal(translate('en', '{count} 篇笔记', { count: 3 }), '3 notes');
+  assert.equal(translate('en', '确定删除「{title}」及相关任务和报告吗？删除后无法从工作台恢复。', { title: '<script>用户输入</script>' }),
+    'Delete “<script>用户输入</script>” and its tasks and reports? This cannot be undone in the workspace.');
   assert.equal(translate('en', 'unknown {value}'), 'unknown {value}');
   assert.equal(translate('en', 'constructor'), 'constructor');
   assert.equal(translate('en', '已复制\u00a0'), 'Copied\u00a0');
