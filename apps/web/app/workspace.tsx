@@ -104,7 +104,6 @@ export function Workspace({ demo }: { demo: boolean }) {
           <Icon size={21} strokeWidth={1.7} aria-hidden />{href === '/inbox' && unread > 0 && <span className="rail-count">{unread}</span>}
         </Link>)}
       </nav>
-      <Link className="rail-new" href="/?new=1" title={t('新对话')} aria-label={t('新对话')} onClick={() => setMobileThreads(false)}><Plus size={22} aria-hidden /></Link>
     </aside>
     <aside className="sidebar" aria-label={t('会话列表')}>
       <div className="thread-heading">

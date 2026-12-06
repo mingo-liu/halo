@@ -188,12 +188,11 @@ html:has(.chat-active), html:has(.chat-active) body { overflow: hidden; overscro
 .main-content:has(> .chat-active) { overflow: hidden; }
 .nav-rail { display: flex; flex-direction: column; align-items: center; justify-content: safe center; border-right: 1px solid var(--line); padding: 1rem .6rem; gap: 1.4rem; background: var(--surface-soft); min-height: 0; }
 .nav-rail nav { display: grid; gap: .65rem; }
-.nav-rail nav a, .nav-rail nav button, .rail-new { position: relative; display: grid; place-items: center; width: 2.75rem; height: 2.75rem; color: var(--muted); border-radius: .9rem; }
+.nav-rail nav a, .nav-rail nav button { position: relative; display: grid; place-items: center; width: 2.75rem; height: 2.75rem; color: var(--muted); border-radius: .9rem; }
 .nav-rail nav button { padding: 0; border: 0; background: transparent; }
 .nav-rail a:hover, .nav-rail button:hover { color: var(--link); background: var(--hover); text-decoration: none; }
 .nav-rail a[aria-current] { color: var(--link); background: var(--accent-soft); }
 .nav-rail a[aria-current]::after { content: ''; position: absolute; left: -.6rem; width: 3px; height: 1rem; background: var(--accent); border-radius: 1rem; }
-.rail-new { border: 1px solid var(--line); }
 .rail-count { position: absolute; top: .2rem; right: 0; min-width: 1rem; height: 1rem; display: grid; place-items: center; background: var(--accent); color: white; font-size: .7rem; border-radius: 1rem; }
 .sidebar { position: static; width: auto; height: auto; min-height: 0; padding: 1.55rem 1rem 1rem; background: var(--surface-soft); color: var(--ink); border-right: 1px solid var(--line); gap: 1.2rem; }
 .thread-heading { display: none; gap: .5rem; padding: .2rem .4rem; }
