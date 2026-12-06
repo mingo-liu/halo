@@ -24,8 +24,8 @@ export function ModelSettings() {
     setProviderId((previous) => next.providers.some((provider) => provider.id === previous) ? previous : configured ?? next.providers[0]?.id ?? '');
   }, []);
   useEffect(() => { void load().catch((cause: unknown) => setError(errorMessage(cause))); }, [load]);
-  const current = catalog?.providers.find((provider) => provider.id === providerId);
-  const filtered = catalog?.providers.filter((provider) => `${provider.name} ${provider.id}`.toLowerCase().includes(query.toLowerCase())) ?? [];
+  const filtered = catalog?.providers.filter((provider) => `${provider.name} ${provider.id}`.toLowerCase().includes(query.trim().toLowerCase())) ?? [];
+  const current = filtered.find((provider) => provider.id === providerId) ?? filtered[0];
   const changed = useCallback(async () => { await load(); window.dispatchEvent(new Event('halo-model-changed')); }, [load]);
   function closeCustom() { setCustom(false); customTrigger.current?.focus(); }
   function providerName(selection: ModelSelection) {
@@ -46,17 +46,17 @@ export function ModelSettings() {
           <button ref={customTrigger} type="button" className="model-text-button" aria-expanded={custom} aria-controls="custom-provider-form" onClick={() => setCustom(!custom)}>{t('添加自定义端点')}</button>
         </div>
         <div className="provider-filters">
-          <search><label htmlFor="provider-search">{t('搜索提供商')}</label><input id="provider-search" name="provider-search" type="search" value={query} placeholder={t('输入名称搜索')} autoCapitalize="none" spellCheck={false} onChange={(event) => setQuery(event.target.value)} /></search>
+          <search><label htmlFor="provider-search">{t('搜索提供商')}</label><input id="provider-search" name="provider-search" type="search" value={query} placeholder={t('输入名称搜索')} autoCorrect="off" autoCapitalize="none" spellCheck={false} onChange={(event) => setQuery(event.target.value)} /></search>
           <div><label htmlFor="provider-select">{t('提供商')}</label>
-            <select id="provider-select" name="provider" value={providerId} onChange={(event) => { setProviderId(event.target.value); setCustom(false); }}>
-              {!filtered.some((provider) => provider.id === providerId) && current && <option value={current.id}>{current.name}</option>}
+            <select id="provider-select" name="provider" value={current?.id ?? ''} disabled={!filtered.length} onChange={(event) => { setProviderId(event.target.value); setCustom(false); }}>
+              {!filtered.length && <option value="">{t('没有匹配的提供商')}</option>}
               {filtered.map((provider) => <option key={provider.id} value={provider.id}>{provider.name} · {t(statusNames[provider.status])}</option>)}
             </select>
           </div>
         </div>
         {filtered.length === 0 && <p role="status">{t('没有匹配的提供商')}</p>}
       </section>
-      <div id="custom-provider-form" hidden={!custom}>{custom && <CustomProvider onCancel={closeCustom} onCreated={async (id) => { await changed(); setProviderId(id); closeCustom(); }} />}</div>
+      <div id="custom-provider-form" hidden={!custom}>{custom && <CustomProvider onCancel={closeCustom} onCreated={async (id) => { await changed(); setQuery(''); setProviderId(id); closeCustom(); }} />}</div>
       {current && <ProviderSettings key={current.id} provider={current} defaults={catalog.defaults} changed={changed} />}
     </>}
   </div>;

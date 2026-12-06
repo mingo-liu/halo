@@ -45,7 +45,7 @@ test('ChatGPT registration uses PKCE and a stable host, verifies consent and reu
     assert.ok(body.get('code_verifier'));
     exchanges++;
     return Response.json({ access_token: 'access-secret', refresh_token: 'refresh-secret', expires_in: 3600,
-      scope: 'openid profile email offline_access resource.api chatgpt.tokens.use.direct',
+      scope: 'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct',
       id_token: identity(authorization.searchParams.get('nonce')!, 'issued-client') });
   });
   const auth = chatGPTOAuth(async () => current, () => hostId);
@@ -54,6 +54,7 @@ test('ChatGPT registration uses PKCE and a stable host, verifies consent and reu
       notify(event) {
         if (event.type !== 'auth_url') return;
         authorization = new URL(event.url);
+        assert.equal(authorization.searchParams.get('scope'), 'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct');
         assert.equal(authorization.searchParams.get('ext_agent_host_id'), `urn:uuid:${hostId}`);
         assert.equal(authorization.searchParams.get('client_id'), login === 0 ? 'dynamic_agent_client' : 'issued-client');
         assert.equal(authorization.searchParams.get('agent_name_hint'), login === 0 ? 'Halo' : null);
@@ -72,6 +73,7 @@ test('ChatGPT registration uses PKCE and a stable host, verifies consent and reu
     });
     assert.equal(current.subject, 'fixture-subject');
     assert.equal(current.clientId, 'issued-client');
+    assert.deepEqual(current.scopes, ['openid', 'profile', 'email', 'offline_access', 'resource.invoke', 'chatgpt.tokens.use.direct']);
     assert.ok(current.idToken);
   }
   assert.equal(exchanges, 2);

@@ -271,20 +271,37 @@ test('disconnect suppresses ambient credentials and durable chat catalogs surviv
 
 test('ChatGPT model picker uses the account catalog including newly released models and preserves it offline', async (t) => {
   const { service, store, config } = await setup(t);
-  await service.credentials.modify('openai-native', async () => ({ type: 'oauth', access: 'account-token', refresh: 'refresh', expires: Date.now() + 3600000, clientId: 'client' }));
   assert.deepEqual(await service.listModels('openai-native'), []);
+  await service.credentials.modify('openai-native', async () => ({ type: 'oauth', access: 'account-token', refresh: 'refresh', expires: Date.now() + 3600000, clientId: 'client' }));
   const requests = t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
     assert.equal(String(input), 'https://api.openai.com/v1/models');
     assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer account-token');
     return Response.json({ models: [{ slug: 'account-only-new-model', display_name: 'Account model', visibility: 'list' }, { slug: 'hidden-model', display_name: 'Hidden', visibility: 'hidden' }] });
   });
-  const models = await service.refresh('openai-native');
+  const models = await service.listModels('openai-native');
   assert.deepEqual(models.map((model) => model.id), ['account-only-new-model']);
   await service.setDefaults({ chat: { providerId: 'openai-native', modelId: 'account-only-new-model' }, tools: null });
   const restored = new ModelService(store, config);
   try { assert.deepEqual((await restored.listModels('openai-native')).map((model) => model.id), ['account-only-new-model']); }
   finally { await restored.close(); }
   assert.equal(requests.mock.callCount(), 1);
+  assert.deepEqual((await service.refresh('openai-native')).map((model) => model.id), ['account-only-new-model']);
+  assert.equal(requests.mock.callCount(), 2);
+});
+
+test('initial ChatGPT catalog loading can retry failures and caches a valid empty catalog', async (t) => {
+  const { service } = await setup(t);
+  await service.credentials.modify('openai-native', async () => ({ type: 'oauth', access: 'account-token', refresh: 'refresh', expires: Date.now() + 3600000, clientId: 'client' }));
+  let fail = true;
+  const requests = t.mock.method(globalThis, 'fetch', async () => fail
+    ? Response.json({ error: 'fixture failure' }, { status: 503 }) : Response.json({ models: [] }));
+  await assert.rejects(service.listModels('openai-native'), /无法获取 ChatGPT/);
+  assert.equal((await service.credentials.read('openai-native'))?.type, 'oauth');
+  fail = false;
+  assert.deepEqual(await service.listModels('openai-native'), []);
+  assert.deepEqual(await service.listModels('openai-native'), []);
+  assert.equal(requests.mock.callCount(), 2);
+  assert.equal(service.defaults().chat, null);
 });
 
 test('OpenAI runtime alias preserves subscription request rules and tool-call IDs', async (t) => {

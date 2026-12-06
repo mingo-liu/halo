@@ -7,7 +7,7 @@ import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 
 const resource = 'https://api.openai.com/v1';
 const issuer = 'https://auth.openai.com';
-const scope = 'openid profile email offline_access resource.api chatgpt.tokens.use.direct';
+const scope = 'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct';
 const tokenResponse = z.object({ access_token: z.string().min(1), refresh_token: z.string().min(1), expires_in: z.number().positive(), scope: z.string(), id_token: z.string().min(1) });
 const registration = z.object({ clientId: z.string().min(1), idToken: z.string().optional(), subject: z.string().optional() });
 

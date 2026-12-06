@@ -196,16 +196,21 @@ export class ModelService {
   }
   async listModels(id: string) {
     this.#provider(id);
+    if (id === 'openai-native' && this.#store.modelData('chatgpt-models') === undefined
+      && (await this.credentials.read(id))?.type === 'oauth') await this.#refreshChatGPTModels();
     return (await this.available(id)).map((model) => ({ id: model.id, name: model.name, images: model.input.includes('image'), reasoning: model.reasoning }));
+  }
+  async #refreshChatGPTModels(signal?: AbortSignal) {
+    const auth = required(await this.models.getAuth('openai-native', { signal }), '请先连接模型提供商。');
+    const response = await fetch('https://api.openai.com/v1/models', { headers: { authorization: `Bearer ${auth.auth.apiKey}` }, redirect: 'error', signal: signal ?? AbortSignal.timeout(20000) });
+    if (!response.ok) throw new HttpError(502, '无法获取 ChatGPT 账号的模型目录，请检查账号权限后重试。');
+    const result = z.object({ models: chatGPTCatalog }).parse(await response.json());
+    this.#store.writeModelData('chatgpt-models', JSON.stringify(result.models));
   }
   async refresh(id: string, signal?: AbortSignal) {
     this.#provider(id);
     if (id === 'openai-native' && (await this.credentials.read(id))?.type === 'oauth') {
-      const auth = required(await this.models.getAuth(id, { signal }), '请先连接模型提供商。');
-      const response = await fetch('https://api.openai.com/v1/models', { headers: { authorization: `Bearer ${auth.auth.apiKey}` }, redirect: 'error', signal: signal ?? AbortSignal.timeout(20000) });
-      if (!response.ok) throw new HttpError(502, '无法获取 ChatGPT 账号的模型目录，请检查账号权限后重试。');
-      const result = z.object({ models: chatGPTCatalog }).parse(await response.json());
-      this.#store.writeModelData('chatgpt-models', JSON.stringify(result.models));
+      await this.#refreshChatGPTModels(signal);
     } else {
       const result = await this.models.refresh({ providers: [id], force: true, signal });
       if (result.errors.size) throw new HttpError(502, '模型目录刷新失败，请检查连接配置。');
