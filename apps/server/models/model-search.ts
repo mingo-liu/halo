@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { source } from '../../../packages/contracts/index.ts';
 import type { Source } from '../../../packages/contracts/index.ts';
-import type { Config } from '../config.ts';
+import type { ModelEndpointConfig } from './endpoint.ts';
 
 const responseOutput = z.object({ status: z.enum(['completed', 'incomplete']), output: z.array(z.unknown()) });
 const webCall = z.object({
@@ -65,7 +65,7 @@ function searchResult(value: unknown): { text: string; sources: Source[] } {
   return { text: texts.map(({ text }) => text).join('\n').slice(0, 9_000), sources: [...sources.values()].slice(0, 12) };
 }
 
-export async function searchWithModel(config: Extract<Config, { demo: false }>, query: string, signal?: AbortSignal) {
+export async function searchWithModel(config: ModelEndpointConfig, query: string, signal?: AbortSignal) {
   const deepseekFlash = new URL(config.openai.baseUrl).hostname === 'api.deepseek.com' && config.model === 'deepseek-flash';
   const timeout = AbortSignal.timeout(55_000);
   const response = await fetch(`${config.openai.baseUrl}/responses`, {

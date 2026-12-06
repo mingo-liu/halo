@@ -1,3 +1,4 @@
+import { configureModel } from './fixtures/model-settings.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -37,10 +38,8 @@ test('each task receives the current local date and weekday, including after mid
   const address = fixture.address();
   assert.ok(address && typeof address === 'object');
   const dataDir = await mkdtemp(join(tmpdir(), 'halo-clock-'));
-  const server = await createServer(readConfig({
-    HALO_DATA_DIR: dataDir, HALO_MODEL: 'custom-model', HALO_MODEL_API: 'chat-completions',
-    OPENAI_API_KEY: 'fixture-key', OPENAI_BASE_URL: `http://127.0.0.1:${address.port}/v1`,
-  }));
+  const server = await createServer(readConfig({ HALO_DATA_DIR: dataDir }));
+  await configureModel(server, { model: 'custom-model', api: 'chat-completions', apiKey: 'fixture-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
   t.after(async () => {
     await server.close();
     fixture.close();

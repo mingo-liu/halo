@@ -1,3 +1,4 @@
+import { configureModel } from './fixtures/model-settings.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -50,9 +51,9 @@ async function fixture(t: TestContext, handle: (body: z.infer<typeof modelInput>
   const address = model.address();
   assert.ok(address && typeof address === 'object');
   const dataDir = await mkdtemp(join(tmpdir(), 'halo-execution-'));
-  const config = readConfig({ HALO_DATA_DIR: dataDir, HALO_MAX_ACTIVE_RUNS: '1', HALO_MODEL: 'retry-model', HALO_MODEL_API: 'chat-completions',
-    OPENAI_API_KEY: 'fixture-key', OPENAI_BASE_URL: `http://127.0.0.1:${address.port}/v1` });
+  const config = readConfig({ HALO_DATA_DIR: dataDir, HALO_MAX_ACTIVE_RUNS: '1' });
   const state = { app: await createServer(config), config, dataDir, requests: () => count };
+  await configureModel(state.app, { model: 'retry-model', api: 'chat-completions', apiKey: 'fixture-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
   t.after(async () => { await state.app.close(); model.close(); model.closeAllConnections(); await rm(dataDir, { recursive: true, force: true }); });
   return state;
 }

@@ -17,7 +17,7 @@ const headers = { 'x-halo-request': '1' };
 const memory = { version: 1, notes: [{ title: '导入的笔记', markdown: 'PRIVATE_MEMORY_MARKER' }], preferences: { language: 'English', format: '列表', topics: '数据库' } };
 async function workspace() {
   const directory = await mkdtemp(join(tmpdir(), 'halo-data-'));
-  const config = { dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined, model: 'faux-1' } satisfies Parameters<typeof createServer>[0];
+  const config = { dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined } satisfies Parameters<typeof createServer>[0];
   return { directory, config, server: await createServer(config) };
 }
 type Server = Awaited<ReturnType<typeof createServer>>;
@@ -112,7 +112,7 @@ test('business export includes all tasks beyond UI limits, attachments and histo
   store.close();
   seedLegacyNote(directory);
   t.mock.method(globalThis, 'fetch', async () => Response.json({ login: 'octocat' }));
-  const server = await createServer({ dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined, model: 'faux-1' });
+  const server = await createServer({ dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined });
   try {
     await server.inject({ method: 'PUT', url: '/api/connectors/github', headers, payload: { token: 'github_pat_DO_NOT_EXPORT' } });
     const item = await submit(server);

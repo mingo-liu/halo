@@ -22,10 +22,11 @@ export function ComposerModelInfo({ onSavingChange }: { onSavingChange: (saving:
 
   useEffect(() => {
     const controller = new AbortController();
-    void api('/model', modelInfo, { signal: controller.signal }).then(setModel).catch(() => {
+    const update = () => { void api('/model', modelInfo, { signal: controller.signal }).then(setModel).catch(() => {
       if (!controller.signal.aborted) setError('模型信息不可用');
-    });
-    return () => controller.abort();
+    }); };
+    update(); window.addEventListener('halo-model-changed', update);
+    return () => { controller.abort(); window.removeEventListener('halo-model-changed', update); };
   }, []);
 
   function close() {
@@ -39,7 +40,7 @@ export function ComposerModelInfo({ onSavingChange }: { onSavingChange: (saving:
     onSavingChange(true);
     setError('');
     try {
-      setModel(await api('/model', modelInfo, { method: 'PUT', body: { id: model.id, reasoning } }));
+      setModel(await api('/model', modelInfo, { method: 'PUT', body: { id: model.id, providerId: model.providerId, reasoning } }));
       close();
       trigger.current?.focus();
     } catch (cause) { setError(errorMessage(cause)); }

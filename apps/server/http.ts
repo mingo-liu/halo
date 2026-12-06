@@ -17,7 +17,7 @@ import { HttpError, required } from './errors.ts';
 import { AgentRuntime } from './agent/runtime.ts';
 import { Store } from './storage/store.ts';
 import { parseFiles } from './attachments/attachments.ts';
-import { currentModelInfo, modelProvider } from './models/provider.ts';
+import { registerModelRoutes } from './models/routes.ts';
 import { GitHubConnector } from './connectors/github/github.ts';
 import { GoogleConnector, googleOAuthNotConfigured } from './connectors/google/google.ts';
 import { googleCallbackPath } from './connectors/google/google-oauth.ts';
@@ -72,7 +72,6 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   const streams = new Set<() => void>();
   const mutations = new Set<string>();
   let maintenance = false;
-  const acceptsImages = config.demo || modelProvider(config).getModels().some((model) => model.input.includes('image'));
   server.addHook('preClose', async () => { for (const stop of streams) stop(); });
   server.addHook('onClose', async () => {
     try { await runtime.close(); }
@@ -129,6 +128,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   watchRuntime(runtime);
   async function beginMaintenance() {
     if (maintenance || mutations.size) throw new HttpError(409, '有数据操作正在处理，请稍后重试。');
+    if (runtime.modelService.sessions.pending) throw new HttpError(409, '请先完成或取消模型连接，再导出或重置工作台。');
     maintenance = true;
     await runtime.pauseAdmission();
     if (store.activeRuns().length) {
@@ -144,14 +144,16 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   }
   server.get('/health', async (_request, reply) => healthy ? empty : reply.code(503).send({ ok: false }));
   server.get('/api/config', async () => ({ demo: config.demo }));
-  server.get('/api/model', async () => currentModelInfo(config, store.getModelReasoning(config.model)));
+  registerModelRoutes(server, () => runtime.modelService);
+  server.get('/api/model', async () => runtime.modelService.info());
   server.put('/api/model', async (request) => {
     const input = modelUpdate.parse(request.body);
-    const model = currentModelInfo(config);
-    if (input.id !== model.id) throw new HttpError(409, '模型配置已更改，请刷新后重试。');
+    const model = runtime.modelService.info();
+    if (input.id !== model.id || input.providerId !== model.providerId) throw new HttpError(409, '模型配置已更改，请刷新后重试。');
     if (!model.levels.includes(input.reasoning)) throw new HttpError(400, '当前模型不支持此推理级别。');
-    store.setModelReasoning(input);
-    return currentModelInfo(config, input.reasoning);
+    const selection = required(runtime.modelService.defaults().chat ?? undefined, '请先选择默认模型。');
+    store.setModelReasoning({ id: runtime.modelService.reasoningKey(selection), reasoning: input.reasoning });
+    return runtime.modelService.info(selection, input.reasoning);
   });
 
   server.get('/api/workspace-files/:name', async (request) => {
@@ -189,8 +191,11 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     if (store.allSubagents().some((child) => child.childThreadId === threadId)) throw new HttpError(409, '子代理使用任务快照，请在原会话中发送消息。');
     const input = manualInput.parse(request.body);
     const files = await parseFiles(input.files);
-    if (!acceptsImages && files.some((file) => file.mediaType.startsWith('image/'))) throw new HttpError(415, '当前模型不支持图片，请配置支持图片的模型后重试。');
     const afterEntry = await runtime.lastEntry(threadId);
+    const active = store.activeRuns().find((run) => run.threadId === threadId);
+    const selection = active ? runtime.modelService.selectionForRun(active).chat : runtime.modelService.defaults().chat;
+    if (!selection) throw new HttpError(409, '请先在设置的“模型与提供商”中连接服务并选择默认模型。');
+    if (!runtime.modelService.model(selection).input.includes('image') && files.some((file) => file.mediaType.startsWith('image/'))) throw new HttpError(415, '当前模型不支持图片，请配置支持图片的模型后重试。');
     const item = store.createRun({ threadId, prompt: input.prompt, requestKey: input.key, trigger: 'manual', files, afterEntry });
     void runtime.tick();
     return reply.code(202).send({ ...run.parse(item), message: runtime.inputMessage(required(store.getInput(input.key))) });

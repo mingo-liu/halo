@@ -11,7 +11,7 @@ cp .env.example .env
 npm ci
 ```
 
-在 `.env` 中填写 `OPENAI_API_KEY`，按需设置模型和 API 地址，然后启动：
+启动服务后，在“设置 → 模型与提供商”中连接提供商、填写 API Key 或登录账号，再选择默认模型：
 
 ```sh
 npm run build
@@ -30,11 +30,6 @@ Halo 不提供登录验证。请在本机或私有网络使用，公网部署需
 
 | 变量 | 说明 |
 | --- | --- |
-| `OPENAI_API_KEY` | 模型服务密钥 |
-| `OPENAI_BASE_URL` | API 地址，默认 `https://api.openai.com/v1` |
-| `HALO_MODEL` | 模型 ID，默认 `gpt-6-sol` |
-| `HALO_MODEL_API` | 默认 `responses`，兼容服务可用 `chat-completions` |
-| `HALO_MODEL_MAX_TOKENS` | 输出预算，包含推理 token；未知模型默认 16384 |
 | `HALO_DEMO` | 设为 `1` 启用演示模式，默认 `0` |
 | `TZ` | 时区，默认跟随服务器，例如 `Asia/Singapore` |
 | `HALO_ORIGIN` | 浏览器访问地址；第三方授权回调据此生成，默认 `http://127.0.0.1:8788` |
@@ -42,6 +37,28 @@ Halo 不提供登录验证。请在本机或私有网络使用，公网部署需
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | 连接 Google 服务所需的 Web OAuth 客户端凭据 |
 
 网页搜索和 PDF 分析需要供应商支持相应的 Responses API 能力。客户端密钥仅保存在服务端，不要提交到 Git。
+
+## 模型与提供商
+
+“设置 → 模型与提供商”列出当前 Pi AI 1.7.0 的全部 43 个内置提供商和自定义端点。模型凭据和模型选择只通过设置页面配置；不会读取任何提供商的环境 API Key，也不会自动发现本机云凭据。支持 DeepSeek、OpenAI、Anthropic、Google、Azure、Bedrock、Vertex、Cloudflare、OpenRouter、Kimi、MiniMax、Qwen、Z.AI、MiMo 等；TypeSafe 仅提供分类模型，不能设为对话模型。
+
+1. 选择提供商和接入方式，填写额外配置，点击“连接服务”。连接步骤会替换初始表单，输入框与继续、取消按钮集中显示；只有一种接入方式时不再显示单选框。API Key、云凭据和账号授权都在同一向导中处理；Azure 需填写端点，Bedrock 需填写区域，其他字段按提示填写。
+2. 账号登录会显示授权链接或设备码。在远程或 Docker 实例中，如果本机回调无法到达服务端，按提示粘贴完整回调地址；支持设备码的服务可选择设备授权。离开该提供商、关闭设置、取消、超时或服务重启会终止未完成的登录。
+3. 连接完成后，在“模型选择”中刷新目录，选择模型并点击“应用模型”，设为默认对话模型。ChatGPT 登录必须刷新账号专属目录后选择模型。“测试连接”会发送一条短请求，消耗少量额度；“已配置”只表示存在认证配置，并不表示已经联网测试或拥有所有模型权限。接入说明可按需展开。
+
+模型设置只显示提供商连接和默认对话模型。原生搜索和 PDF 分析的能力限制由运行时检查，能力不支持时明确报错，不会自动转发到其他服务。已有工具模型配置继续保留。
+
+每个提供商保存一种当前认证方式，多个提供商可同时连接。修改默认模型仅影响新任务；排队、自动重试、重启恢复和子代理沿用已保存的模型及工具模型。定时任务在生成本次任务时保存当前默认选择。存在活跃依赖任务时不能替换或删除该提供商凭据。模型刷新失败不会自动改用其他提供商或付费 API Key。
+
+Key、OAuth 凭据和提供商配置在 `app.sqlite` 中通过 `connector.key` 加密保存。完整备份同时包含数据库与该密钥；网页业务数据导出不包含这些凭据。断开连接只清除 Halo 本地凭据，不会撤销提供商端授权；需要时到提供商账号设置中撤销。旧的模型环境配置已不再生效；通过设置保存的凭据会继续保留，曾使用环境配置的默认模型需在设置中重新选择。
+
+账号接入范围：
+
+- OpenAI 提供 API Key 和 **Continue with ChatGPT**。ChatGPT 使用公开 Responses API、PKCE、稳定安装标识、已签名身份令牌校验和账号专属模型目录。适用条件见 [OpenAI 的开源／本地托管接入文档](https://developers.openai.com/siwc/token-sharing-open-source)；付费或远程托管场景需另行核对。旧版 OpenAI Codex 入口单独保留。
+- Copilot、Kimi Code、Meta、xAI 使用 Pi AI 提供的兼容账号登录，具体权限、额度及第三方客户端支持由提供商决定。OpenRouter 和 Radius 的 OAuth 是账号连接，不表示订阅额度；部分 Coding Plan／Token Plan 通过套餐专用 API Key 接入。
+- Anthropic 使用 API Key 或支持的云平台。根据 [Anthropic 当前规定](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use)，Halo 不提供 Claude.ai 订阅账号登录，不提供 Claude OAuth／Bearer 令牌的环境变量入口。
+
+Ollama、vLLM、LM Studio 和其他 OpenAI 兼容服务可通过“添加自定义端点”配置名称、完整 API 基地址、协议、模型 ID、图片能力和输出预算。本机无认证服务可将 Key 留空。表单底部提供“保存连接”和“取消”，取消时清空未保存的内容并返回提供商设置。自定义服务的模型能力由用户配置，费用目录不可用；不会把缺失的费用数据视为真实免费额度。
 
 ## 第三方连接
 

@@ -1,3 +1,4 @@
+import { configureModel } from './fixtures/model-settings.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -34,10 +35,8 @@ test('the main conversation delivers partial text before the model finishes, the
   const address = fixture.address();
   assert.ok(address && typeof address === 'object');
   const dataDir = await mkdtemp(join(tmpdir(), 'halo-stream-'));
-  const server = await createServer(readConfig({
-    HALO_DATA_DIR: dataDir, HALO_MODEL: 'stream-model', HALO_MODEL_API: 'chat-completions',
-    OPENAI_API_KEY: 'fixture-key', OPENAI_BASE_URL: `http://127.0.0.1:${address.port}/v1`,
-  }));
+  const server = await createServer(readConfig({ HALO_DATA_DIR: dataDir }));
+  await configureModel(server, { model: 'stream-model', api: 'chat-completions', apiKey: 'fixture-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
   t.after(async () => { finish.resolve(); await server.close(); await rm(dataDir, { recursive: true, force: true }); });
   const base = await server.listen({ host: '127.0.0.1', port: 0 });
   const headers = { 'x-halo-request': '1' };

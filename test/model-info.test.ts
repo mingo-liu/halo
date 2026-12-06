@@ -1,3 +1,7 @@
+import { configureModel } from './fixtures/model-settings.ts';
+import { ModelService } from '../apps/server/models/service.ts';
+import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/models';
+import { customProviderInput } from '../packages/contracts/providers.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -14,35 +18,25 @@ import { z } from 'zod';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { readConfig } from '../apps/server/config.ts';
 import { createServer } from '../apps/server/http.ts';
-import { currentModelInfo, modelProvider } from '../apps/server/models/provider.ts';
+import { modelProvider } from '../apps/server/models/provider.ts';
 import { modelInfo, modelUpdate } from '../packages/contracts/model.ts';
 import { isTerminal, run, runView, thread } from '../packages/contracts/index.ts';
 import { Store } from '../apps/server/storage/store.ts';
 
-test('model details distinguish provider defaults from explicit off and unsupported reasoning', () => {
-  const credentials = { OPENAI_API_KEY: 'fixture-secret', OPENAI_BASE_URL: 'https://private.example/v1' };
-  assert.deepEqual(currentModelInfo(readConfig({ ...credentials, HALO_MODEL: 'gpt-6-sol' })), {
-    id: 'gpt-6-sol', name: 'GPT-6 Sol', reasoning: 'off', levels: ['off', 'low', 'medium', 'high', 'xhigh', 'max'],
-  });
-  assert.equal(currentModelInfo(readConfig({ ...credentials, HALO_MODEL: 'gpt-4.1' })).reasoning, 'unavailable');
-  for (const settings of [{ HALO_MODEL: 'custom-model' }, { HALO_MODEL: 'gpt-6-sol', HALO_MODEL_API: 'chat-completions' }]) {
-    assert.equal(currentModelInfo(readConfig({ ...credentials, ...settings })).reasoning, 'default');
-  }
-  assert.deepEqual(currentModelInfo(readConfig({ HALO_DEMO: '1', HALO_MODEL: 'ignored-in-demo' })), {
-    id: 'faux-1', name: 'Demo', reasoning: 'unavailable', levels: [],
-  });
-  const deepseek = readConfig({ ...credentials, OPENAI_BASE_URL: 'https://api.deepseek.com', HALO_MODEL: 'deepseek-flash' });
-  assert.equal(deepseek.demo, false);
-  if (deepseek.demo) return;
-  assert.deepEqual(currentModelInfo(deepseek).levels, ['off', 'low', 'high', 'max']);
-  assert.equal(currentModelInfo(deepseek).reasoning, 'high');
-  assert.equal(currentModelInfo(deepseek, 'max').reasoning, 'max');
-  assert.equal(currentModelInfo(deepseek, 'medium').reasoning, 'high');
-  const resolved = modelProvider(deepseek).getModels()[0];
-  assert.equal(resolved?.reasoning, true);
-  assert.equal(resolved?.thinkingLevelMap?.max, 'max');
-  assert.equal(resolved?.provider, 'openai');
-  assert.equal(resolved?.maxTokens, 16_384);
+test('model details use selected provider metadata and distinguish off from unsupported reasoning', async (t) => {
+  const directory = await mkdtemp(join(os.tmpdir(), 'halo-info-'));
+  const store = new Store(':memory:');
+  const service = new ModelService(store, readConfig({ HALO_DATA_DIR: directory }));
+  t.after(async () => { await service.close(); store.close(); await rm(directory, { recursive: true, force: true }); });
+  assert.deepEqual(service.info(), { id: '', name: '尚未配置模型', reasoning: 'unavailable', levels: [] });
+  const openai = { providerId: 'openai-native', modelId: 'gpt-6-sol' };
+  assert.deepEqual(service.info(openai), { id: 'gpt-6-sol', providerId: 'openai-native', name: 'GPT-6 Sol',
+    reasoning: 'off', levels: ['off', 'low', 'medium', 'high', 'xhigh', 'max'] });
+  assert.equal(service.info({ providerId: 'openai-native', modelId: 'gpt-4.1' }).reasoning, 'unavailable');
+  const deepseek = { providerId: 'deepseek', modelId: 'deepseek-flash' };
+  assert.deepEqual(service.info(deepseek).levels, ['off', 'low', 'high', 'max']);
+  assert.equal(service.info(deepseek, 'max').reasoning, 'max');
+  assert.equal(service.info(deepseek, 'medium').reasoning, 'off');
 });
 
 test('model details API returns validated public metadata without credentials or endpoint', async (t) => {
@@ -54,32 +48,31 @@ test('model details API returns validated public metadata without credentials or
     syncBuiltinESMExports();
     await rm(directory, { recursive: true, force: true });
   });
-  const config = readConfig({ HALO_DATA_DIR: join(directory, 'data'), HALO_MODEL: 'custom-model',
-    OPENAI_API_KEY: 'fixture-secret', OPENAI_BASE_URL: 'https://private.example/v1' });
+  const config = readConfig({ HALO_DATA_DIR: join(directory, 'data') });
   const server = await createServer(config);
+  const selection = await configureModel(server, { model: 'custom-model', baseUrl: 'https://private.example/v1', apiKey: 'fixture-secret' });
   try {
     const response = await server.inject({ url: '/api/model' });
     assert.equal(response.statusCode, 200);
     assert.equal(response.headers['cache-control'], 'no-store');
     assert.deepEqual(modelInfo.parse(response.json()), {
-      id: 'custom-model', name: 'custom-model', reasoning: 'default', levels: [],
+      id: 'custom-model', providerId: selection.providerId, name: 'custom-model', reasoning: 'unavailable', levels: [],
     });
     assert.doesNotMatch(response.body, /fixture-secret|private\.example|apiKey|baseUrl/);
-    assert.equal((await server.inject({ method: 'PUT', url: '/api/model', payload: { id: config.model, reasoning: 'high' } })).statusCode, 403);
-    assert.equal((await server.inject({ method: 'PUT', url: '/api/model', headers: { 'x-halo-request': '1' }, payload: { id: config.model, reasoning: 'high' } })).statusCode, 400);
+    assert.equal((await server.inject({ method: 'PUT', url: '/api/model', payload: { id: 'custom-model', providerId: selection.providerId, reasoning: 'high' } })).statusCode, 403);
+    assert.equal((await server.inject({ method: 'PUT', url: '/api/model', headers: { 'x-halo-request': '1' }, payload: { id: 'custom-model', providerId: selection.providerId, reasoning: 'high' } })).statusCode, 400);
   } finally { await server.close(); }
 });
 
 test('DeepSeek selections are encoded in both provider APIs without live model calls', async () => {
   for (const api of ['responses', 'chat-completions']) {
-    const config = readConfig({ HALO_MODEL: 'deepseek-flash', HALO_MODEL_API: api, OPENAI_API_KEY: 'fixture-key', OPENAI_BASE_URL: 'https://api.deepseek.com' });
-    assert.equal(config.demo, false);
-    if (config.demo) return;
+    const config = customProviderInput.parse({ name: 'DeepSeek fixture', modelIds: ['deepseek-flash'], api,
+      apiKey: 'fixture-key', baseUrl: 'https://api.deepseek.com' });
     const models = createModels();
-    models.setProvider(modelProvider(config));
-    const model = models.getModel('openai', config.model);
+    models.setProvider(modelProvider('fixture', config, { name: 'Saved key', async resolve() { return { auth: { apiKey: config.apiKey } }; } }));
+    const model = models.getModel('fixture', 'deepseek-flash');
     assert.ok(model);
-    for (const reasoning of currentModelInfo(config).levels) {
+    for (const reasoning of getSupportedThinkingLevels(model)) {
       let payload: unknown;
       await models.completeSimple(model, { messages: [{ role: 'user', content: 'Fixture', timestamp: 1 }] }, {
         ...(reasoning === 'off' ? {} : { reasoning }),
@@ -89,7 +82,7 @@ test('DeepSeek selections are encoded in both provider APIs without live model c
           payload = JSON.parse(String(init.body));
           const event = api === 'responses'
             ? { type: 'response.completed', response: { id: 'r', status: 'completed', output: [] } }
-            : { id: 'c', object: 'chat.completion.chunk', created: 1, model: config.model,
+            : { id: 'c', object: 'chat.completion.chunk', created: 1, model: 'deepseek-flash',
               choices: [{ index: 0, delta: { role: 'assistant', content: 'Fixture' }, finish_reason: 'stop' }] };
           return new Response(`data: ${JSON.stringify(event)}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
         },
@@ -148,13 +141,14 @@ test('saved reasoning reaches model requests and survives restart, retries and c
   await once(fixture, 'listening');
   const address = fixture.address();
   assert.ok(address && typeof address === 'object');
-  const config = readConfig({ HALO_DATA_DIR: join(directory, 'data'), HALO_MODEL: 'gpt-6-sol', OPENAI_API_KEY: 'fixture-key',
-    OPENAI_BASE_URL: `http://127.0.0.1:${address.port}/v1` });
+  const config = readConfig({ HALO_DATA_DIR: join(directory, 'data') });
   server = await createServer(config);
+  const selection = await configureModel(server, { model: 'gpt-6-sol', api: 'responses',
+    baseUrl: `http://127.0.0.1:${address.port}/v1` });
   const headers = { 'x-halo-request': '1' };
-  async function select(reasoning: string, id = config.model) {
+  async function select(reasoning: string, id = 'gpt-6-sol') {
     assert.ok(server);
-    const response = await server.inject({ method: 'PUT', url: '/api/model', headers, payload: { id, reasoning } });
+    const response = await server.inject({ method: 'PUT', url: '/api/model', headers, payload: { id, providerId: selection.providerId, reasoning } });
     assert.equal(response.statusCode, 200, response.body);
     return modelInfo.parse(response.json());
   }
@@ -173,7 +167,7 @@ test('saved reasoning reaches model requests and survives restart, retries and c
     return run.parse((await server.inject({ method: 'POST', url: `/api/threads/${target.id}/runs`, headers,
       payload: { key: randomUUID(), prompt } })).json());
   }
-  assert.equal((await server.inject({ method: 'PUT', url: '/api/model', headers, payload: { id: config.model, reasoning: 'invented' } })).statusCode, 400);
+  assert.equal((await server.inject({ method: 'PUT', url: '/api/model', headers, payload: { id: 'gpt-6-sol', reasoning: 'invented' } })).statusCode, 400);
   assert.equal((await server.inject({ method: 'PUT', url: '/api/model', headers, payload: { id: 'other-model', reasoning: 'high' } })).statusCode, 409);
   assert.equal((await select('high')).reasoning, 'high');
   const first = await submit('First task');
@@ -198,7 +192,7 @@ test('saved reasoning reaches model requests and survives restart, retries and c
   const store = new Store(join(config.dataDir, 'app.sqlite'));
   try {
     store.setModelReasoning({ id: 'other-model', reasoning: 'low' });
-    assert.equal(store.getModelReasoning(config.model), 'max');
+    assert.equal(store.getModelReasoning(`${selection.providerId}/gpt-6-sol`), 'max');
     assert.equal(store.getModelReasoning('other-model'), 'low');
     assert.ok([...store.exportRecords()].some((entry) => entry.kind === 'modelSetting'
       && modelUpdate.parse(entry.value).reasoning === 'max'));

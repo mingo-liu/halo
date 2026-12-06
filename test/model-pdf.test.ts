@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
-import { readConfig } from '../apps/server/config.ts';
+import type { ModelEndpointConfig } from '../apps/server/models/endpoint.ts';
 import { analyzePdfWithModel } from '../apps/server/models/model-pdf.ts';
 
 const file = { name: 'scanned.pdf', data: await readFile(new URL('fixtures/uploads/scanned.pdf', import.meta.url)) };
@@ -34,8 +34,7 @@ test('PDF analysis sends the original inline PDF to the configured Responses end
   await once(fixture, 'listening');
   const address = fixture.address();
   assert.ok(address && typeof address === 'object');
-  const config = readConfig({ HALO_MODEL: 'pdf-model', HALO_MODEL_API: 'chat-completions', OPENAI_API_KEY: 'fixture-key', OPENAI_BASE_URL: `http://127.0.0.1:${address.port}/v1` });
-  assert.equal(config.demo, false);
+  const config = { model: 'pdf-model', openai: { apiKey: 'fixture-key', baseUrl: `http://127.0.0.1:${address.port}/v1`, api: 'chat-completions' } } satisfies ModelEndpointConfig;
   assert.equal(await analyzePdfWithModel(config, file, '读出扫描编号和图表。'), answer.output[0]?.content[0]?.text);
   const controller = new AbortController();
   const pending = analyzePdfWithModel(config, file, '读出扫描编号和图表。', controller.signal);
@@ -45,8 +44,7 @@ test('PDF analysis sends the original inline PDF to the configured Responses end
 });
 
 test('DeepSeek uses rich-layout upload, a bounded expiry, file_id input, and cleanup after success or failure', async (t) => {
-  const config = readConfig({ HALO_MODEL: 'deepseek-flash', OPENAI_API_KEY: 'fixture-key', OPENAI_BASE_URL: 'https://api.deepseek.com/v1' });
-  assert.equal(config.demo, false);
+  const config = { model: 'deepseek-flash', openai: { apiKey: 'fixture-key', baseUrl: 'https://api.deepseek.com/v1', api: 'responses' } } satisfies ModelEndpointConfig;
   const calls: string[] = [];
   let fail = false;
   let callSignal: AbortSignal | undefined;
@@ -89,8 +87,7 @@ test('DeepSeek uses rich-layout upload, a bounded expiry, file_id input, and cle
 });
 
 test('PDF analysis rejects incomplete, refused, malformed and unsupported results without inventing text', async (t) => {
-  const config = readConfig({ OPENAI_API_KEY: 'fixture-key' });
-  assert.equal(config.demo, false);
+  const config = { model: 'gpt-6-sol', openai: { apiKey: 'fixture-key', baseUrl: 'https://api.openai.com/v1', api: 'responses' } } satisfies ModelEndpointConfig;
   let payload: unknown;
   t.mock.method(globalThis, 'fetch', async () => Response.json(payload));
   for (payload of [

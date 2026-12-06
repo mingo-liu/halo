@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { Config } from '../config.ts';
+import type { ModelEndpointConfig } from './endpoint.ts';
 
 const uploadedFile = z.object({ id: z.string().regex(/^file-[A-Za-z0-9_-]+$/).max(200) });
 const responseOutput = z.object({ status: z.literal('completed'), output: z.array(z.unknown()) });
@@ -22,7 +22,7 @@ function analysisText(payload: unknown): string {
 }
 
 export async function analyzePdfWithModel(
-  config: Extract<Config, { demo: false }>, file: { name: string; data: Buffer }, question: string, signal?: AbortSignal,
+  config: ModelEndpointConfig, file: { name: string; data: Buffer }, question: string, signal?: AbortSignal,
 ): Promise<string> {
   const { baseUrl, apiKey } = config.openai;
   const deepseek = new URL(baseUrl).hostname === 'api.deepseek.com';

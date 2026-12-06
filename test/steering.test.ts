@@ -1,3 +1,4 @@
+import { configureModel } from './fixtures/model-settings.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -41,9 +42,9 @@ async function fixture(t: TestContext, handle: (body: ModelInput, response: Serv
   const address = model.address();
   assert.ok(address && typeof address === 'object');
   const dataDir = await mkdtemp(join(tmpdir(), 'halo-steer-'));
-  const config = readConfig({ HALO_DATA_DIR: dataDir, HALO_MODEL: 'steer-model', HALO_MODEL_API: 'chat-completions',
-    OPENAI_API_KEY: 'fixture-key', OPENAI_BASE_URL: `http://127.0.0.1:${address.port}/v1` });
+  const config = readConfig({ HALO_DATA_DIR: dataDir });
   const state = { app: await createServer(config), config, requests, dataDir };
+  await configureModel(state.app, { model: 'steer-model', api: 'chat-completions', apiKey: 'fixture-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
   t.after(async () => { await state.app.close(); model.close(); model.closeAllConnections(); await rm(dataDir, { recursive: true, force: true }); });
   return state;
 }

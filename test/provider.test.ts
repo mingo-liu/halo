@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { createModels } from '@earendil-works/pi-ai/models';
-import { readConfig } from '../apps/server/config.ts';
+import { customProviderInput } from '../packages/contracts/providers.ts';
 import { modelProvider } from '../apps/server/models/provider.ts';
 
 test('custom model uses configured credentials and streams chat completion text', async (t) => {
@@ -37,15 +37,13 @@ test('custom model uses configured credentials and streams chat completion text'
   await once(fixture, 'listening');
   const address = fixture.address();
   assert.ok(address && typeof address === 'object');
-  const config = readConfig({
-    HALO_DEMO: '0',
-    HALO_MODEL: 'custom-model', HALO_MODEL_API: 'chat-completions',
-    OPENAI_API_KEY: 'fixture-key', OPENAI_BASE_URL: `http://127.0.0.1:${address.port}/v1`,
-  });
-  assert.equal(config.demo, false);
+  const config = customProviderInput.parse({ name: 'Fixture', modelIds: ['custom-model'], api: 'chat-completions',
+    apiKey: 'fixture-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
   const models = createModels();
-  models.setProvider(modelProvider(config));
-  const model = models.getModel('openai', config.model);
+  models.setProvider(modelProvider('fixture', config, { name: 'Saved key', async resolve() {
+    return { auth: { apiKey: config.apiKey, baseUrl: config.baseUrl }, source: 'stored credential' };
+  } }));
+  const model = models.getModel('fixture', 'custom-model');
   assert.ok(model);
   const reply = await models.completeSimple(model, {
     messages: [{ role: 'user', content: '你好', timestamp: Date.now() }],
@@ -57,10 +55,10 @@ test('custom model uses configured credentials and streams chat completion text'
   assert.equal(receivedBudget, 16_384);
 });
 
-test('model output budget can be configured without the former 4096 token cap', () => {
-  const config = readConfig({ HALO_MODEL: 'custom-model', HALO_MODEL_API: 'chat-completions', OPENAI_API_KEY: 'fixture-key', HALO_MODEL_MAX_TOKENS: '24576' });
-  assert.equal(config.demo, false);
-  if (config.demo) return;
-  assert.equal(modelProvider(config).getModels()[0]?.maxTokens, 24_576);
-  assert.throws(() => readConfig({ OPENAI_API_KEY: 'fixture-key', HALO_MODEL_MAX_TOKENS: '0' }));
+test('model output budget is validated in the settings input without the former 4096 token cap', () => {
+  const config = customProviderInput.parse({ name: 'Fixture', modelIds: ['custom-model'], api: 'chat-completions',
+    apiKey: 'fixture-key', baseUrl: 'https://fixture.invalid/v1', maxTokens: 24576 });
+  const provider = modelProvider('fixture', config, { name: 'Saved key', async resolve() { return undefined; } });
+  assert.equal(provider.getModels()[0]?.maxTokens, 24_576);
+  assert.throws(() => customProviderInput.parse({ ...config, maxTokens: 0 }));
 });

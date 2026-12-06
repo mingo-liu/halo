@@ -16,6 +16,7 @@ import { EXECUTION_BUDGET_MS, MAX_RETRIES, retryDelay } from '../agent/execution
 import { contextSnapshot, memoryWrite } from '../agent/workspace-memory.ts';
 import type { GoogleService } from '../../../packages/contracts/google.ts';
 import { modelUpdate } from '../../../packages/contracts/model.ts';
+import { executionModel } from '../../../packages/contracts/providers.ts';
 
 const active = "('queued', 'running', 'retry_wait', 'waiting_approval')";
 const sqlBoolean = z.union([z.literal(0), z.literal(1)]).transform(Boolean);
@@ -80,6 +81,8 @@ type RunDraft = {
 };
 
 const schema = `
+  CREATE TABLE IF NOT EXISTS model_data (key TEXT PRIMARY KEY, data TEXT NOT NULL) STRICT;
+  CREATE TABLE IF NOT EXISTS run_models (runId TEXT PRIMARY KEY REFERENCES runs(id), data TEXT NOT NULL) STRICT;
   CREATE TABLE IF NOT EXISTS model_settings (
     id TEXT PRIMARY KEY, reasoning TEXT NOT NULL
   ) STRICT;
@@ -268,6 +271,21 @@ export class Store {
   }
 
   close(): void { this.#db.close(); }
+
+  modelData(key: string) { return this.#one(z.object({ data: z.string() }), 'SELECT data FROM model_data WHERE key = ?', key)?.data; }
+  writeModelData(key: string, data: string) {
+    this.#db.prepare('INSERT INTO model_data VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET data = excluded.data').run(key, data);
+  }
+  deleteModelData(key: string) { this.#db.prepare('DELETE FROM model_data WHERE key = ?').run(key); }
+  modelDataKeys() { return this.#all(z.object({ key: z.string() }), 'SELECT key FROM model_data').map(({ key }) => key); }
+  runModel(runId: string) {
+    const row = this.#one(z.object({ data: z.string() }), 'SELECT data FROM run_models WHERE runId = ?', runId);
+    return row ? executionModel.parse(JSON.parse(row.data)) : undefined;
+  }
+  saveRunModel(runId: string, value: z.infer<typeof executionModel>) {
+    this.#db.prepare('INSERT OR IGNORE INTO run_models VALUES (?, ?)').run(runId, JSON.stringify(value));
+    return required(this.runModel(runId));
+  }
 
   getModelReasoning(id: string) {
     return this.#one(modelUpdate, 'SELECT * FROM model_settings WHERE id = ?', id)?.reasoning;
@@ -527,6 +545,7 @@ export class Store {
       UNION SELECT taskId FROM tool_operations WHERE runId IN (${runs}))`).run(id, id);
     this.#db.prepare(`DELETE FROM tool_budget WHERE runId IN (${runs})`).run(id);
     this.#db.prepare(`DELETE FROM workspace_snapshots WHERE runId IN (${runs})`).run(id);
+    this.#db.prepare(`DELETE FROM run_models WHERE runId IN (${runs})`).run(id);
     this.#db.prepare(`DELETE FROM memory_writes WHERE runId IN (${runs})`).run(id);
     this.#db.prepare(`DELETE FROM tool_operations WHERE runId IN (${runs})`).run(id);
     this.#db.prepare(`DELETE FROM attachments WHERE runId IN (${runs})`).run(id);
@@ -559,6 +578,9 @@ export class Store {
       if (this.subagentsForRun(parent.id).length >= 3) throw new HttpError(409, '每项任务最多创建三个子代理。');
       const childThread = this.createThread(input.title);
       const childRun = this.#createRun({ threadId: childThread.id, prompt: input.task, requestKey: `subagent:${ownerTaskId}`, trigger: 'manual' }, Date.now());
+      const parentModel = this.runModel(parent.id);
+      if (parentModel) this.#db.prepare('INSERT INTO run_models VALUES (?, ?) ON CONFLICT(runId) DO UPDATE SET data = excluded.data')
+        .run(childRun.id, JSON.stringify(parentModel));
       this.#db.prepare(`INSERT INTO subagents (id, parentRunId, parentThreadId, childRunId, childThreadId, ownerTaskId,
         parentAttemptId, parentRevision, title, mode, attachmentIds, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(randomUUID(), parent.id, parent.threadId, childRun.id, childThread.id, ownerTaskId, attempt.id, current.revision,
@@ -656,6 +678,11 @@ export class Store {
       VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)`)
       .run(id, threadId, draft.prompt, draft.requestKey, draft.trigger, now, now, draft.retryOf ?? null, draft.scheduleId ?? null);
     this.#addInput(id, draft, now);
+    const defaults = this.modelData('defaults');
+    if (defaults) {
+      const parsed = z.object({ chat: executionModel.shape.chat.nullable(), tools: executionModel.shape.tools }).parse(JSON.parse(defaults));
+      if (parsed.chat) this.saveRunModel(id, { chat: parsed.chat, tools: parsed.tools });
+    }
     this.#db.prepare('UPDATE threads SET updatedAt = ? WHERE id = ?').run(now, threadId);
     return required(this.getRun(id));
   }

@@ -1,5 +1,5 @@
 import { t } from '../i18n/index.ts';
-import { Database, FileText, PanelsTopLeft, Plug, ShieldCheck, X } from 'lucide-react';
+import { Database, FileText, PanelsTopLeft, Plug, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { preferences } from '../../../packages/contracts/index.ts';
 import type { AccessRequest, Preferences } from '../../../packages/contracts/index.ts';
@@ -15,10 +15,12 @@ import { Notice } from '../shared/ui.tsx';
 import { WorkspaceSettings } from './workspace-settings.tsx';
 import type { WorkspaceSettingsHandle } from './workspace-settings.tsx';
 import type { WorkspaceFileName } from '../../../packages/contracts/workspace.ts';
+import { ModelSettings } from './model-settings.tsx';
 
-export type SettingsSection = 'general' | 'workspace' | 'connectors' | 'permissions' | 'data';
+export type SettingsSection = 'general' | 'models' | 'workspace' | 'connectors' | 'permissions' | 'data';
 const sections = [
   { id: 'general', label: '常规', icon: PanelsTopLeft },
+  { id: 'models', label: '模型与提供商', icon: SlidersHorizontal },
   { id: 'workspace', label: '人格与记忆', icon: FileText },
   { id: 'connectors', label: '第三方连接', icon: Plug },
   { id: 'permissions', label: '权限中心', icon: ShieldCheck },
@@ -119,6 +121,7 @@ export function SettingsDialog({ value, requests, loaded, loadError, initialSect
               </section>
             </div>
             <div id="settings-connectors" hidden={section !== 'connectors'}><GitHubSettings beforeConnect={saveChanges} /><GoogleSettings beforeConnect={saveChanges} /></div>
+            <div id="settings-models" hidden={section !== 'models'}>{section === 'models' && <ModelSettings />}</div>
             <div id="settings-workspace" hidden={section !== 'workspace'}><WorkspaceSettings ref={workspaceSettings} onUnsavedChange={onUnsavedChange} expandedFile={expandedFile} onExpandedChange={(name) => { setExpandedFile(name); content.current?.scrollTo(0, 0); }} /></div>
             <div id="settings-permissions" hidden={section !== 'permissions'}><PermissionSettings ref={permissionSettings} requests={requests} refresh={refresh} onUnsavedChange={setPermissionsDirty} /></div>
             <div id="settings-data" hidden={section !== 'data'}><DataSettings refresh={refresh} /></div>

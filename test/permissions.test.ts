@@ -43,7 +43,7 @@ test('permission requests enforce expiry, cancellation, revocation and conversat
 
 test('tool gates park before execution, survive restart, and enforce denied policies', { timeout: 25_000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'halo-permissions-'));
-  const config = { dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined, model: 'faux-1' } satisfies Parameters<typeof createServer>[0];
+  const config = { dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined } satisfies Parameters<typeof createServer>[0];
   let server = await createServer(config);
   const headers = { 'x-halo-request': '1' };
   async function waitFor(id: string, predicate: (view: RunView) => boolean) {

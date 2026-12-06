@@ -13,7 +13,7 @@ test('workspace file API protects writes, validates contents, and detects browse
   const directory = mkdtempSync(join(tmpdir(), 'halo-file-api-'));
   const previousHome = process.env.HOME;
   process.env.HOME = directory;
-  const config = { dataDir: join(directory, 'data'), host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined, model: 'faux-1' } satisfies Parameters<typeof createServer>[0];
+  const config = { dataDir: join(directory, 'data'), host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined } satisfies Parameters<typeof createServer>[0];
   let app = await createServer(config);
   t.after(async () => {
     await app.close();

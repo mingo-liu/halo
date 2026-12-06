@@ -89,7 +89,7 @@ function assertPiDeleted(db: DatabaseSync, records: ReturnType<typeof piRecords>
 test('conversation deletion removes parent and child Pi history, preserves main history, and stays deleted after restart', { timeout: 45_000 }, async (t) => {
   for (const mode of ['前台', '后台']) await t.test(mode, async () => {
     const directory = await mkdtemp(join(tmpdir(), 'halo-pi-delete-'));
-    const config = { dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 2, origin: undefined, model: 'faux-1' } satisfies Parameters<typeof createServer>[0];
+    const config = { dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 2, origin: undefined } satisfies Parameters<typeof createServer>[0];
     let server = await createServer(config);
     const app = new DatabaseSync(join(directory, 'app.sqlite'), { readOnly: true });
     const pi = new DatabaseSync(join(directory, 'pi.sqlite'), { readOnly: true });
@@ -138,7 +138,7 @@ test('conversation deletion removes parent and child Pi history, preserves main 
 
 test('failed Pi cleanup rolls back, returns failure and resumes the persisted deletion after restart', { timeout: 15_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'halo-pi-delete-recovery-'));
-  const config = { dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined, model: 'faux-1' } satisfies Parameters<typeof createServer>[0];
+  const config = { dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined } satisfies Parameters<typeof createServer>[0];
   let server = await createServer(config);
   const app = new DatabaseSync(join(directory, 'app.sqlite'), { readOnly: true });
   const pi = new DatabaseSync(join(directory, 'pi.sqlite'));
@@ -210,7 +210,7 @@ test('deleting a completed conversation clears related records and rejects activ
 
 test('conversation action APIs validate updates, enforce request protections and retain state after reopen', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'halo-thread-api-'));
-  const config = { dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined, model: 'faux-1' } satisfies Parameters<typeof createServer>[0];
+  const config = { dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined } satisfies Parameters<typeof createServer>[0];
   let server = await createServer(config);
   const headers = { 'x-halo-request': '1' };
   try {

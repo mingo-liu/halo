@@ -1,3 +1,4 @@
+import { configureModel } from './fixtures/model-settings.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -168,8 +169,9 @@ test('model requests use durable snapshots, memory tools and private context bou
   model.listen(0, '127.0.0.1'); await once(model, 'listening');
   const address = model.address(); assert.ok(address && typeof address === 'object');
   const dataDir = join(directory, 'data');
-  const config = readConfig({ HALO_DATA_DIR: dataDir, HALO_MODEL: 'memory-model', HALO_MODEL_API: 'chat-completions', OPENAI_API_KEY: 'fixture', OPENAI_BASE_URL: `http://127.0.0.1:${address.port}/v1` });
+  const config = readConfig({ HALO_DATA_DIR: dataDir });
   let app = await createServer(config);
+  await configureModel(app, { model: 'memory-model', api: 'chat-completions', apiKey: 'fixture', baseUrl: `http://127.0.0.1:${address.port}/v1` });
   t.after(async () => { await app.close(); model.close(); model.closeAllConnections(); if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome; rmSync(directory, { recursive: true, force: true }); });
   const headers = { 'x-halo-request': '1' };
   const main = thread.parse((await app.inject({ url: '/api/threads/main' })).json());

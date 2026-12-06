@@ -1,3 +1,4 @@
+import { configureModel } from './fixtures/model-settings.ts';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -378,10 +379,9 @@ test('Google API and agent enforce approvals across restart, hide secrets and ca
   await once(model, 'listening');
   const address = model.address();
   assert.ok(address && typeof address === 'object');
-  const config = readConfig({ HALO_DATA_DIR: directory, HALO_MODEL: 'fixture', HALO_MODEL_API: 'chat-completions',
-    OPENAI_API_KEY: 'fake-model-key', OPENAI_BASE_URL: `http://127.0.0.1:${address.port}/v1`,
-    GOOGLE_CLIENT_ID: oauth.clientId, GOOGLE_CLIENT_SECRET: oauth.clientSecret });
+  const config = readConfig({ HALO_DATA_DIR: directory, GOOGLE_CLIENT_ID: oauth.clientId, GOOGLE_CLIENT_SECRET: oauth.clientSecret });
   let server = await createServer(config);
+  await configureModel(server, { model: 'fixture', api: 'chat-completions', apiKey: 'fake-model-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
   async function authorize(service: GoogleService) {
     const start = await server.inject({ method: 'POST', url: '/api/connectors/google/oauth', headers, payload: { service } });
     assert.equal(start.statusCode, 200, start.body);

@@ -1,3 +1,4 @@
+import { configureModel } from './fixtures/model-settings.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -94,8 +95,9 @@ test('attachments reach the model, remain readable after reopen and retry, and a
   const address = fixture.address();
   assert.ok(address && typeof address === 'object');
   const directory = await mkdtemp(join(tmpdir(), 'halo-uploads-'));
-  const config = readConfig({ HALO_DATA_DIR: directory, HALO_MODEL: 'upload-model', HALO_MODEL_API: 'chat-completions', OPENAI_API_KEY: 'fixture-key', OPENAI_BASE_URL: `http://127.0.0.1:${address.port}/v1` });
+  const config = readConfig({ HALO_DATA_DIR: directory });
   let server = await createServer(config);
+  await configureModel(server, { model: 'upload-model', api: 'chat-completions', apiKey: 'fixture-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
   t.after(async () => { await server.close(); fixture.close(); fixture.closeAllConnections(); await rm(directory, { recursive: true, force: true }); });
   const created = thread.parse((await server.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: '上传附件' } })).json());
   const url = `/api/threads/${created.id}/runs`;

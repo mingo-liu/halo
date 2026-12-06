@@ -1,3 +1,4 @@
+import { configureModel } from './fixtures/model-settings.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -76,7 +77,7 @@ test('GitHub connector verifies credentials, encrypts storage, filters PRs and r
 test('connector API protects mutations and never returns tokens, including after reopen', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'halo-github-api-'));
   t.mock.method(globalThis, 'fetch', async () => Response.json({ login: 'octocat' }));
-  const config = { dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined, model: 'faux-1' } satisfies Parameters<typeof createServer>[0];
+  const config = { dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined } satisfies Parameters<typeof createServer>[0];
   let server = await createServer(config);
   const url = '/api/connectors/github';
   const token = 'github_pat_fixture_secret';
@@ -150,7 +151,8 @@ test('Agent calls the real GitHub connector without disclosing the access token 
   await once(fixture, 'listening');
   const address = fixture.address();
   assert.ok(address && typeof address === 'object');
-  const server = await createServer(readConfig({ HALO_DATA_DIR: directory, HALO_MODEL: 'fixture', HALO_MODEL_API: 'chat-completions', OPENAI_API_KEY: 'model-key', OPENAI_BASE_URL: `http://127.0.0.1:${address.port}/v1` }));
+  const server = await createServer(readConfig({ HALO_DATA_DIR: directory }));
+  await configureModel(server, { model: 'fixture', api: 'chat-completions', apiKey: 'model-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
   const headers = { 'x-halo-request': '1' };
   try {
     assert.equal((await server.inject({ method: 'PUT', url: '/api/connectors/github', headers, payload: { token } })).statusCode, 200);

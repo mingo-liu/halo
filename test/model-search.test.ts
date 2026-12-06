@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
-import { readConfig } from '../apps/server/config.ts';
+import type { ModelEndpointConfig } from '../apps/server/models/endpoint.ts';
 import { searchWithModel } from '../apps/server/models/model-search.ts';
 
 test('real mode uses the model endpoint for web search and accepts only returned source metadata', async (t) => {
@@ -37,11 +37,7 @@ test('real mode uses the model endpoint for web search and accepts only returned
   await listening;
   const address = fixture.address();
   assert.ok(address && typeof address === 'object');
-  const config = readConfig({
-    HALO_DEMO: '0', HALO_MODEL: 'gpt-6-sol',
-    OPENAI_API_KEY: 'fixture-token', OPENAI_BASE_URL: `http://127.0.0.1:${address.port}/v1/`,
-  });
-  assert.equal(config.demo, false);
+  const config = { model: 'gpt-6-sol', openai: { apiKey: 'fixture-token', baseUrl: `http://127.0.0.1:${address.port}/v1`, api: 'responses' } } satisfies ModelEndpointConfig;
 
   const findings = await searchWithModel(config, 'Find SQLite official documentation.');
   assert.equal(findings.text, text);
@@ -81,11 +77,7 @@ test('DeepSeek Flash enables its documented web tools on the Responses endpoint'
       { type: 'message', content: [{ type: 'output_text', text: 'SQLite WAL supports concurrent reads.', annotations: [] }] },
     ] });
   });
-  const config = readConfig({
-    HALO_MODEL: 'deepseek-flash', HALO_MODEL_API: 'chat-completions',
-    OPENAI_API_KEY: 'fixture-key', OPENAI_BASE_URL: 'https://api.deepseek.com',
-  });
-  assert.equal(config.demo, false);
+  const config = { model: 'deepseek-flash', openai: { apiKey: 'fixture-key', baseUrl: 'https://api.deepseek.com', api: 'chat-completions' } } satisfies ModelEndpointConfig;
   const findings = await searchWithModel(config, 'Find SQLite official documentation.');
   assert.equal(findings.text, 'SQLite WAL supports concurrent reads.');
   assert.deepEqual(findings.sources.map(({ url, title }) => ({ url, title })), [{ url, title: 'SQLite WAL' }]);
@@ -99,10 +91,7 @@ test('DeepSeek page reads retain the completed call page as a source without ans
     },
     { type: 'message', content: [{ type: 'output_text', text: 'SQLite WAL page contents.', annotations: [] }] },
   ] }));
-  const config = readConfig({
-    HALO_MODEL: 'deepseek-flash', OPENAI_API_KEY: 'fixture-key', OPENAI_BASE_URL: 'https://api.deepseek.com/v1',
-  });
-  assert.equal(config.demo, false);
+  const config = { model: 'deepseek-flash', openai: { apiKey: 'fixture-key', baseUrl: 'https://api.deepseek.com/v1', api: 'responses' } } satisfies ModelEndpointConfig;
   const findings = await searchWithModel(config, `Open and read this exact public page: ${url}`);
   assert.deepEqual(findings.sources.map(({ url, title }) => ({ url, title })), [{ url, title: 'SQLite WAL' }]);
 });

@@ -15,8 +15,8 @@ import { childReceipt, childToolNames, subagentDone } from './subagents.ts';
 import { attachment, executionAttempt, isTerminal, run, shellDetails } from '../../../packages/contracts/index.ts';
 import type { History, RunStatus, RunView, TimelineItem } from '../../../packages/contracts/index.ts';
 import type { Config } from '../config.ts';
+import { ModelService } from '../models/service.ts';
 import { createDemoProvider } from '../models/demo.ts';
-import { currentModelInfo, modelProvider } from '../models/provider.ts';
 import { HttpError, required } from '../errors.ts';
 import { deletePiHistory } from '../storage/pi-history.ts';
 import type { Store, StoredAttempt, StoredInput, StoredRun } from '../storage/store.ts';
@@ -152,6 +152,7 @@ type Completion = {
 };
 
 export class AgentRuntime {
+  readonly modelService: ModelService;
   readonly #harness: Harness;
   readonly #store: Store;
   readonly #config: Config;
@@ -163,12 +164,13 @@ export class AgentRuntime {
   #stopping = false;
   #admissionPaused = false;
 
-  constructor(harness: Harness, store: Store, config: Config, report: (error: unknown, runId?: string) => void, onCompletion: (completion: Completion) => void) {
+  constructor(harness: Harness, store: Store, config: Config, report: (error: unknown, runId?: string) => void, onCompletion: (completion: Completion) => void, modelService: ModelService) {
     this.#harness = harness;
     this.#store = store;
     this.#config = config;
     this.#report = report;
     this.#onCompletion = onCompletion;
+    this.modelService = modelService;
   }
 
   static async open(store: Store, config: Config, log: {
@@ -179,20 +181,21 @@ export class AgentRuntime {
     await mkdir(workspace, { recursive: true });
     initializeWorkspace(workspace);
     new WorkspaceMemory(workspace, store).recover();
+    const modelService = new ModelService(store, config);
+    await modelService.restoreCatalogs();
     const registry = createRegistry();
-    registry.install(haloTools(store, config, github, google));
+    registry.install(haloTools(store, config, github, google, modelService));
     const bash = createBashTool({
       async prepare(execution, api, context) {
         await api.details({ command: execution.command, cwd: execution.cwd }, context);
       },
     });
     registry.install({ ...CodingTools, tools: CodingTools.tools?.map((tool) => ({ ...(tool.name === 'bash' ? bash : tool), replay: replayPolicy(tool.name) })) });
-    const models = createModels();
-    if (config.demo) models.setProvider(createDemoProvider());
-    else models.setProvider(modelProvider(config));
     const storage = await openNodeSqliteStorage(join(config.dataDir, 'pi.sqlite'));
+    const models = config.demo ? createModels() : modelService.models;
+    if (config.demo) models.setProvider(createDemoProvider());
     const harness = await Harness.open(storage, {
-      registry, models,
+      registry, models, identity: { attribution: null },
       env: ({ cwd }) => new NodeExecutionEnv({ cwd: cwd ?? workspace }),
       settings: {
         stream: { timeoutMs: 60_000, maxRetries: 0 },
@@ -203,7 +206,7 @@ export class AgentRuntime {
       },
       onReport: (event) => log.report(event),
     }, context);
-    return new AgentRuntime(harness, store, config, log.report, log.completion);
+    return new AgentRuntime(harness, store, config, log.report, log.completion, modelService);
   }
 
   get closed() { return this.#harness.closed; }
@@ -223,7 +226,7 @@ export class AgentRuntime {
     this.#stopping = true;
     clearInterval(this.#timer);
     try { await this.#cycle; await this.#historyCleanup; }
-    finally { await this.#harness.close(context); }
+    finally { try { await this.#harness.close(context); } finally { await this.modelService.close(); } }
   }
 
   async pauseAdmission(): Promise<void> {
@@ -510,7 +513,8 @@ export class AgentRuntime {
       local: new Intl.DateTimeFormat('zh-CN', { timeZone: timezone, dateStyle: 'full', timeStyle: 'long', hourCycle: 'h23' }).format(now) };
     const child = this.#store.subagentForRun(item.id);
     const agent = await conversation.agent(context);
-    const selected = currentModelInfo(this.#config, this.#store.getModelReasoning(this.#config.model)).reasoning;
+    const model = this.modelService.selectionForRun(item).chat;
+    const selected = this.modelService.info(model).reasoning;
     const thinkingLevel = item.appliedRevision > 0 ? agent.thinkingLevel
       : selected === 'default' || selected === 'unavailable' ? 'off' : selected;
     const privateTask = !child && item.trigger === 'manual' && item.scheduleId === null;
@@ -522,7 +526,7 @@ export class AgentRuntime {
     const files = child?.attachmentIds.flatMap((id) => { const file = this.#store.getFile(id); return file ? [{ ...attachment.parse(file), preview: file.text.slice(0, 2000) }] : []; });
     await conversation.configure({
       ...(childTools ? { tools: childTools } : !privateTask ? { tools: agent.tools.filter((tool) => !['remember', 'update_memory', 'forget_memory'].includes(tool.name)) } : {}),
-      model: this.#config.demo ? { provider: 'faux', modelId: 'faux-1' } : { provider: 'openai', modelId: this.#config.model },
+      model: { provider: model.providerId, modelId: model.modelId },
       thinkingLevel,
       cwd,
       maxTurns: child ? 6 : 8,
@@ -592,7 +596,12 @@ export class AgentRuntime {
       attempt = this.#store.createAttempt(item.id, await this.lastEntry(item.threadId));
     }
     if (attempt.phase === 'preparing') {
-      await this.#configure(conversation, item);
+      try { await this.#configure(conversation, item); }
+      catch (error) {
+        if (!(error instanceof HttpError)) throw error;
+        await this.#finish(item, 'failed', error.message, await this.lastEntry(item.threadId), 'no_model');
+        return;
+      }
       await this.#prepare(conversation, item, attempt);
       attempt = required(this.#store.currentAttempt(item.id));
     }

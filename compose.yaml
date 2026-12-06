@@ -4,11 +4,7 @@ services:
     restart: unless-stopped
     environment:
       HALO_DEMO: ${HALO_DEMO:-0}
-      HALO_MODEL: ${HALO_MODEL:-gpt-6-sol}
-      HALO_MODEL_API: ${HALO_MODEL_API:-responses}
       HALO_ORIGIN: https://${HALO_DOMAIN:-halo.localhost}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}

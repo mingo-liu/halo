@@ -1,3 +1,4 @@
+import { configureModel } from './fixtures/model-settings.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -86,11 +87,9 @@ console.log(bubbleSort([3, 1, 2]).join(','));
   await once(fixture, 'listening');
   const address = fixture.address();
   assert.ok(address && typeof address === 'object');
-  const config = readConfig({
-    HALO_DATA_DIR: join(dir, 'data'), HALO_MODEL: 'coding-model', HALO_MODEL_API: 'chat-completions',
-    OPENAI_API_KEY: 'fixture-key', OPENAI_BASE_URL: `http://127.0.0.1:${address.port}/v1`,
-  });
+  const config = readConfig({ HALO_DATA_DIR: join(dir, 'data') });
   server = await createServer(config);
+  await configureModel(server, { model: 'coding-model', api: 'chat-completions', apiKey: 'fixture-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
   assert.ok((await stat(workspace)).isDirectory(), 'Startup must create the default workspace');
   const headers = { 'x-halo-request': '1' };
   const created = thread.parse((await server.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: '本地代码' } })).json());
@@ -148,9 +147,9 @@ test('shell details stream live and retain failed exit codes and bounded output 
   await once(model, 'listening');
   const address = model.address();
   assert.ok(address && typeof address === 'object');
-  const config = readConfig({ HALO_DATA_DIR: dir, HALO_MODEL: 'shell-model', HALO_MODEL_API: 'chat-completions',
-    OPENAI_API_KEY: 'fixture-key', OPENAI_BASE_URL: `http://127.0.0.1:${address.port}/v1` });
+  const config = readConfig({ HALO_DATA_DIR: dir });
   let app = await createServer(config);
+  await configureModel(app, { model: 'shell-model', api: 'chat-completions', apiKey: 'fixture-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
   t.after(async () => { await app.close(); model.close(); model.closeAllConnections(); await rm(dir, { recursive: true, force: true }); });
   const headers = { 'x-halo-request': '1' };
   const created = thread.parse((await app.inject({ url: '/api/threads/main' })).json());

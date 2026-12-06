@@ -1,3 +1,4 @@
+import { configureModel } from './fixtures/model-settings.ts';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -97,9 +98,9 @@ test('main history and model context survive restart and backup, stay isolated, 
   const dataDir = await mkdtemp(join(tmpdir(), 'halo-main-history-'));
   const backupDir = await mkdtemp(join(tmpdir(), 'halo-main-backup-'));
   const restoreDir = await mkdtemp(join(tmpdir(), 'halo-main-restore-'));
-  const config = readConfig({ HALO_DATA_DIR: dataDir, HALO_MODEL: 'main-model', HALO_MODEL_API: 'chat-completions',
-    OPENAI_API_KEY: 'fixture-key', OPENAI_BASE_URL: `http://127.0.0.1:${address.port}/v1` });
+  const config = readConfig({ HALO_DATA_DIR: dataDir });
   let server = await createServer(config);
+  await configureModel(server, { model: 'main-model', api: 'chat-completions', apiKey: 'fixture-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
   t.after(async () => {
     await server.close();
     model.close();
@@ -141,7 +142,7 @@ test('main history and model context survive restart and backup, stay isolated, 
   const backup = await execute(process.execPath, [fileURLToPath(new URL('../apps/server/storage/backup.ts', import.meta.url)), backupDir], {
     env: { ...process.env, HALO_DATA_DIR: dataDir, HOME: dataDir },
   });
-  for (const name of ['app.sqlite', 'pi.sqlite']) await copyFile(join(backup.stdout.trim(), name), join(restoreDir, name));
+  for (const name of ['app.sqlite', 'pi.sqlite', 'connector.key']) await copyFile(join(backup.stdout.trim(), name), join(restoreDir, name));
   server = await createServer({ ...config, dataDir: restoreDir });
   assert.equal(thread.parse((await server.inject({ url: '/api/threads/main' })).json()).id, main.id);
   assert.deepEqual(history.parse((await server.inject({ url: `/api/threads/${main.id}/messages` })).json()), messages);
@@ -153,6 +154,7 @@ test('main history and model context survive restart and backup, stay isolated, 
   assert.notEqual(resetMain.id, main.id);
   assert.deepEqual(history.parse((await server.inject({ url: `/api/threads/${resetMain.id}/messages` })).json()), { items: [], cursor: null });
   assert.equal((await server.inject({ url: `/api/threads/${main.id}/messages` })).statusCode, 404);
+  await configureModel(server, { model: 'main-model', baseUrl: `http://127.0.0.1:${address.port}/v1` });
   await submit(resetMain.id, 'NEW_MAIN_MARKER');
   assert.doesNotMatch(requests[4] ?? '', /MAIN_CONTEXT_MARKER|AFTER_BACKUP_MARKER/);
   await server.close();

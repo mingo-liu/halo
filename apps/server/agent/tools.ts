@@ -16,6 +16,7 @@ import { GoogleCalendarConnector } from '../connectors/google/google-calendar.ts
 import { childToolNames, subagentTool } from './subagents.ts';
 import { hasSideEffect, replayPolicy } from './execution-policy.ts';
 import { WorkspaceMemory, workspaceDirectory } from './workspace-memory.ts';
+import type { ModelService } from '../models/service.ts';
 
 export const approvalSignal = defineSignal({ name: 'halo.approval', version: 1, schema: obj({ allowed: bool() }) });
 export const approvalKey = 'decision';
@@ -26,7 +27,7 @@ function result(text: string) {
   return { output: [{ type, text }] };
 }
 
-export function haloTools(store: Store, config: Config, github = new GitHubConnector(store, config.dataDir), google = new GoogleConnector(store, config.dataDir, config.google)) {
+export function haloTools(store: Store, config: Config, github = new GitHubConnector(store, config.dataDir), google = new GoogleConnector(store, config.dataDir, config.google), models?: ModelService) {
   const gmail = new GmailConnector(google);
   const calendar = new GoogleCalendarConnector(google);
   const memory = new WorkspaceMemory(workspaceDirectory(), store);
@@ -62,7 +63,7 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
       const findings = await permitted('web', api.taskId, async () => config.demo ? {
         text: '演示来源。SQLite WAL 允许读写并发。',
         sources: [{ title: 'SQLite Write-Ahead Logging', url: demoUrl, accessedAt: Date.now() }],
-      } : searchWithModel(config, query, context.abortSignal));
+      } : searchWithModel(await required(models, '请先在设置中配置模型。').toolConfig(run), query, context.abortSignal));
       store.storeSources(run.id, findings.sources);
       return result(JSON.stringify(findings));
     },
@@ -78,7 +79,7 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
       const findings = await permitted('web', api.taskId, async () => config.demo ? {
         text: '演示正文。WAL 文件保存尚未写回数据库主文件的更改。',
         sources: [{ ...choice, accessedAt: Date.now() }],
-      } : searchWithModel(config, `Open and read this exact public page. Summarize its contents and cite the page: ${choice.url}`, context.abortSignal));
+      } : searchWithModel(await required(models, '请先在设置中配置模型。').toolConfig(run), `Open and read this exact public page. Summarize its contents and cite the page: ${choice.url}`, context.abortSignal));
       const matched = findings.sources.find((item) => item.url === choice.url);
       if (!matched || !findings.text) return { ...result(`模型未能读取公开来源 ${choice.title}`), isError: true };
       store.storeSources(run.id, [matched]);
@@ -130,7 +131,8 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
       const file = currentFile(api.conversationId, id);
       if (file.mediaType !== 'application/pdf') throw new HttpError(415, 'PDF 分析工具只支持 PDF；文字文档请用 read_attachment，图片请直接查看。');
       if (config.demo) return { ...result('演示模式不调用供应商，无法分析 PDF 的扫描文字和图表。'), isError: true };
-      return result(JSON.stringify({ name: file.name, mode: 'provider-pdf-analysis', text: await analyzePdfWithModel(config, file, question, context.abortSignal) }));
+      const run = currentRun(api.conversationId);
+      return result(JSON.stringify({ name: file.name, mode: 'provider-pdf-analysis', text: await analyzePdfWithModel(await required(models, '请先在设置中配置模型。').toolConfig(run), file, question, context.abortSignal) }));
     },
   });
   const githubRead = defineTool({

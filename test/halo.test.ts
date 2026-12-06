@@ -50,7 +50,7 @@ test('SQLite-backed API keeps report downloads after reopen and no longer expose
   const dataDir = await mkdtemp(join(tmpdir(), 'halo-test-'));
   const config = {
     dataDir, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1,
-    origin: 'http://localhost:8788', model: 'faux-1',
+    origin: 'http://localhost:8788',
   } satisfies Config;
   let server: Awaited<ReturnType<typeof createServer>> | undefined;
   try {
@@ -150,7 +150,7 @@ test('a task admitted before SIGKILL continues after restart', { timeout: 25_000
     await ended;
     server = await createServer({
       dataDir, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1,
-      origin: undefined, model: 'faux-1',
+      origin: undefined,
     });
     for (let attempt = 0; attempt < 150; attempt += 1) {
       const response: { statusCode: number; json(): unknown } = await server.inject({ url: `/api/runs/${ready.runId}` });
