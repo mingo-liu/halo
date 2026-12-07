@@ -28,6 +28,8 @@ Halo 不提供登录验证。请在本机或私有网络使用，公网部署需
 
 本地服务读取 `.env`，修改后重启生效。
 
+如果 Node.js 直连 OpenAI 频繁超时或断开，且系统已设置 HTTPS 代理，可在本地 `.env` 中配置 `NODE_OPTIONS=--use-env-proxy` 和同一个 `HTTPS_PROXY`。这个选项需要 Node.js 24.5+。已有小写 `https_proxy` 时应更新该变量。用 `NO_PROXY` 或现有的 `no_proxy` 保留本地模型地址的直连。
+
 | 变量 | 说明 |
 | --- | --- |
 | `HALO_DEMO` | 设为 `1` 启用演示模式，默认 `0` |

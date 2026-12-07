@@ -295,8 +295,14 @@ export class ModelService {
     modelSelection.parse(selection);
     const model = this.model(selection);
     if (!(await this.available(selection.providerId)).some((item) => item.id === model.id)) throw new HttpError(400, '请先连接提供商并刷新模型目录。');
-    const result = await this.models.completeSimple(model, { messages: [{ role: 'user', content: 'Reply OK.', timestamp: Date.now() }] }, { maxTokens: Math.min(1024, model.maxTokens), signal: AbortSignal.timeout(30000), maxRetries: 0 });
-    if (result.stopReason === 'error' || result.stopReason === 'aborted') throw new HttpError(502, '模型测试失败，请检查凭据、模型权限和额度。');
+    const reasoning = this.info(selection).reasoning;
+    const result = await this.models.completeSimple(model, { messages: [{ role: 'user', content: 'Reply OK.', timestamp: Date.now() }] }, {
+      ...(reasoning === 'off' || reasoning === 'default' || reasoning === 'unavailable' ? {} : { reasoning }),
+      maxTokens: Math.min(1024, model.maxTokens), signal: AbortSignal.timeout(30000), maxRetries: 0,
+    });
+    if (result.stopReason !== 'stop' || !result.content.some((part) => part.type === 'text' && part.text.trim())) {
+      throw new HttpError(502, '模型测试失败，请检查凭据、模型权限和额度。');
+    }
     this.#store.writeModelData(`tested:${selection.providerId}`, String(Date.now()));
     return { ok: true };
   }

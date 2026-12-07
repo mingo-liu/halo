@@ -113,6 +113,43 @@ function answer(response: ServerResponse, finish = true) {
   if (finish) response.end();
 }
 
+test('ChatGPT connection checks use the saved effort and require a text reply', async (t) => {
+  const directory = await mkdtemp(join(os.tmpdir(), 'halo-chatgpt-check-'));
+  const config = readConfig({ HALO_DATA_DIR: directory });
+  const store = new Store(join(directory, 'app.sqlite'));
+  const service = new ModelService(store, config);
+  t.after(async () => { await service.close(); store.close(); await rm(directory, { recursive: true, force: true }); });
+  const selection = { providerId: 'openai-native', modelId: 'gpt-6.2-sol' };
+  await service.credentials.modify(selection.providerId, async () => ({
+    type: 'oauth', access: 'fixture-token', refresh: 'fixture-refresh', expires: Date.now() + 3600000,
+  }));
+  store.writeModelData('chatgpt-models', JSON.stringify([{ slug: selection.modelId, display_name: 'Fixture GPT', visibility: 'list' }]));
+  store.setModelReasoning({ id: service.reasoningKey(selection), reasoning: 'medium' });
+  let textReply = false;
+  const requests: (string | undefined)[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string | URL | Request, options?: RequestInit) => {
+    assert.equal(String(url), 'https://api.openai.com/v1/responses');
+    const body = z.object({ reasoning: z.object({ effort: z.string() }).optional() }).parse(JSON.parse(String(options?.body)));
+    requests.push(body.reasoning?.effort);
+    const item = { id: 'msg-fixture', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'OK', annotations: [] }] };
+    const events = [
+      ...(textReply ? [
+        { type: 'response.output_item.added', output_index: 0, item: { ...item, content: [] } },
+        { type: 'response.content_part.added', output_index: 0, content_index: 0, part: { type: 'output_text', text: '', annotations: [] } },
+        { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'OK' },
+        { type: 'response.output_item.done', output_index: 0, item },
+      ] : []),
+      { type: 'response.completed', response: { id: 'resp-fixture', status: 'completed', output: textReply ? [item] : [] } },
+    ];
+    return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
+  });
+  await assert.rejects(service.test(selection), /模型测试失败/);
+  assert.equal(store.modelData(`tested:${selection.providerId}`), undefined);
+  textReply = true;
+  assert.deepEqual(await service.test(selection), { ok: true });
+  assert.deepEqual(requests, ['medium', 'medium']);
+});
+
 test('saved reasoning reaches model requests and survives restart, retries and corrections', { timeout: 20_000 }, async (t) => {
   const directory = await mkdtemp(join(os.tmpdir(), 'halo-reasoning-'));
   t.mock.method(os, 'homedir', () => directory);
