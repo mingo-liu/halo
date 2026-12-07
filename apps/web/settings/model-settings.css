@@ -1,4 +1,3 @@
-.settings-dialog:has(#settings-models:not([hidden])) { width: min(56rem, calc(100dvw - 3rem)); height: min(44rem, calc(100dvh - 3rem)); }
 .model-settings { display: grid; gap: 1.25rem; min-width: 0; }
 .model-settings .model-section-title { margin: 0; font-size: .94rem; font-weight: 650; }
 .model-section-header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }

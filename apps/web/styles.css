@@ -595,7 +595,7 @@ html:has(.workspace), .sidebar-history, .main-content { scrollbar-width: none; }
 .check-label input { width: 1rem; min-height: 1rem; }
 .panel-form h2 { scroll-margin-top: 6rem; }
 
-.settings-dialog { width: min(50rem, calc(100dvw - 3rem)); height: min(32rem, calc(100dvh - 3rem)); max-width: none; max-height: none; padding: 0; border: 0; border-radius: 1.25rem; background: var(--surface); color: var(--ink); box-shadow: 0 24px 80px #0003; overflow: hidden; }
+.settings-dialog { width: min(54rem, calc(100dvw - 3rem)); height: min(36rem, calc(100dvh - 3rem)); max-width: none; max-height: none; padding: 0; border: 0; border-radius: 1.25rem; background: var(--surface); color: var(--ink); box-shadow: 0 24px 80px #0003; overflow: hidden; }
 .settings-dialog:modal { overscroll-behavior: contain; }
 .settings-dialog::backdrop { background: #1112; backdrop-filter: blur(4px); overflow: hidden; overscroll-behavior: contain; }
 .settings-layout { display: grid; grid-template-columns: 11.5rem minmax(0, 1fr); height: 100%; }
@@ -677,7 +677,7 @@ html:has(.workspace), .sidebar-history, .main-content { scrollbar-width: none; }
 .workspace-file-latest pre { max-block-size: 15rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: .75rem; border: 1px solid var(--line); border-radius: .65rem; }
 @media (pointer: coarse) { .settings-dialog .workspace-file-editor .button { min-block-size: 3rem; } }
 @media (max-width: 700px) {
-  .settings-dialog { width: calc(100dvw - 1rem); height: min(32rem, calc(100dvh - 2rem)); border-radius: 1.25rem; }
+  .settings-dialog { width: calc(100dvw - 1rem); height: min(36rem, calc(100dvh - 2rem)); border-radius: 1.25rem; }
   .settings-layout { grid-template-columns: 4rem minmax(0, 1fr); }
   .settings-sidebar { padding: 1rem .4rem; }
   .settings-sidebar h1 { padding: 0; margin-bottom: .75rem; font-size: .9rem; text-align: center; line-height: 2.6rem; }
