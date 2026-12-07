@@ -132,6 +132,10 @@ npm run build
 
 Pi Durable、Pi AI、Pi Schema 和 Chord 固定为 `1.7.0`。升级前停止服务并备份，验证旧会话、审批和任务恢复。
 
+依赖更新规则见 [.github/dependabot.yml](.github/dependabot.yml)。配置合入 GitHub 默认分支后，Dependabot 每周一新加坡时间 09:00 检查 npm、GitHub Actions、Docker 基础镜像和 Compose 服务镜像。常规版本更新将 Pi 相关包、React 与类型包分别分组，其余 npm 的次版本和补丁更新合并为一组，主版本更新单独提出。更新通过 PR 审查，并运行现有 CI 的构建和测试；Pi 分组仍需确认四个包版本一致并完成恢复验证。
+
+漏洞告警和自动安全更新需在仓库的 Settings → Advanced Security → Dependabot 中分别开启，不由此文件启用。安全更新独立于每周的版本检查触发；详见 [GitHub Dependabot 配置指南](https://docs.github.com/en/code-security/tutorials/secure-your-dependencies/dependabot-quickstart)。
+
 代码按职责组织：
 
 - `apps/server/connectors/`：GitHub、Google 连接器和共用凭据加密；授权与服务读取代码分别放在 `github/`、`google/` 中。
