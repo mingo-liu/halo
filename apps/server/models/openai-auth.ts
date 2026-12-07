@@ -29,7 +29,7 @@ export async function validateOpenAIIdentity(token: string, clientId: string, no
   return claims.sub;
 }
 
-async function loginChatGPT(interaction: ProviderAuthInteraction, hostId: string, previous?: OAuthCredential): Promise<OAuthCredential> {
+async function loginChatGPT(interaction: ProviderAuthInteraction, hostId: string, previous?: OAuthCredential, returnUrl?: string): Promise<OAuthCredential> {
   const saved = registration.safeParse(previous);
   const clientId = saved.success ? saved.data.clientId : 'dynamic_agent_client';
   const state = randomBytes(32).toString('base64url');
@@ -48,9 +48,19 @@ async function loginChatGPT(interaction: ProviderAuthInteraction, hostId: string
   const callback = new Promise<ReturnType<typeof parseCallback>>((resolve) => { accept = resolve; });
   const server = createServer((request, response) => {
     response.setHeader('cache-control', 'no-store'); response.setHeader('referrer-policy', 'no-referrer');
+    if (request.method !== 'GET' || request.url?.split('?')[0] !== '/auth/callback') { response.statusCode = 404; response.end(); return; }
+    let result: 'received' | 'invalid' = 'received';
+    try { accept(parseCallback(new URL(request.url, redirectUri).href)); }
+    catch { result = 'invalid'; }
+    if (returnUrl) {
+      const target = new URL(returnUrl);
+      const parameters = new URLSearchParams(target.hash.slice(1));
+      parameters.set('result', result); target.hash = parameters.toString();
+      response.writeHead(303, { location: target.href }); response.end(); return;
+    }
     response.setHeader('content-type', 'text/plain; charset=utf-8');
-    try { const result = parseCallback(new URL(request.url ?? '/', redirectUri).href); accept(result); response.end('已授权，请返回 Halo。'); }
-    catch { response.statusCode = 400; response.end('回调校验失败，请返回 Halo 重新连接。'); }
+    response.statusCode = result === 'received' ? 200 : 400;
+    response.end(result === 'received' ? '已收到授权，请返回 Halo 查看连接结果。' : '回调校验失败，请返回 Halo 重新连接。');
   });
   const manual = new AbortController();
   try {
@@ -87,13 +97,13 @@ async function loginChatGPT(interaction: ProviderAuthInteraction, hostId: string
   } finally { manual.abort(); server.close(); server.closeAllConnections(); }
 }
 
-export function chatGPTOAuth(read: () => Promise<Credential | undefined>, deviceId: () => string): OAuthAuth {
+export function chatGPTOAuth(read: () => Promise<Credential | undefined>, deviceId: () => string, returnUrl?: string): OAuthAuth {
   const original = openaiProvider().auth.oauth;
   if (!original) throw new Error('Missing OpenAI OAuth implementation');
   return { name: original.name, isSubscription: true, loginLabel: 'Continue with ChatGPT',
     async login(interaction) {
       const current = await read();
-      return loginChatGPT(interaction, deviceId(), current?.type === 'oauth' ? current : undefined);
+      return loginChatGPT(interaction, deviceId(), current?.type === 'oauth' ? current : undefined, returnUrl);
     },
     async refresh(credential, signal) {
       const refreshed = await original.refresh(credential, signal);

@@ -9,7 +9,7 @@ type Session = { view: AuthSession; controller: AbortController; pending?: Pendi
 
 export class ModelAuthSessions {
   readonly #sessions = new Map<string, Session>();
-  start(providerId: string, login: (interaction: AuthInteraction) => Promise<Credential>, save: (credential: Credential, signal: AbortSignal) => Promise<void>): AuthSession {
+  start(providerId: string, login: (interaction: AuthInteraction, sessionId: string) => Promise<Credential>, save: (credential: Credential, signal: AbortSignal) => Promise<void>): AuthSession {
     this.prune();
     if ([...this.#sessions.values()].some((session) => session.view.status === 'pending')) throw new HttpError(409, '请先完成或取消当前模型连接。');
     const controller = new AbortController();
@@ -35,7 +35,7 @@ export class ModelAuthSessions {
         view.prompt = { id, value: authPrompt.parse(value) };
       }),
     };
-    session.done = Promise.resolve().then(() => login(interaction)).then(async (credential) => {
+    session.done = Promise.resolve().then(() => login(interaction, view.id)).then(async (credential) => {
       controller.signal.throwIfAborted();
       await save(credential, controller.signal);
       view.status = 'succeeded'; view.message = '连接信息已保存，请选择模型并测试连接。';

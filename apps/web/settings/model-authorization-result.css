@@ -1,0 +1,11 @@
+.connection-page.model-authorization-page { background: var(--surface-soft); }
+.connection-card.model-authorization-card { width: min(100%, 29rem); border-color: var(--line); }
+.model-authorization-brand { display: flex; align-items: center; gap: .65rem; font-size: 1.25rem; font-weight: 600; }
+.model-authorization-card .model-authorization-service { margin-block-start: 1.75rem; font-size: .8rem; }
+.model-authorization-icon { display: grid; place-items: center; width: 3.25rem; height: 3.25rem; margin-block-start: 1.25rem; border: 1px solid var(--line); border-radius: 50%; color: var(--link); background: var(--surface-soft); }
+.model-authorization-card h1 { margin-block-start: 1rem; line-height: 1.4; }
+.model-authorization-card p { line-height: 1.75; overflow-wrap: anywhere; }
+.model-authorization-card .button { width: 100%; min-height: 2.75rem; margin-block-start: 1.75rem; }
+.model-authorization-card .model-authorization-hint { margin-block-start: .9rem; font-size: .78rem; text-align: center; }
+.model-authorization-icon.settings-danger { color: light-dark(#b23641, #ffb3b8); }
+@media (max-width: 400px) { .model-authorization-card { padding: 1.5rem; } }

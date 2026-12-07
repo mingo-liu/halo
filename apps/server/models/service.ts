@@ -242,8 +242,14 @@ export class ModelService {
     }
     const login = type === 'oauth' ? provider.auth.oauth?.login : provider.auth.apiKey?.login;
     if (!login) throw new HttpError(400, '此提供商不支持所选认证方式。');
-    return this.sessions.start(id, async (interaction) => {
+    return this.sessions.start(id, async (interaction, sessionId) => {
       const signal = interaction.signal ?? AbortSignal.timeout(600000);
+      if (id === 'openai-native' && type === 'oauth') {
+        const host = this.#config.host === '0.0.0.0' ? '127.0.0.1' : this.#config.host;
+        const returnUrl = new URL('/settings?section=models', this.#config.origin ?? `http://${host}:${this.#config.port}`);
+        returnUrl.hash = new URLSearchParams({ modelOAuth: sessionId }).toString();
+        return chatGPTOAuth(() => this.credentials.read(id), () => this.deviceId(), returnUrl.href).login({ ...interaction, signal });
+      }
       return login({ ...interaction, signal }, { agentName: 'Halo', getDeviceId: () => this.deviceId() });
     }, async (credential, signal) => {
       this.#guard(id);
