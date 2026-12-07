@@ -9,8 +9,8 @@
   "scripts": {
     "dev": "node --env-file-if-exists=.env --watch apps/server/main.ts",
     "dev:web": "vite --config apps/web/vite.config.ts",
-    "build": "tsc --noEmit && vite build --config apps/web/vite.config.ts",
-    "check": "tsc --noEmit",
+    "build": "npm run check && vite build --config apps/web/vite.config.ts",
+    "check": "node node_modules/typescript/bin/tsc --noEmit",
     "start": "node --env-file-if-exists=.env apps/server/main.ts",
     "test": "node --test test/*.test.ts",
     "backup": "node --env-file-if-exists=.env apps/server/storage/backup.ts"
