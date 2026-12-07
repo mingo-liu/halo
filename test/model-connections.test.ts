@@ -15,6 +15,7 @@ import { ModelService } from '../apps/server/models/service.ts';
 import { ModelCatalogStore } from '../apps/server/models/catalog-store.ts';
 import { Store } from '../apps/server/storage/store.ts';
 import { createServer } from '../apps/server/http.ts';
+import { modelInfo } from '../packages/contracts/model.ts';
 import { authSession, providerCatalog } from '../packages/contracts/providers.ts';
 
 async function setup(t: TestContext, providers?: Provider[], env: NodeJS.ProcessEnv = {}) {
@@ -235,12 +236,24 @@ test('provider APIs allow first-run setup, protect mutations and never disclose 
   assert.equal((await server.inject({ method: 'POST', url: '/api/providers/custom', payload: {} })).statusCode, 403);
   assert.equal((await server.inject({ method: 'POST', url: '/api/providers/custom', headers, payload: { name: 'Unsafe', baseUrl: 'http://remote.invalid/v1', api: 'responses', modelIds: ['x'] } })).statusCode, 400);
   assert.equal((await server.inject({ method: 'POST', url: '/api/providers/custom', headers, payload: { name: 'Duplicates', baseUrl: 'http://127.0.0.1/v1', api: 'responses', modelIds: ['x', 'x'] } })).statusCode, 400);
-  const created = await server.inject({ method: 'POST', url: '/api/providers/custom', headers, payload: { name: 'Fixture', baseUrl: 'http://127.0.0.1:1/v1', api: 'responses', modelIds: ['test'], apiKey: 'private-key-never-returned' } });
+  const created = await server.inject({ method: 'POST', url: '/api/providers/custom', headers, payload: { name: 'Fixture', baseUrl: 'http://127.0.0.1:1/v1', api: 'responses', modelIds: ['test', 'alternate'], apiKey: 'private-key-never-returned' } });
   assert.equal(created.statusCode, 201);
   const id = created.json().id;
   const catalog = await server.inject('/api/providers');
   assert.doesNotMatch(catalog.body, /private-key-never-returned/);
-  assert.equal((await server.inject({ method: 'PUT', url: '/api/providers/defaults', headers, payload: { chat: { providerId: id, modelId: 'test' }, tools: null } })).statusCode, 200);
+  const original = { providerId: id, modelId: 'test' };
+  const alternate = { providerId: id, modelId: 'alternate' };
+  assert.equal((await server.inject({ method: 'PUT', url: '/api/providers/defaults', headers, payload: { chat: original, tools: original } })).statusCode, 200);
+  const switchModel = (payload: typeof alternate, requestHeaders?: typeof headers) =>
+    server.inject({ method: 'PATCH', url: '/api/providers/defaults', headers: requestHeaders, payload });
+  assert.equal((await switchModel(alternate)).statusCode, 403);
+  assert.equal((await switchModel({ ...alternate, modelId: 'missing' }, headers)).statusCode, 400);
+  assert.deepEqual((await server.inject('/api/providers/defaults')).json(), { chat: original, tools: original });
+  const switched = await switchModel(alternate, headers);
+  assert.equal(switched.statusCode, 200);
+  assert.equal(modelInfo.parse(switched.json()).id, alternate.modelId);
+  assert.deepEqual((await server.inject('/api/providers/defaults')).json(), { chat: alternate, tools: original });
+  assert.deepEqual((await server.inject('/api/model')).json(), switched.json());
   assert.equal((await server.inject({ method: 'DELETE', url: `/api/providers/${id}`, headers })).statusCode, 200);
   assert.equal(providerCatalog.parse((await server.inject('/api/providers')).json()).defaults.chat, null);
   assert.equal((await server.inject('/api/model')).statusCode, 200);

@@ -182,17 +182,26 @@ export class ModelService {
     const available = await this.models.getAvailable(id);
     return available;
   }
+  async #validateSelection(selection: ModelSelection) {
+    if (!(await this.available(selection.providerId)).some((model) => model.id === selection.modelId)) {
+      throw new HttpError(400, '模型尚未配置或不在可用目录中。');
+    }
+    this.model(selection);
+  }
   async setDefaults(input: unknown) {
     const defaults = modelDefaults.parse(input);
     if (this.#config.demo) throw new HttpError(400, '演示模式不调用真实模型，请关闭 HALO_DEMO 后再切换。');
-    for (const selection of [defaults.chat, defaults.tools]) if (selection) {
-      if (!(await this.available(selection.providerId)).some((model) => model.id === selection.modelId)) throw new HttpError(400, '模型尚未配置或不在可用目录中。');
-    }
-    for (const selection of [defaults.chat, defaults.tools]) if (selection) {
-      this.model(selection);
-    }
+    for (const selection of [defaults.chat, defaults.tools]) if (selection) await this.#validateSelection(selection);
     this.#store.writeModelData('defaults', JSON.stringify(defaults));
     return defaults;
+  }
+  async setChatDefault(chat: ModelSelection): Promise<ModelInfo> {
+    if (this.#config.demo) throw new HttpError(400, '演示模式不调用真实模型，请关闭 HALO_DEMO 后再切换。');
+    if (chat.providerId === 'typesafe') throw new HttpError(400, '此提供商仅提供分类模型，不能设为对话模型。');
+    await this.#validateSelection(chat);
+    const info = this.info(chat);
+    this.#store.writeModelData('defaults', JSON.stringify({ ...this.defaults(), chat }));
+    return info;
   }
   async listModels(id: string) {
     this.#provider(id);

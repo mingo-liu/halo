@@ -11,6 +11,7 @@ export function registerModelRoutes(server: FastifyInstance, current: () => Mode
   server.get('/api/providers', async () => current().catalog());
   server.get('/api/providers/defaults', async () => current().defaults());
   server.put('/api/providers/defaults', async (request) => current().setDefaults(request.body));
+  server.patch('/api/providers/defaults', async (request) => current().setChatDefault(modelSelection.parse(request.body)));
   server.post('/api/providers/custom', { logLevel: 'silent' }, async (request, reply) => reply.code(201).send(await current().createCustom(request.body)));
   server.get('/api/providers/:providerId/models', async (request) => current().listModels(params.parse(request.params).providerId));
   server.post('/api/providers/:providerId/refresh', async (request) => current().refresh(params.parse(request.params).providerId, AbortSignal.timeout(25000)));
