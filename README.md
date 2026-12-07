@@ -1,149 +1,267 @@
-# Halo
+# Halo — A personal AI assistant
 
-基于 Pi Durable 的个人 Agent，支持网页对话、附件分析、公开资料调研、GitHub、Gmail 与 Google Calendar 读取、子代理和定时交付。
+English · [简体中文](README.zh-CN.md)
 
-## 快速开始
+Halo is a personal AI assistant built on [Pi Durable](https://github.com/earendil-works/pi/tree/main/packages/durable). Conversations, tasks, and schedules stay on your own machine, and you choose the model. Delegate research, file analysis, and routine work to Halo, then use your browser to track progress, handle approvals, and receive results.
 
-需要 Node.js 24+ 和 npm。
+[Quick start](#quick-start) · [What you can do](#what-you-can-do) · [Models and providers](#models-and-providers) · [Deployment and backups](#deployment-and-backups) · [Development](#development)
+
+## What you can do
+
+| What you want to do | What Halo provides |
+| --- | --- |
+| Discuss a task and refine your instructions | Streaming conversations, instructions updated during execution, model and reasoning-level selection, and conversation and task history |
+| Research public information | Native web search, source reading, and Markdown reports with sources |
+| Understand a file | PDF, Word, text, code, and image attachments; analysis of PDF charts and scanned pages, depending on model capabilities |
+| Work with local files and commands | Read, edit, and write files, run shell commands, and inspect tool calls and their results |
+| Advance independent tasks at the same time | Delegate research and attachment analysis to foreground or background subagents with isolated context, then combine their results |
+| Organize information from your services | Read authorized GitHub repositories and issues, Gmail messages and threads, and Google calendars and events |
+| Receive regular updates | Daily or weekly schedules with explicit time zones, immediate trial runs, pausing and editing, and delivery to the built-in inbox |
+| Continue working later | Persistent conversations, approvals, and task state, plus editable personality and long-term memory |
+
+## Quick start
+
+### Run from source
+
+You need **Node.js 24+** and npm. Run Halo locally or in a protected private environment:
 
 ```sh
-cp .env.example .env
+git clone https://github.com/mingo-liu/halo.git
+cd halo
+test -e .env || cp .env.example .env
 npm ci
-```
-
-启动服务后，在“设置 → 模型与提供商”中连接提供商、填写 API Key 或登录账号，再选择默认模型：
-
-```sh
 npm run build
 npm start
 ```
 
-访问 <http://127.0.0.1:8788>。设置 `HALO_DEMO=1` 可使用不调用模型的演示模式。
+The commands above preserve any existing `.env` file. Open <http://127.0.0.1:8788>, then:
 
-左侧导航栏从对话入口开始，依次提供任务、收件箱、定时任务和设置，菜单垂直居中；新对话入口位于会话列表中。
+1. Go to **Settings → Models and providers**, choose a provider, enter an API key or complete account sign-in, and click **Connect provider**.
+2. Choose a model under **Model selection** and click **Apply model**. **Test connection** sends a short request and uses a small amount of your quota.
+3. Start a conversation, upload a file, and try: “Summarize this document in one page and list the questions that need my confirmation.”
 
-Halo 不提供登录验证。请在本机或私有网络使用，公网部署需在反向代理层配置访问控制。
+To explore the interface and task workflow, set `HALO_DEMO=1` in `.env` before starting. Demo mode does not call real models and cannot verify actual web search or PDF visual analysis capabilities.
 
-## 配置
+To stop a service started with `npm start` or `npm run dev`, press `Ctrl+C` in its terminal.
 
-本地服务读取 `.env`，修改后重启生效。
+### Use Docker Compose
 
-如果 Node.js 直连 OpenAI 频繁超时或断开，且系统已设置 HTTPS 代理，可在本地 `.env` 中配置 `NODE_OPTIONS=--use-env-proxy` 和同一个 `HTTPS_PROXY`。这个选项需要 Node.js 24.5+。已有小写 `https_proxy` 时应更新该变量。用 `NO_PROXY` 或现有的 `no_proxy` 保留本地模型地址的直连。
-
-| 变量 | 说明 |
-| --- | --- |
-| `HALO_DEMO` | 设为 `1` 启用演示模式，默认 `0` |
-| `TZ` | 时区，默认跟随服务器，例如 `Asia/Singapore` |
-| `HALO_ORIGIN` | 浏览器访问地址；第三方授权回调据此生成，默认 `http://127.0.0.1:8788` |
-| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | 可选，复用已有 GitHub App 时配套设置 |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | 连接 Google 服务所需的 Web OAuth 客户端凭据 |
-
-网页搜索和 PDF 分析需要供应商支持相应的 Responses API 能力。客户端密钥仅保存在服务端，不要提交到 Git。
-
-## 模型与提供商
-
-“设置 → 模型与提供商”列出当前 Pi AI 1.8.0 的全部 43 个内置提供商和自定义端点。模型凭据和模型选择只通过设置页面配置；不会读取任何提供商的环境 API Key，也不会自动发现本机云凭据。支持 DeepSeek、OpenAI、Anthropic、Google、Azure、Bedrock、Vertex、Cloudflare、OpenRouter、Kimi、MiniMax、Qwen、Z.AI、MiMo 等；TypeSafe 仅提供分类模型，不能设为对话模型。
-
-1. 可按名称或 ID 搜索提供商，不区分大小写，忽略首尾空格。下拉框和连接详情只显示匹配结果；原选择不匹配时展示第一个结果，没有匹配时显示空状态。搜索和浏览不会修改默认模型。选择提供商和接入方式，填写额外配置，点击“连接服务”。连接步骤会替换初始表单，输入框与继续、取消按钮集中显示；只有一种接入方式时不再显示单选框。API Key、云凭据和账号授权都在同一向导中处理；Azure 需填写端点，Bedrock 需填写区域，其他字段按提示填写。
-2. 账号登录会显示授权链接或设备码。登录方式、授权提示与进度跟随“常规 → 界面语言”；提供商名称、模型 ID、授权码和回调地址保持原样。ChatGPT 浏览器授权后会进入 Halo 风格的结果页，沿用界面主题与语言，显示校验、保存及最终连接结果；可点击“返回 Halo”进入模型设置，或关闭结果页回到原标签页。结果页不会发送授权码或令牌；成功仅表示连接信息已保存，仍需选择模型并测试。在远程或 Docker 实例中，如果本机回调无法到达服务端，按提示粘贴完整回调地址；支持设备码的服务可选择设备授权。离开该提供商、关闭设置、取消、超时或服务重启会终止未完成的登录。
-3. 连接完成后，在“模型选择”中选择模型并点击“应用模型”，设为默认对话模型；可通过“刷新模型目录”获取最新选项。ChatGPT 登录后首次加载模型列表时会自动获取账号专属目录，后续优先使用已保存的目录；获取失败时可手动刷新重试。“测试连接”会发送一条短请求，消耗少量额度；“已配置”只表示存在认证配置，并不表示已经联网测试或拥有所有模型权限。接入说明可按需展开。
-
-模型设置只显示提供商连接和默认对话模型。原生搜索和 PDF 分析的能力限制由运行时检查，能力不支持时明确报错，不会自动转发到其他服务。已有工具模型配置继续保留。
-
-点击聊天输入框旁的模型名称可打开选择浮层。拖动滑杆或用方向键调整推理级别，档位随模型而定，选定后自动保存。再次点击浮层中的模型名称可直接从已连接提供商的可用模型中切换默认对话模型。
-
-每个提供商保存一种当前认证方式，多个提供商可同时连接。修改默认模型仅影响新任务；排队、自动重试、重启恢复和子代理沿用已保存的模型及工具模型。定时任务在生成本次任务时保存当前默认选择。存在活跃依赖任务时不能替换或删除该提供商凭据。模型刷新失败不会自动改用其他提供商或付费 API Key。
-
-Key、OAuth 凭据和提供商配置在 `app.sqlite` 中通过 `connector.key` 加密保存。完整备份同时包含数据库与该密钥；网页业务数据导出不包含这些凭据。断开连接只清除 Halo 本地凭据，不会撤销提供商端授权；需要时到提供商账号设置中撤销。旧的模型环境配置已不再生效；通过设置保存的凭据会继续保留，曾使用环境配置的默认模型需在设置中重新选择。
-
-账号接入范围：
-
-- OpenAI 提供 API Key 和 **Continue with ChatGPT**。ChatGPT 使用公开 Responses API、PKCE、稳定安装标识、已签名身份令牌校验和账号专属模型目录。适用条件见 [OpenAI 的开源／本地托管接入文档](https://developers.openai.com/siwc/token-sharing-open-source)；付费或远程托管场景需另行核对。旧版 OpenAI Codex 入口单独保留。
-- Copilot、Kimi Code、Meta、xAI 使用 Pi AI 提供的兼容账号登录，具体权限、额度及第三方客户端支持由提供商决定。OpenRouter 和 Radius 的 OAuth 是账号连接，不表示订阅额度；部分 Coding Plan／Token Plan 通过套餐专用 API Key 接入。
-- Anthropic 使用 API Key 或支持的云平台。根据 [Anthropic 当前规定](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use)，Halo 不提供 Claude.ai 订阅账号登录，不提供 Claude OAuth／Bearer 令牌的环境变量入口。
-
-Ollama、vLLM、LM Studio 和其他 OpenAI 兼容服务可通过“添加自定义端点”配置名称、完整 API 基地址、协议、模型 ID、图片能力和输出预算。本机无认证服务可将 Key 留空。表单底部提供“保存连接”和“取消”，取消时清空未保存的内容并返回提供商设置。自定义服务的模型能力由用户配置，费用目录不可用；不会把缺失的费用数据视为真实免费额度。
-
-## 第三方连接
-
-在“设置 → 第三方连接”中授权。使用域名、其他主机名或端口时，将 `HALO_ORIGIN` 设为实际访问地址，远程部署需使用 HTTPS。
-
-### GitHub
-
-点击“连接”，按 GitHub 页面提示创建私有应用、选择仓库并完成授权，无需手动创建令牌或填写客户端密钥。应用仅申请 **Metadata: Read-only** 和 **Issues: Read-only** 权限，不启用 Webhook。已有手动令牌连接继续有效。
-
-复用已有 GitHub App 时：
-
-1. 在 [GitHub Apps 设置](https://github.com/settings/apps/new) 配置上述权限，保留访问凭据过期功能，并将应用安装到所需仓库。
-2. Callback URL 设置为 `HALO_ORIGIN` 加 `/api/connectors/github/oauth/callback`。
-3. 在 `.env` 设置 `GITHUB_CLIENT_ID` 和 `GITHUB_CLIENT_SECRET`（不是 App ID 或私钥），重启后连接。环境变量优先于自动注册配置。
-
-自动注册的回调地址与首次连接地址绑定；迁移域名后需修改 GitHub 回调地址，并通过环境变量配置应用。
-
-### Gmail 和 Google Calendar
-
-每个工作台连接一个 Google 账号，两项服务分别启用。支持邮件搜索、会话及正文读取、日历列表和日程查询；暂不支持邮件附件、发送邮件或修改日程，子代理不能直接调用。
-
-1. 在 [Google Cloud Console](https://console.cloud.google.com/) 启用 **Gmail API** 和 **Google Calendar API**，配置 OAuth 同意屏幕；External Testing 模式需添加测试用户。
-2. 申请 `openid`、`email`、`https://www.googleapis.com/auth/gmail.readonly`、`https://www.googleapis.com/auth/calendar.calendarlist.readonly` 和 `https://www.googleapis.com/auth/calendar.events.readonly`。
-3. 创建 **Web application** OAuth 客户端，回调地址为 `HALO_ORIGIN` 加 `/api/connectors/google/oauth/callback`。
-4. 在 `.env` 设置 `GOOGLE_CLIENT_ID` 和 `GOOGLE_CLIENT_SECRET`，重启后在设置中连接；另一项服务使用同一账号补充授权。
-
-权限中心默认对每次读取询问，查询结果会发送给当前模型服务。两项服务都断开后可更换 Google 账号。Testing 模式下刷新令牌通常七天过期；对外发布前需核对 [OAuth 令牌有效期](https://developers.google.com/identity/protocols/oauth2#expiration)和 [Gmail 权限验证要求](https://developers.google.com/workspace/gmail/api/auth/scopes)。
-
-任务审批集中在最右侧助理面板的“审批”页签，待审批事项优先显示，并保留已处理状态。聊天中的“查看审批”可直接打开此面板；窄屏也可通过右上角面板按钮打开。“动态”页签保留执行计划和会话动态。
-
-审批卡片默认显示读取范围和状态，邮件 ID、截止时间及原始参数收进“详情”。待审批时提示“仅限本次读取”，私有资料另有简短的模型处理提示，操作按钮为“允许读取 / 拒绝”。读取邮件正文时，仅复用当前任务已保存结果中的主题和发件人；没有匹配信息时显示通用范围，不会为生成审批卡片提前访问 Gmail。
-
-## 人格与长期记忆
-
-首次启动在 `~/.halo/workspace/` 创建以下文件，已有文件会保留。可在“设置 → 人格与记忆”中编辑，关闭设置时自动保存，下一项适用任务生效。
-
-- `SOUL.md`：人格、价值观和沟通风格，上限 8 KiB；内置规则、当前要求和显式偏好优先。
-- `MEMORY.md`：经确认的长期事实、决定和约定，上限 32 KiB。可要求 Halo 记住、纠正或忘记条目；主动发现的候选记忆会先征求确认。
-
-文件须为 UTF-8 普通文件。手动编辑时保留 `MEMORY.md` 的 `## Memories` 标题。冲突时核对最新内容；工具写入结果不确定时，检查文件后在新任务中继续。
-
-普通会话加载两份文件，定时任务仅加载 `SOUL.md`，子代理通过任务说明获取背景。同一任务的重试和重启恢复复用首次快照。记忆内容不授予操作权限。
-
-完整备份包含这两个文件。设置 → 数据管理的 `halo-memory.json` 导出回答偏好和已有的旧笔记，导入时仅恢复回答偏好。旧笔记也随工作台数据导出。任务报告仍可在任务详情下载为 Markdown。重置工作台保留工作目录文件，删改记忆不清除既有会话和任务快照。
-
-## 部署与备份
-
-Docker 部署前在 `.env` 设置 `HALO_DOMAIN`。**旧版容器需先完成[工作目录迁移](DEPLOYMENT.md#迁移旧容器的工作目录)，再重建。**
+The repository includes a Compose configuration for Halo and Caddy, which handles HTTPS and request forwarding. You need Docker Compose and ports 80 and 443 available on the host. After cloning the repository, run from its root:
 
 ```sh
 docker compose up -d --build
 ```
 
-数据库和 Agent 文件分别保存在 `halo-data`、`halo-workspace` 数据卷中。不要使用 `docker compose down -v`，该命令会删除数据卷。
+Local deployment does not require a domain of your own. With `HALO_DOMAIN` unset, open <https://halo.localhost> on the machine running Docker, then follow the steps above to connect a model. Local HTTPS requires trusting Caddy's root certificate on the host or in your browser. See [Caddy's local HTTPS documentation](https://caddyserver.com/docs/automatic-https#local-https).
 
-本地备份前停止 Halo，再执行 `npm run backup -- ./backups`。快照包含两份数据库、连接密钥及工作目录；工作目录外的文件需另行备份。Docker 备份和恢复见 [DEPLOYMENT.md](DEPLOYMENT.md)。
+To use a custom domain, set the following in `.env` at the repository root:
 
-## 开发
-
-分别运行 `npm run dev` 和 `npm run dev:web`，通过 Vite 地址访问网页。
-
-```sh
-npm run check
-npm test
-npm run build
+```dotenv
+HALO_DOMAIN=halo.example.com
 ```
 
-Pi Durable、Pi AI、Pi Schema 和 Chord 固定为 `1.8.0`。升级前停止服务并备份，验证旧会话、审批和任务恢复。Pi Durable 1.8.0 首次打开旧数据库时会将 SQLite schema 升到版本 3；回退到 1.7.0 时需同时恢复升级前的完整备份，不能直接用旧版本打开已迁移的数据库。
+Point the domain to the host, make ports 80 and 443 externally accessible, then run the startup command above and visit `https://halo.example.com`.
 
-依赖更新规则见 [.github/dependabot.yml](.github/dependabot.yml)。配置合入 GitHub 默认分支后，Dependabot 每周一新加坡时间 09:00 检查 npm、GitHub Actions、Docker 基础镜像和 Compose 服务镜像。常规版本更新将 Pi 相关包、React 与类型包分别分组，其余 npm 的次版本和补丁更新合并为一组，主版本更新单独提出。更新通过 PR 审查，并运行现有 CI 的构建和测试；Pi 分组仍需确认四个包版本一致并完成恢复验证。
+Stop the services with `docker compose stop` and start them again with `docker compose start`.
 
-漏洞告警和自动安全更新需在仓库的 Settings → Advanced Security → Dependabot 中分别开启，不由此文件启用。安全更新独立于每周的版本检查触发；详见 [GitHub Dependabot 配置指南](https://docs.github.com/en/code-security/tutorials/secure-your-dependencies/dependabot-quickstart)。
+**Halo currently has no web login authentication.** Configure access control at the reverse proxy before exposing it publicly; HTTPS alone does not restrict who can connect. The application can read and write files and run commands, so grant access only to trusted users.
 
-代码按职责组织：
+For Docker deployment, backups, and recovery, see the [deployment and backup guide](DEPLOYMENT.md).
 
-- `apps/server/connectors/`：GitHub、Google 连接器和共用凭据加密；授权与服务读取代码分别放在 `github/`、`google/` 中。
-- `apps/server/agent/`、`models/`、`storage/`、`attachments/`：Agent 执行、模型适配、持久化和附件处理。
-- `apps/web/app/`：应用初始化和工作台布局；`main.tsx` 保留挂载入口。
-- `apps/web/conversation/`：聊天页面和会话组件；`pages/`：任务、收件箱和定时任务页面。
-- `apps/web/shared/`：跨页面共用的 API 客户端、导航和 UI；`i18n/`：语言切换与词典。
-- `apps/web/settings/`、`speech/`：设置和语音输入。
-- `packages/contracts/`：前后端共享类型及校验；`test/`：测试和 fixtures。
+## Getting started
 
-开发约定见 [AGENTS.md](AGENTS.md)。
+The left navigation contains conversations, tasks, the inbox, schedules, and settings. Use conversations to give instructions, the tasks page to inspect execution records, and the inbox to review results and pending approvals.
+
+### Research and background tasks
+
+Give a specific request, for example:
+
+> Research Obsidian, Notion, and Logseq in the background. Prioritize official documentation, compare offline use, data export, and syncing, and give me a report with sources when you finish.
+
+Halo can delegate independent work to subagents. Foreground subagent results contribute to the current response; background subagents deliver results when they finish. Each parent task can create up to three subagents. Subagents cannot write local files, run commands, delegate further, or directly read Gmail or Google Calendar.
+
+### Scheduled delivery
+
+Create a schedule under **Schedules** and enter the task instructions, daily or weekly frequency, execution time, and an IANA time zone such as `Asia/Singapore`. Use **Run now** first to check the sources, permissions, and results before leaving the schedule enabled. Results are delivered to **Halo's built-in inbox**.
+
+### Read approvals
+
+Under **Settings → Permissions**, choose **Allow**, **Ask every time**, or **Deny** separately for public web search, GitHub, Gmail, and Google Calendar. Public web search is allowed by default; reads from the three private services require approval each time by default.
+
+When approval is needed, open the **Approvals** tab in the right-hand assistant panel or click **View approvals** in the conversation. On narrow screens, use the panel button in the top-right corner. Review the scope, then choose **Allow reading** or **Reject**. Approval applies only to that read, and its status is retained. The **Activity** tab shows the execution plan and conversation activity.
+
+Approval cards show the scope and status directly, with raw arguments and other information under **Details**. Email subjects and senders are reused only from information already saved in the current task. Halo does not read Gmail in advance just to populate an approval card.
+
+## Models and providers
+
+Manage model credentials and the default model under **Settings → Models and providers**. Halo does not read provider API keys from environment variables or automatically discover local cloud credentials.
+
+| Connection method | Services |
+| --- | --- |
+| API key or cloud platform configuration | OpenAI, Anthropic, Google, DeepSeek, Azure, Bedrock, Vertex, Cloudflare, OpenRouter, Kimi, MiniMax, Qwen, Z.AI, MiMo, and others |
+| Account sign-in | Continue with ChatGPT, plus compatible sign-in methods supported by Pi AI for Copilot, Kimi Code, Meta, xAI, and others |
+| Custom endpoint | Ollama, vLLM, LM Studio, and other OpenAI-compatible services |
+
+After connecting, click **Apply model**, then verify with **Test connection**. **Configured** means only that authentication information has been saved. Click the model name next to the chat input to switch between models from connected services and adjust the reasoning level supported by the selected model.
+
+<details>
+<summary>Connections, authorization, and model catalogs</summary>
+
+- Search providers by name or ID. Searching and browsing do not change the default model. A shared connection wizard handles API keys, cloud credentials, and account authorization. Azure requires an endpoint; Bedrock requires a region. Follow the interface prompts for other fields.
+- Account sign-in displays an authorization link or device code. Prompts and progress follow the interface language; authorization codes, model IDs, and callback URLs remain unchanged. If a remote or Docker instance cannot receive a local callback, paste the full callback URL as prompted or choose device authorization if the service supports it.
+- The ChatGPT authorization result page shows validation, saving, and connection status without sending authorization codes or tokens. You still need to select and test a model after connecting. Leaving the provider, closing settings, canceling, a timeout, or a service restart ends an unfinished sign-in.
+- **Refresh model catalog** retrieves the latest options. After ChatGPT sign-in, the first load retrieves the account-specific catalog; subsequent loads prefer the saved catalog. Retry manually if retrieval fails. A refresh failure does not automatically switch providers or fall back to a paid API key.
+- Each provider stores one current authentication method, and multiple providers can be connected at once. Credentials cannot be replaced or deleted while active tasks depend on that provider.
+- Changing the default model affects only new tasks. Queued tasks, automatic retries, restart recovery, and subagents use their saved model and tool-model selections. Scheduled tasks save the current selection when each run is created.
+- Model settings show provider connections and the default conversation model. Search and PDF capabilities are checked at runtime; unsupported capabilities are not automatically routed to another service.
+- Custom endpoints require a name, full API base URL, protocol, model IDs, image capability, and output budget. You can leave the key blank for a local service without authentication. Missing pricing data is not treated as a real free allowance.
+
+</details>
+
+<details>
+<summary>Account sign-in scope and credential storage</summary>
+
+- OpenAI supports API keys and **Continue with ChatGPT**. The ChatGPT integration uses the public Responses API, PKCE, a stable installation identifier, signed identity-token validation, and an account-specific model catalog. See [OpenAI's open-source and locally hosted integration documentation](https://developers.openai.com/siwc/token-sharing-open-source) for eligibility; paid or remotely hosted deployments require a separate check of the applicable conditions.
+- Copilot, Kimi Code, Meta, and xAI use compatible sign-in provided by Pi AI. Third-party client support, permissions, and quotas are determined by each provider. OAuth for OpenRouter and Radius connects an account and does not imply access to subscription quotas. Some Coding Plan or Token Plan services use plan-specific API keys.
+- Anthropic uses API keys or supported cloud platforms. Under [Anthropic's authentication and credential-use rules](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use), Halo does not offer Claude.ai subscription sign-in or environment-variable inputs for Claude OAuth or bearer tokens.
+
+Keys, OAuth credentials, and provider configuration are encrypted with `connector.key` and stored in `app.sqlite`. A full backup must include both the database and the key. Web exports of application data exclude these credentials. Disconnecting removes only Halo's local credentials; revoke authorization in the provider's account settings when needed.
+
+</details>
+
+## Third-party connections
+
+Authorize services under **Settings → Connections**. When using a different domain, hostname, or port, set `HALO_ORIGIN` to the actual browser-facing address. Use HTTPS for remote deployments.
+
+### GitHub
+
+Click **Connect**, then follow GitHub's prompts to create a private app, choose repositories, and authorize access. There is no need to create a token manually or enter client secrets. The app requests only **Metadata: Read-only** and **Issues: Read-only**, with webhooks disabled.
+
+<details>
+<summary>Use your own GitHub App</summary>
+
+1. Configure the permissions above in [GitHub App settings](https://github.com/settings/apps/new), keep access-token expiration enabled, and install the app on the required repositories.
+2. Set the callback URL to `HALO_ORIGIN` plus `/api/connectors/github/oauth/callback`.
+3. Set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` in `.env`, restart, and connect. Use the Client ID and Client Secret, not the App ID or private key. Environment variables take precedence over automatically registered configuration.
+
+The GitHub App callback URL must match `HALO_ORIGIN`. If you change the domain used to access Halo, update the app callback URL and configure the app through the environment variables above.
+
+</details>
+
+### Gmail and Google Calendar
+
+Each workspace connects to one Google account, with the two services enabled separately. Supported operations include email search, reading messages and threads, listing calendars, and querying events. Email attachments, sending email, and modifying events are not supported.
+
+1. Enable the **Gmail API** and **Google Calendar API** in [Google Cloud Console](https://console.cloud.google.com/) and configure the OAuth consent screen. Add test users when using External Testing mode.
+2. Configure these scopes: `openid`, `email`, `https://www.googleapis.com/auth/gmail.readonly`, `https://www.googleapis.com/auth/calendar.calendarlist.readonly`, and `https://www.googleapis.com/auth/calendar.events.readonly`.
+3. Create a **Web application** OAuth client with a callback URL of `HALO_ORIGIN` plus `/api/connectors/google/oauth/callback`.
+4. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `.env`, restart, and connect. Authorize the other service with the same account when needed.
+
+Read results are sent to the current model service. Disconnect both services before switching Google accounts. In Testing mode, refresh tokens usually expire after seven days. Before a public launch, check [OAuth token expiration](https://developers.google.com/identity/protocols/oauth2#expiration) and [Gmail scope verification requirements](https://developers.google.com/workspace/gmail/api/auth/scopes).
+
+## Personality and long-term memory
+
+On first start, Halo creates the following files in `~/.halo/workspace/`, preserving any existing files. Edit them under **Settings → Personality and memory**. Changes are saved automatically when you close settings and take effect for the next applicable task.
+
+| File | Purpose | Size limit |
+| --- | --- | --- |
+| `SOUL.md` | Personality, values, and communication style; built-in rules, current instructions, and explicit preferences take precedence | 8 KiB |
+| `MEMORY.md` | Confirmed long-term facts, decisions, and agreements | 32 KiB |
+
+Ask Halo to remember, correct, or forget an entry. If it identifies a potential memory on its own, it asks for confirmation first. Regular conversations load both files; scheduled tasks load only `SOUL.md`. Subagents receive background through their task instructions. Retries and restart recovery reuse the task's initial snapshot. Memory content does not grant permission to perform operations.
+
+For manual edits, use regular UTF-8 files and retain the `## Memories` heading in `MEMORY.md`. If a conflict occurs, review the latest contents. If a tool write has an uncertain outcome, inspect the file before continuing in a new task.
+
+Full backups include both files. Under **Settings → Data management**, `halo-memory.json` exports and imports response preferences; it does not contain the contents of `SOUL.md` or `MEMORY.md`. Download task reports as Markdown from task details. Resetting the workspace preserves workspace files. Editing or deleting memories does not remove existing conversations or task snapshots.
+
+## Configuration
+
+Local `npm start` and `npm run dev` commands read `.env` from the repository root. Restart after changing it. Configure model credentials through the web interface rather than `.env`.
+
+| Variable | Default or purpose |
+| --- | --- |
+| `HALO_HOST` | Listening address; `127.0.0.1` by default, `0.0.0.0` in the container |
+| `HALO_PORT` | HTTP port; `8788` by default |
+| `HALO_DATA_DIR` | Data directory; `data/` in the repository by default, `/data` in the container |
+| `HALO_ORIGIN` | Browser-facing address used for third-party authorization callbacks; the default local address is `http://127.0.0.1:8788` |
+| `HALO_MAX_ACTIVE_RUNS` | Maximum concurrent tasks; `2` by default, from `1` to `8` |
+| `HALO_DEMO` | Set to `1` to enable demo mode; `0` by default |
+| `TZ` | Server time zone; follows the system by default, for example `Asia/Singapore`. Each schedule has its own time zone |
+| `HALO_DOMAIN` | Domain used by Compose; `halo.localhost` by default |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | Optional; set both when using your own GitHub App |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Web OAuth client credentials for Google services |
+
+Compose explicitly passes a subset of these variables. See [compose.yaml](compose.yaml) for the complete configuration. Keep client secrets on the server and out of Git.
+
+If direct Node.js connections to OpenAI frequently time out or disconnect and your system already has an HTTPS proxy, set `NODE_OPTIONS=--use-env-proxy` and the same `HTTPS_PROXY` in your local `.env`. This option requires Node.js 24.5+. If a lowercase `https_proxy` already exists, update that variable instead. Use `NO_PROXY` or an existing `no_proxy` to keep direct connections to local model endpoints.
+
+## Security and limitations
+
+- **Access control**: Halo has no built-in web login. Native execution listens only on the local machine by default; Compose exposes the service through Caddy. Configure access control for remote use.
+- **Execution permissions**: File and shell tools run with the permissions of the Halo process user. The default working directory is `~/.halo/workspace/`. This directory is not a file-access sandbox, and read approvals do not cover all file and command operations. Use a dedicated user or container and expose only the files and services you need.
+- **Data boundaries**: Self-hosting keeps application state on your machine. Cloud models still receive conversations and the materials used by tasks. Encrypted connection credentials do not mean that the database, attachments, or entire workspace are encrypted.
+- **Recovery boundaries**: Conversations, approvals, and task state are persisted. Recovery reuses receipts for completed operations. If a file write or command has an uncertain outcome, automatic replay stops; verify the result before starting a task manually.
+- **Capabilities**: Third-party connections are currently read-only. Search, image understanding, and PDF visual analysis depend on model capabilities. Subagents have their own tool restrictions, and scheduled tasks cannot modify long-term memory.
+
+## Deployment and backups
+
+| Data | Local execution | Docker Compose |
+| --- | --- | --- |
+| Application databases, execution history, and connection key | `data/`, configurable with `HALO_DATA_DIR` | `halo-data` volume mounted at `/data` |
+| Agent files, personality, and memory | `~/.halo/workspace/` | `halo-workspace` volume mounted at `/home/node/.halo/workspace` |
+
+Stop Halo before making a local backup, then run from the repository root:
+
+```sh
+npm run backup -- ./backups
+```
+
+Each snapshot includes `app.sqlite`, `pi.sqlite`, the connection key `connector.key` if present, and `workspace/` if present. Back up deployment configuration such as `.env`, files outside the workspace, and external files targeted by symbolic links separately. Web data exports do not replace full backups.
+
+Stop the service before restoring both databases, the connection key, and the workspace from the same snapshot. **Do not run `docker compose down -v`; it deletes data volumes.** See [DEPLOYMENT.md](DEPLOYMENT.md) for container backup and recovery procedures.
+
+## Development
+
+The stack is Node.js 24+, TypeScript, Fastify, SQLite, React, and Vite. After installing dependencies, start the server and frontend in two separate terminals:
+
+```sh
+npm run dev
+```
+
+```sh
+npm run dev:web
+```
+
+Open the address printed by Vite to access the development interface. Use temporary data directories, fake providers, or demo mode for development checks to avoid affecting real data or calling real models.
+
+Halo uses Pi Durable, Pi AI, Pi Schema, and Chord. See [package.json](package.json) and [package-lock.json](package-lock.json) for the dependency versions.
+
+| Command | Purpose |
+| --- | --- |
+| `npm ci` | Install dependencies from the lockfile |
+| `npm run check` | Check TypeScript types |
+| `npm test` | Run all tests |
+| `node --test test/<name>.test.ts` | Run a specific test file |
+| `npm run build` | Check types and build the frontend |
+| `npm start` | Start the service, serving the API and built frontend |
+| `npm run backup -- ./backups` | Create a full snapshot after stopping the service |
+
+### Repository structure
+
+| Path | Contents |
+| --- | --- |
+| `apps/server/agent/` | Agent execution, tools, subagents, and workspace memory |
+| `apps/server/models/` | Model providers, authentication, catalogs, and capability adapters |
+| `apps/server/connectors/` | GitHub and Google authorization and reads, with shared credential encryption |
+| `apps/server/storage/`, `apps/server/attachments/` | Persistence, backups, and attachment processing |
+| `apps/web/app/`, `apps/web/conversation/` | Workspace layout, conversations, and conversation components |
+| `apps/web/pages/`, `apps/web/settings/` | Tasks, inbox, schedules, and settings |
+| `apps/web/shared/`, `apps/web/i18n/`, `apps/web/speech/` | API client, shared UI, localization, and speech input |
+| `packages/contracts/` | Shared frontend and backend types and validation schemas |
+| `test/` | Node.js tests and fixtures |
+
+See [AGENTS.md](AGENTS.md) for development guidelines.
+
+## Acknowledgments
+
+Halo's agent execution and model integrations are built on the [Pi](https://github.com/earendil-works/pi) ecosystem.

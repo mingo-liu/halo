@@ -1,38 +1,30 @@
-# 部署与备份
+# Deployment and backups
 
-[返回 README](README.md)
+English · [简体中文](DEPLOYMENT.zh-CN.md)
 
-## Docker 部署
+[Back to README](README.md)
 
-首次部署时，在 `.env` 设置 `HALO_DOMAIN`，将域名指向宿主机，然后运行。已有旧版容器需先完成[工作目录迁移](#迁移旧容器的工作目录)。
+## Docker deployment
+
+Run from the repository root, with ports 80 and 443 available on the host:
 
 ```sh
 docker compose up -d --build
 ```
 
-Caddy 提供 HTTPS，数据库保存在 `halo-data` 数据卷中，Agent 工作目录 `/home/node/.halo/workspace` 保存在 `halo-workspace` 数据卷中；重建镜像或重新创建容器会保留这两个卷。默认域名 `halo.localhost` 使用本地证书，浏览器需信任该证书。
+For local deployment, leave `HALO_DOMAIN` unset and open <https://halo.localhost> on the Docker host. If the variable is set, use the configured domain instead. Local HTTPS requires trusting Caddy's root certificate on the host or in your browser. See [Caddy's local HTTPS documentation](https://caddyserver.com/docs/automatic-https#local-https).
 
-## 迁移旧容器的工作目录
+To use a custom domain, set `HALO_DOMAIN` in `.env` at the repository root, point the domain to the host, make ports 80 and 443 externally accessible, and run the command above. Configure access control at the reverse proxy before exposing the service publicly. Halo has no built-in web login authentication.
 
-旧版容器的工作目录尚未挂载数据卷，首次升级前必须先从旧容器复制文件，再重建。确认复制成功后执行后续命令：
+Caddy provides HTTPS. Databases are stored in the `halo-data` volume, while the agent workspace at `/home/node/.halo/workspace` is stored in the `halo-workspace` volume. Both volumes are preserved when rebuilding the image or recreating containers.
 
-```sh
-migration_dir="$PWD/backups/workspace-before-volume-$(date +%Y%m%d-%H%M%S)"
-mkdir -p "$migration_dir" &&
-docker compose stop halo &&
-docker compose cp halo:/home/node/.halo/workspace/. "$migration_dir" &&
-docker compose build halo &&
-docker compose run --rm --no-deps --user root \
-	-v "$migration_dir:/restore:ro" halo \
-	sh -c 'cp -a /restore/. /home/node/.halo/workspace/ && chown -R node:node /home/node/.halo/workspace' &&
-docker compose up -d
-```
+Stop the services with `docker compose stop` and start them again with `docker compose start`.
 
-## 备份
+## Backups
 
-本地备份前先停止 Halo，再执行 `npm run backup -- ./backups`。每组快照包含 `app.sqlite`、`pi.sqlite`、`connector.key`（如有）及 `workspace/`（如有）。工作目录以外的绝对路径文件和符号链接指向的外部文件需另行备份。
+For a local backup, stop Halo first, then run `npm run backup -- ./backups`. Each snapshot includes `app.sqlite`, `pi.sqlite`, `connector.key` if present, and `workspace/` if present. Back up deployment configuration such as `.env`, absolute paths outside the workspace, and external files targeted by symbolic links separately.
 
-Compose 部署在停止应用后备份两个数据卷；用 root 写入宿主机备份目录时，显式指定应用用户的 HOME：
+For Compose deployments, stop the application before backing up the two data volumes. When running as root to write to a host backup directory, explicitly set HOME to the application user's home directory:
 
 ```sh
 mkdir -p backups
@@ -44,6 +36,6 @@ docker compose run --rm --no-deps --user root -e HOME=/home/node \
 docker compose start halo
 ```
 
-## 恢复
+## Recovery
 
-恢复前停止 Halo，将同批快照中的两份数据库和连接密钥恢复至数据目录，将 `workspace/` 的内容恢复至 `~/.halo/workspace`。Docker 部署分别恢复至 `/data` 和 `/home/node/.halo/workspace`，并确保这些文件由 `node` 用户拥有，再启动服务。不要使用 `docker compose down -v`，该命令会删除数据卷。
+Stop Halo before restoring. Restore both databases and the connection key from the same snapshot to the data directory, and restore the contents of `workspace/` to `~/.halo/workspace`. For Docker deployments, restore to `/data` and `/home/node/.halo/workspace` respectively, ensure that the restored files are owned by the `node` user, then start the service. Do not run `docker compose down -v`; it deletes data volumes.
