@@ -1,16 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { CalendarDays, Mail } from 'lucide-react';
 import { googleConnections } from '../../../packages/contracts/google.ts';
 import type { GoogleConnections, GoogleService } from '../../../packages/contracts/google.ts';
 import { api, errorMessage } from '../shared/api.ts';
 import { t } from '../i18n/index.ts';
 import { Notice } from '../shared/ui.tsx';
 import { authorizeGoogle, googleAuthorizationMessages } from './google-authorization.ts';
+import { GmailIcon, GoogleCalendarIcon } from './connector-icons.tsx';
 
 const services = [
-  { id: 'gmail', name: 'Gmail', icon: Mail },
-  { id: 'calendar', name: 'Google Calendar', icon: CalendarDays },
-] satisfies { id: GoogleService; name: string; icon: typeof Mail }[];
+  { id: 'gmail', name: 'Gmail', icon: GmailIcon },
+  { id: 'calendar', name: 'Google Calendar', icon: GoogleCalendarIcon },
+] satisfies { id: GoogleService; name: string; icon: typeof GmailIcon }[];
 
 export function GoogleSettings({ beforeConnect }: { beforeConnect: () => Promise<boolean> }) {
   const authorization = useRef<AbortController | undefined>(undefined);
@@ -63,7 +63,7 @@ export function GoogleSettings({ beforeConnect }: { beforeConnect: () => Promise
       return <section key={id} className="settings-section" aria-labelledby={`${id}-heading`}>
         <div className="settings-card">
           <div className="settings-row settings-connection-row">
-            <h3 id={`${id}-heading`} className="settings-service"><Icon size={24} strokeWidth={1.5} aria-hidden />{name}</h3>
+            <h3 id={`${id}-heading`} className="settings-service"><Icon />{name}</h3>
             <div className="settings-connection-actions">
               {active && <span className="muted settings-connection-account" title={connection.email}>{connection.email}</span>}
               <button type="button" className={`button ${active ? 'subtle settings-danger' : canCancel ? 'subtle' : 'primary'}`}
