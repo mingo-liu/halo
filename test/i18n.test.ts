@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
-import ts from 'typescript';
+import ts from '@typescript/typescript6';
 import { defaultLocale, getLocale, parseLocale, setLocale, t, translate } from '../apps/web/i18n/index.ts';
 import { english } from '../apps/web/i18n/locales/en.ts';
 
