@@ -42,7 +42,7 @@ Halo 不提供登录验证。请在本机或私有网络使用，公网部署需
 
 ## 模型与提供商
 
-“设置 → 模型与提供商”列出当前 Pi AI 1.7.0 的全部 43 个内置提供商和自定义端点。模型凭据和模型选择只通过设置页面配置；不会读取任何提供商的环境 API Key，也不会自动发现本机云凭据。支持 DeepSeek、OpenAI、Anthropic、Google、Azure、Bedrock、Vertex、Cloudflare、OpenRouter、Kimi、MiniMax、Qwen、Z.AI、MiMo 等；TypeSafe 仅提供分类模型，不能设为对话模型。
+“设置 → 模型与提供商”列出当前 Pi AI 1.8.0 的全部 43 个内置提供商和自定义端点。模型凭据和模型选择只通过设置页面配置；不会读取任何提供商的环境 API Key，也不会自动发现本机云凭据。支持 DeepSeek、OpenAI、Anthropic、Google、Azure、Bedrock、Vertex、Cloudflare、OpenRouter、Kimi、MiniMax、Qwen、Z.AI、MiMo 等；TypeSafe 仅提供分类模型，不能设为对话模型。
 
 1. 可按名称或 ID 搜索提供商，不区分大小写，忽略首尾空格。下拉框和连接详情只显示匹配结果；原选择不匹配时展示第一个结果，没有匹配时显示空状态。搜索和浏览不会修改默认模型。选择提供商和接入方式，填写额外配置，点击“连接服务”。连接步骤会替换初始表单，输入框与继续、取消按钮集中显示；只有一种接入方式时不再显示单选框。API Key、云凭据和账号授权都在同一向导中处理；Azure 需填写端点，Bedrock 需填写区域，其他字段按提示填写。
 2. 账号登录会显示授权链接或设备码。登录方式、授权提示与进度跟随“常规 → 界面语言”；提供商名称、模型 ID、授权码和回调地址保持原样。在远程或 Docker 实例中，如果本机回调无法到达服务端，按提示粘贴完整回调地址；支持设备码的服务可选择设备授权。离开该提供商、关闭设置、取消、超时或服务重启会终止未完成的登录。
@@ -130,7 +130,7 @@ npm test
 npm run build
 ```
 
-Pi Durable、Pi AI、Pi Schema 和 Chord 固定为 `1.7.0`。升级前停止服务并备份，验证旧会话、审批和任务恢复。
+Pi Durable、Pi AI、Pi Schema 和 Chord 固定为 `1.8.0`。升级前停止服务并备份，验证旧会话、审批和任务恢复。Pi Durable 1.8.0 首次打开旧数据库时会将 SQLite schema 升到版本 3；回退到 1.7.0 时需同时恢复升级前的完整备份，不能直接用旧版本打开已迁移的数据库。
 
 依赖更新规则见 [.github/dependabot.yml](.github/dependabot.yml)。配置合入 GitHub 默认分支后，Dependabot 每周一新加坡时间 09:00 检查 npm、GitHub Actions、Docker 基础镜像和 Compose 服务镜像。常规版本更新将 Pi 相关包、React 与类型包分别分组，其余 npm 的次版本和补丁更新合并为一组，主版本更新单独提出。更新通过 PR 审查，并运行现有 CI 的构建和测试；Pi 分组仍需确认四个包版本一致并完成恢复验证。
 

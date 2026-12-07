@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 
-// Pi Durable 1.7.0 has no deletion API. Keep this tied to its pinned SQLite schema.
+// Pi Durable 1.8.0 has no deletion API. Keep this tied to its pinned SQLite schema.
 export function deletePiHistory(path: string, conversationIds: readonly number[]): void {
   const db = new DatabaseSync(path);
   const ids = JSON.stringify(conversationIds);
