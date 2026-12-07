@@ -1,6 +1,6 @@
 import { t } from '../i18n/index.ts';
 import { useEffect, useState } from 'react';
-import { Github } from 'lucide-react';
+import { GitFork } from 'lucide-react';
 import { githubAuthorization, githubConnection } from '../../../packages/contracts/index.ts';
 import type { GitHubConnection } from '../../../packages/contracts/index.ts';
 import { api, errorMessage } from '../shared/api.ts';
@@ -59,7 +59,7 @@ export function GitHubSettings({ beforeConnect }: { beforeConnect: () => Promise
   const label = loading ? '正在加载…' : busy ? connected ? '正在断开…' : '正在连接…' : connected ? '断开' : '连接';
   return <section className="settings-section" aria-labelledby="github-heading">
     <div className="settings-card">
-      <div className="settings-row settings-connection-row"><h3 id="github-heading" className="settings-service"><Github size={24} strokeWidth={1.5} aria-hidden />GitHub</h3>
+      <div className="settings-row settings-connection-row"><h3 id="github-heading" className="settings-service"><GitFork size={24} strokeWidth={1.5} aria-hidden />GitHub</h3>
         <div className="settings-connection-actions">
           {connection && connection.status !== 'disconnected' && <span className="muted settings-connection-account" title={connection.status === 'connected' ? connection.login : undefined}>{connection.status === 'connected' ? connection.login : t('连接异常')}</span>}
           <button type="button" className={`button ${connected ? 'subtle settings-danger' : 'primary'}`}
