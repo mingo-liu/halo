@@ -9,8 +9,8 @@
   "scripts": {
     "dev": "node --env-file-if-exists=.env --watch apps/server/main.ts",
     "dev:web": "vite --config apps/web/vite.config.ts",
-    "build": "tsc --noEmit && vite build --config apps/web/vite.config.ts",
-    "check": "tsc --noEmit",
+    "build": "npm run check && vite build --config apps/web/vite.config.ts",
+    "check": "node node_modules/typescript/bin/tsc --noEmit",
     "start": "node --env-file-if-exists=.env apps/server/main.ts",
     "test": "node --test test/*.test.ts",
     "backup": "node --env-file-if-exists=.env apps/server/storage/backup.ts"
@@ -37,7 +37,8 @@
     "@types/node": "^24.10.0",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.2.0",
-    "typescript": "~5.9.3",
+    "@typescript/typescript6": "~6.0.2",
+    "typescript": "~7.0.2",
     "vite": "^7.3.0"
   }
 }
