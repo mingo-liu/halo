@@ -33,6 +33,8 @@ export function subagentTool(store: Store, currentRun: (conversationId: number) 
       if (args.mode === 'background') return { output: [{ type: 'text', text: required(store.toolReceipt(api.taskId)) }] };
       const run = required(store.getRun(child.childRunId));
       if (!isTerminal(run.status)) return { kind: 'sleep', signals: [subagentDone.key('done')] };
+      // Older versions could deliver 'done' before the parent recorded that it had resumed.
+      if (currentRun(api.conversationId).status === 'waiting_approval') return { kind: 'sleep', signals: [subagentDone.key('resume')] };
       if (child.result === null) throw new HttpError(409, '子代理结果尚未准备好。');
       const text = store.finishForegroundTool(parent.id, api.taskId, JSON.stringify({ taskId: run.id, title: child.title, status: run.status, result: child.result,
         reports: store.artifactsForRun(run.id).map(({ id, title }) => ({ id, title })) }));

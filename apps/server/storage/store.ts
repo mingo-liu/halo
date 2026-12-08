@@ -762,7 +762,9 @@ export class Store {
     });
   }
   cancelPendingApprovals(runId: string) {
-    this.#db.prepare("UPDATE access_requests SET status = 'cancelled', signalPending = 0 WHERE runId = ? AND status IN ('pending', 'approved')").run(runId);
+    this.#db.prepare(`UPDATE access_requests SET
+      status = CASE WHEN status IN ('pending', 'approved') THEN 'cancelled' ELSE status END, signalPending = 0
+      WHERE runId = ? AND (status IN ('pending', 'approved') OR signalPending = 1)`).run(runId);
   }
   retryRun(previousId: string, requestKey: string, afterEntry: number) {
     return this.#transaction(() => {
@@ -825,8 +827,7 @@ export class Store {
       this.#db.prepare(`UPDATE run_attempts SET phase = ?, finishedAt = COALESCE(finishedAt, ?),
         lastEntry = COALESCE(?, lastEntry), errorCode = ?, error = ? WHERE id = ? AND phase != 'failed'`)
         .run(state, now, lastEntry, errorCode, error, item.attemptId);
-      this.#db.prepare(`UPDATE access_requests SET status = 'cancelled', signalPending = 0 WHERE runId = ?
-        AND status IN ('pending', 'approved')`).run(item.id);
+      this.cancelPendingApprovals(item.id);
       this.#db.prepare('UPDATE threads SET updatedAt = ? WHERE id = ?').run(now, item.threadId);
       if (item.trigger !== 'manual') this.#notify(item.id, state === 'succeeded' ? 'result' : 'failure', now);
     });
@@ -887,12 +888,12 @@ export class Store {
   }
   listInbox() { return this.#all(inboxRow, 'SELECT * FROM inbox WHERE approvalId IS NULL ORDER BY time DESC LIMIT 200'); }
   markRead(id: string) { this.#db.prepare('UPDATE inbox SET read = 1 WHERE id = ?').run(id); }
-  pendingSignals() { return this.#all(accessRow, 'SELECT * FROM access_requests WHERE signalPending = 1'); }
+  pendingSignals(runId: string) { return this.#all(accessRow, 'SELECT * FROM access_requests WHERE runId = ? AND signalPending = 1', runId); }
   markSignalSent(id: string) {
     this.#db.prepare('UPDATE access_requests SET signalPending = 0 WHERE id = ?').run(id);
   }
   expireApprovals(now = Date.now()) {
-    this.#db.prepare(`UPDATE access_requests SET status = 'expired', signalPending = 0
+    this.#db.prepare(`UPDATE access_requests SET status = 'expired', signalPending = 1
       WHERE status IN ('pending', 'approved') AND expiresAt <= ?`).run(now);
   }
   toolReceipt(taskId: number) {

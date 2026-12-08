@@ -206,6 +206,12 @@ export class AgentRuntime {
     await this.#cleanDeletedHistory();
     for (const item of this.#store.activeRuns()) {
       if (item.cancelRequested) await this.#reconcile(item);
+      else if (item.status === 'waiting_approval' && !this.#store.pendingSignals(item.id).length
+        && !this.#store.accessRequestsForRun(item.id).some((entry) => entry.status === 'pending')
+        && !this.#foregroundWaits(item).length) {
+        // Older versions could acknowledge a wake before moving the run out of waiting_approval.
+        this.#store.markWaiting(item.id, false);
+      }
     }
     await this.#settleSubagents();
     this.#harness.resume();
@@ -276,16 +282,9 @@ export class AgentRuntime {
     await this.#cleanDeletedHistory().catch(this.#report);
     this.#store.expireApprovals();
     this.#store.enqueueDue(Date.now());
-    for (const decision of this.#store.pendingSignals()) {
-      if (!isPiId<TaskId>(decision.taskId)) continue;
-      const outcome = await this.#harness.signal(
-        decision.taskId, approvalSignal, approvalKey, { allowed: decision.status === 'approved' }, context,
-      );
-      if (outcome !== 'invalid') this.#store.markSignalSent(decision.id);
-    }
     await this.#settleSubagents();
     const pending = this.#store.activeRuns();
-    const occupiesSlot = (item: StoredRun) => item.submissionId !== null && item.status !== 'retry_wait' && !isTerminal(item.status);
+    const occupiesSlot = (item: StoredRun) => item.submissionId !== null && item.status === 'running';
     let available = this.#config.concurrency - pending.filter((item) => !this.#store.subagentForRun(item.id) && occupiesSlot(item)).length;
     let childAvailable = 3 - pending.filter((item) => this.#store.subagentForRun(item.id) && occupiesSlot(item)).length;
     for (const item of pending) {
@@ -294,16 +293,18 @@ export class AgentRuntime {
       const changed = this.#store.isSuperseding(item);
       if (!item.cancelRequested && item.status === 'retry_wait' && !changed && (item.nextRetryAt ?? 0) > Date.now()
         && (item.deadlineAt === null || item.deadlineAt > Date.now())) continue;
-      if (!item.cancelRequested && !occupiesSlot(item) && (child ? childAvailable : available) <= 0 && (item.deadlineAt === null || item.deadlineAt > Date.now())) continue;
+      const expired = item.status !== 'waiting_approval' && item.deadlineAt !== null && item.deadlineAt <= Date.now();
+      if (!item.cancelRequested && !expired && !occupiesSlot(item) && (child ? childAvailable : available) <= 0) continue;
       try {
         await this.#reconcile(item);
+      } catch (error) {
+        this.#report(error, item.id);
+      } finally {
         const current = this.#store.getRun(item.id);
         if (current) {
           const released = Number(occupiesSlot(item)) - Number(occupiesSlot(current));
           if (child) childAvailable += released; else available += released;
         }
-      } catch (error) {
-        this.#report(error, item.id);
       }
     }
   }
@@ -313,9 +314,10 @@ export class AgentRuntime {
       try {
         const run = required(this.#store.getRun(child.childRunId));
         const parent = required(this.#store.getRun(child.parentRunId));
-        if (child.mode === 'foreground' && !isTerminal(run.status)
-          && (parent.cancelRequested || isTerminal(parent.status) || parent.attemptId !== child.parentAttemptId || parent.revision !== child.parentRevision)) {
-          this.#store.requestCancel(run.id);
+        const parentEnded = parent.cancelRequested || isTerminal(parent.status) || parent.attemptId !== child.parentAttemptId || parent.revision !== child.parentRevision;
+        if (child.mode === 'foreground' && parentEnded) {
+          if (!isTerminal(run.status)) this.#store.requestCancel(run.id);
+          if (!child.signalSent) this.#store.markSubagentSignal(child.ownerTaskId);
         }
         if (!isTerminal(run.status) && !this.#store.getThread(run.threadId)?.piId && isPiId<TaskId>(child.ownerTaskId)) {
           const saved = await this.#harness.snapshot(childReceipt, child.ownerTaskId, context);
@@ -336,12 +338,7 @@ export class AgentRuntime {
           this.#store.completeSubagent(run.id, result);
           child.result = result;
         }
-        if (child.mode === 'foreground') {
-          if (!child.signalSent && isPiId<TaskId>(child.ownerTaskId)) {
-            const outcome = await this.#harness.signal(child.ownerTaskId, subagentDone, 'done', { done: true }, context);
-            if (outcome !== 'invalid') this.#store.markSubagentSignal(child.ownerTaskId);
-          }
-        } else if (child.deliveredEntry === null && run.status !== 'cancelled') {
+        if (child.mode === 'background' && child.deliveredEntry === null && run.status !== 'cancelled') {
           const conversation = await this.#conversation(child.parentThreadId);
           if (!conversation || this.#store.activeRuns().some((item) => item.threadId === child.parentThreadId)) continue;
           const entryId = await conversation.commit(async (tx) => {
@@ -372,6 +369,40 @@ export class AgentRuntime {
   async #conversation(threadId: string): Promise<Conversation | undefined> {
     const id = this.#store.getThread(threadId)?.piId ?? null;
     return isPiId<ConversationId>(id) ? this.#harness.conversation(id, context) : undefined;
+  }
+
+  #foregroundWaits(item: StoredRun) {
+    return this.#store.subagentsForRun(item.id).filter((child) => child.mode === 'foreground' && !child.signalSent
+      && child.parentAttemptId === item.attemptId && child.parentRevision === item.revision);
+  }
+
+  async #wakeTools(item: StoredRun) {
+    const decisions = [];
+    for (const decision of this.#store.pendingSignals(item.id)) {
+      if (!isPiId<TaskId>(decision.taskId)) continue;
+      const task = await this.#harness.getTask(decision.taskId, context);
+      if (!task || task.abortRequested || task.state.status === 'terminal' || task.state.status === 'completing') {
+        this.#store.markSignalSent(decision.id);
+      } else {
+        decisions.push({ ...decision, taskId: decision.taskId });
+      }
+    }
+    const completed = this.#foregroundWaits(item).filter((child) => child.result !== null);
+    if (!decisions.length && !completed.length) return;
+    const current = required(this.#store.getRun(item.id));
+    if (current.cancelRequested || current.revision !== item.revision) return;
+    // Persist the reservation before signaling Pi so a restart still counts the resumed task.
+    this.#store.markWaiting(item.id, false);
+    for (const decision of decisions) {
+      const outcome = await this.#harness.signal(decision.taskId, approvalSignal, approvalKey, { allowed: decision.status === 'approved' }, context);
+      if (outcome !== 'invalid') this.#store.markSignalSent(decision.id);
+    }
+    for (const child of completed) {
+      if (!isPiId<TaskId>(child.ownerTaskId)) continue;
+      let outcome = await this.#harness.signal(child.ownerTaskId, subagentDone, 'done', { done: true }, context);
+      if (outcome === 'duplicate') outcome = await this.#harness.signal(child.ownerTaskId, subagentDone, 'resume', { done: true }, context);
+      if (outcome !== 'invalid') this.#store.markSubagentSignal(child.ownerTaskId);
+    }
   }
 
   async lastEntry(threadId: string): Promise<number> {
@@ -670,9 +701,12 @@ export class AgentRuntime {
       await this.#finish(current, error ? 'failed' : 'succeeded', error, last, error ? message?.stopReason === 'length' ? 'output_limit' : 'empty_output' : null);
       return;
     }
-    const childWaiting = this.#store.subagentsForRun(item.id).some((child) => child.mode === 'foreground' && this.#store.getRun(child.childRunId)?.status === 'waiting_approval');
-    const waiting = childWaiting || this.#store.accessRequestsForRun(item.id).some((approval) => approval.status === 'pending');
-    this.#store.markWaiting(item.id, waiting);
+    const current = required(this.#store.getRun(item.id));
+    if (current.cancelRequested || current.revision !== attempt.revision) return;
+    const childWaiting = this.#foregroundWaits(current).some((child) => this.#store.getRun(child.childRunId)?.status === 'waiting_approval');
+    const approvalPending = this.#store.accessRequestsForRun(item.id).some((approval) => approval.status === 'pending');
+    if (childWaiting || approvalPending) this.#store.markWaiting(item.id, true);
+    else await this.#wakeTools(current);
   }
 
   async history(threadId: string, before?: number): Promise<History> {

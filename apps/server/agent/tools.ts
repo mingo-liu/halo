@@ -20,7 +20,8 @@ import type { ModelService } from '../models/service.ts';
 import { mailContent } from '../../../packages/contracts/mail.ts';
 
 export const approvalSignal = defineSignal({ name: 'halo.approval', version: 1, schema: obj({ allowed: bool() }) });
-export const approvalKey = 'decision';
+// Pi reruns parked gates on open. Use a fresh key when reopening timed waits from older versions.
+export const approvalKey = 'resume';
 export const localToolNames = new Set(['read', 'write', 'edit', 'bash']);
 const demoUrl = 'https://sqlite.org/wal.html';
 
@@ -226,6 +227,12 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
       beforeTool(call, api) {
         if (localToolNames.has(call.name) && google.protectsSendCredentials()) return { block: '此实例需保护 Gmail 发信授权，本地文件和命令工具已停用。' };
         if (store.toolReceipt(api.taskId) !== undefined) return undefined;
+        const tool = accessRequest.shape.tool.safeParse(call.name);
+        const existing = tool.success ? store.accessForTask(api.taskId) : undefined;
+        // Pi can recheck a parked gate during recovery. The scheduler still owns the wakeup.
+        if (existing && store.getRun(existing.runId)?.status === 'waiting_approval') {
+          return { sleep: { signals: [approvalSignal.key(approvalKey)] } };
+        }
         const run = currentRun(api.conversationId);
         if (store.subagentForRun(run.id) && !childToolNames.has(call.name)) return { block: '子代理无权执行此工具。' };
         if (['remember', 'update_memory', 'forget_memory'].includes(call.name) && (run.trigger !== 'manual' || run.scheduleId !== null)) return { block: '计划任务无权修改长期记忆。' };
@@ -239,14 +246,12 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
           });
           return undefined;
         }
-        const tool = accessRequest.shape.tool.safeParse(call.name);
         if (tool.success) {
           const groups = { search_web: 'web', read_source: 'web', github_read: 'github', gmail_read: 'gmail', google_calendar_read: 'calendar' } satisfies Record<AccessRequest['tool'], AccessRequest['group']>;
           const group = groups[tool.data];
           if ((group === 'gmail' || group === 'calendar') && google.revision(group) === null) return { block: '请先在设置中连接所需 Google 服务。' };
           const policy = store.getPermissions()[group];
           if (policy === 'deny') return { block: '权限中心已禁止此操作。' };
-          const existing = store.accessForTask(api.taskId);
           if (policy === 'allow' && !existing) return allow();
           const digest = createHash('sha256').update(JSON.stringify([call.name, call.arguments,
             group === 'gmail' || group === 'calendar' ? google.revision(group) : group === 'github' ? store.getGitHubConnection()?.encryptedToken ?? null : null])).digest('hex');
@@ -257,7 +262,7 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
           if (decision.digest !== digest || decision.expiresAt <= Date.now()) return { block: '此授权已失效，请重新发起任务。' };
           if (decision.status === 'approved' || decision.status === 'applied') return allow();
           if (decision.status !== 'pending') return { block: '用户未批准此操作。' };
-          return { sleep: { signals: [approvalSignal.key(approvalKey)], until: decision.expiresAt } };
+          return { sleep: { signals: [approvalSignal.key(approvalKey)] } };
         }
         return allow();
       },

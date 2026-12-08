@@ -20,7 +20,7 @@ test('permission requests enforce expiry, cancellation, revocation and conversat
     const first = store.createAccessRequest({ ...draft, taskId: 1 });
     assert.equal(store.createAccessRequest({ ...draft, taskId: 1 }).id, first.id);
     store.decideAccessRequest(first.id, 'approved');
-    assert.equal(store.pendingSignals()[0]?.id, first.id);
+    assert.equal(store.pendingSignals(item.id)[0]?.id, first.id);
     store.markSignalSent(first.id);
     store.markAccessApplied(1);
     assert.equal(store.decideAccessRequest(first.id, 'approved').status, 'applied');
@@ -30,7 +30,7 @@ test('permission requests enforce expiry, cancellation, revocation and conversat
     store.setPermissions({ web: 'allow', github: 'deny' });
     assert.equal(store.accessForTask(3)?.status, 'rejected');
     assert.throws(() => store.decideAccessRequest(revoked.id, 'approved'), /已处理/);
-    assert.ok(store.pendingSignals().some((signal) => signal.id === revoked.id));
+    assert.ok(store.pendingSignals(item.id).some((signal) => signal.id === revoked.id));
     const stopped = store.createAccessRequest({ ...draft, taskId: 4 });
     store.requestCancel(item.id);
     assert.throws(() => store.decideAccessRequest(stopped.id, 'approved'), /停止/);

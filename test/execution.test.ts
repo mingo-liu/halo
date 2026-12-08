@@ -104,6 +104,85 @@ test('retry waits persist across reopen, keep one task and user input, and relea
   assert.equal(run.array().parse((await state.app.inject({ url: '/api/runs' })).json()).length, 2);
 });
 
+test('approval waits release the slot and saved decisions resume one task at a time', { timeout: 15_000 }, async (t) => {
+  const held = new Map<string, ServerResponse>();
+  const state = await fixture(t, (body, response) => {
+    const prompt = body.messages.findLast((message) => message.role === 'user')?.content;
+    assert.equal(typeof prompt, 'string');
+    if (prompt === '独立任务' || body.messages.some((message) => message.role === 'tool')) held.set(String(prompt), response);
+    else call(response, 'github_read', { resource: 'repositories', owner: '', repository: '', page: 1 });
+  });
+  const first = await submit(state, '审批任务一');
+  const firstWait = await waitFor(state, first.id, (view) => view.run.status === 'waiting_approval');
+  const second = await submit(state, '审批任务二');
+  const secondWait = await waitFor(state, second.id, (view) => view.run.status === 'waiting_approval');
+  const other = await submit(state, '独立任务');
+  await waitFor(state, other.id, () => held.has(other.prompt));
+
+  await Promise.all([firstWait, secondWait].map(async (view) => {
+    const approval = view.accessRequests[0];
+    assert.ok(approval);
+    const response = await state.app.inject({ method: 'POST', url: `/api/access-requests/${approval.id}/decision`, headers,
+      payload: { decision: 'approved' } });
+    assert.equal(response.statusCode, 200);
+  }));
+  await setTimeout(450);
+  assert.deepEqual([...held.keys()], [other.prompt]);
+
+  await state.app.close();
+  held.clear();
+  state.app = await createServer(state.config);
+  await waitFor(state, other.id, () => held.has(other.prompt));
+  await setTimeout(450);
+  assert.deepEqual([...held.keys()], [other.prompt]);
+  answer(held.get(other.prompt)!, '独立任务完成');
+  await waitFor(state, first.id, () => held.has(first.prompt));
+  await setTimeout(450);
+  assert.equal(held.has(second.prompt), false);
+  answer(held.get(first.prompt)!, '第一个审批任务完成');
+  await waitFor(state, second.id, () => held.has(second.prompt));
+  answer(held.get(second.prompt)!, '第二个审批任务完成');
+  for (const item of [first, second, other]) await waitFor(state, item.id, (view) => view.run.status === 'succeeded');
+});
+
+test('expiry wakes a foreground child while the parent waits for a main slot', { timeout: 15_000 }, async (t) => {
+  let held: ServerResponse | undefined;
+  let parentResumed = false;
+  const state = await fixture(t, (body, response) => {
+    const prompt = body.messages.findLast((message) => message.role === 'user')?.content;
+    const toolResult = body.messages.some((message) => message.role === 'tool');
+    if (prompt === '独立任务') {
+      held = response;
+    } else if (prompt === '审批子任务') {
+      if (toolResult) answer(response, '审批已过期');
+      else call(response, 'github_read', { resource: 'repositories', owner: '', repository: '', page: 1 });
+    } else if (toolResult) {
+      parentResumed = true;
+      answer(response, '综合子任务结果');
+    } else {
+      call(response, 'subagent', { mode: 'foreground', title: '前台代理', task: '审批子任务' });
+    }
+  });
+  const parent = await submit(state, '前台任务');
+  const waiting = await waitFor(state, parent.id, (view) => view.run.status === 'waiting_approval');
+  const child = waiting.subagents[0];
+  assert.ok(child);
+  const other = await submit(state, '独立任务');
+  await waitFor(state, other.id, () => Boolean(held));
+
+  const db = new DatabaseSync(join(state.dataDir, 'app.sqlite'));
+  try { db.prepare('UPDATE access_requests SET expiresAt = ? WHERE runId = ?').run(Date.now() - 1, child.childRunId); }
+  finally { db.close(); }
+  const done = await waitFor(state, child.childRunId, (view) => view.run.status === 'succeeded');
+  assert.equal(done.accessRequests[0]?.status, 'expired');
+  await setTimeout(450);
+  assert.equal(parentResumed, false);
+  assert.ok(held);
+  answer(held, '独立任务完成');
+  await waitFor(state, parent.id, (view) => view.run.status === 'succeeded');
+  assert.equal(parentResumed, true);
+});
+
 test('transient errors exhaust one shared two-retry budget and retain attempt history', { timeout: 15_000 }, async (t) => {
   const state = await fixture(t, (_body, response) => fail(response));
   const original = await submit(state);
