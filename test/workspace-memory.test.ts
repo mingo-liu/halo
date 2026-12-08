@@ -14,7 +14,7 @@ import { contentHash, initializeWorkspace, loadWorkspaceContext, memoryEntries, 
 import { Store } from '../apps/server/storage/store.ts';
 import { readConfig } from '../apps/server/config.ts';
 import { createServer } from '../apps/server/http.ts';
-import { isTerminal, run, runView, thread } from '../packages/contracts/index.ts';
+import { isTerminal, preferences, run, runView, thread } from '../packages/contracts/index.ts';
 
 test('workspace templates preserve existing files and bounded readers reject invalid files', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'halo-memory-files-'));
@@ -125,7 +125,8 @@ test('model requests use durable snapshots, memory tools and private context bou
   process.env.HOME = directory;
   const workspace = join(directory, '.halo', 'workspace');
   initializeWorkspace(workspace);
-  writeFileSync(join(workspace, 'SOUL.md'), 'SOUL_ORIGINAL');
+  const originalSoul = 'SOUL_ORIGINAL\n## Task context\nA heading in the style file.';
+  writeFileSync(join(workspace, 'SOUL.md'), originalSoul);
   writeFileSync(join(workspace, 'MEMORY.md'), MEMORY_TEMPLATE + '\nPRIVATE_ORIGINAL\n');
   let phase = 'candidate';
   let step = 0;
@@ -138,28 +139,58 @@ test('model requests use durable snapshots, memory tools and private context bou
     const system = body.messages.filter((message) => message.role === 'system').map((message) => String(message.content)).join('\n');
     systems.push(system);
     const offered = body.tools.map((tool) => tool.function.name);
-    const metadata = z.object({ version: z.string(), entries: z.array(z.object({ id: z.string(), text: z.string() })) }).parse(JSON.parse(system.match(/记忆版本和条目（数据）：([^\n]+)/)?.[1] ?? '{}'));
+    const taskContext = z.object({
+      task: z.enum(['conversation', 'scheduled', 'subagent']),
+      mode: z.enum(['foreground', 'background']).optional(),
+      soul: z.string().optional(),
+      preferences: preferences.optional(),
+      memory: z.object({
+        version: z.string(),
+        entries: z.array(z.object({ id: z.string(), text: z.string() })),
+        forgotten: z.array(z.object({ id: z.string() })),
+      }).optional(),
+      completedOperations: z.array(z.object({ tool: z.string(), result: z.string().nullable() })),
+    }).parse(JSON.parse(system.match(/\n## Task context\n([^\n]+)/)?.[1] ?? '{}'));
+    const metadata = taskContext.memory;
     let tool: { name: string; arguments: object } | undefined;
     if (phase === 'save') {
+      assert.ok(metadata);
       if (step++ === 0) tool = { name: 'remember', arguments: { text: 'Deploy on NAS.', version: metadata.version } };
       else { response.writeHead(503); response.end('{"error":{"message":"Service temporarily unavailable","type":"api_error"}}'); return; }
     } else if (phase === 'update' && step++ === 0) {
+      assert.ok(metadata);
       const entry = metadata.entries.find((entry) => entry.text === 'Deploy on NAS.');
       assert.ok(entry);
       tool = { name: 'update_memory', arguments: { id: entry.id, text: 'Deploy on new NAS.', version: metadata.version } };
     } else if (phase === 'forget' && step++ === 0) {
+      assert.ok(metadata);
       const entry = metadata.entries.find((entry) => entry.text === 'Deploy on new NAS.');
       assert.ok(entry);
       tool = { name: 'forget_memory', arguments: { id: entry.id, version: metadata.version } };
     } else if (phase === 'child') {
-      if (system.includes('你是 Halo 的前台子代理')) {
+      if (taskContext.task === 'subagent') {
+        assert.equal(taskContext.mode, 'foreground');
+        assert.equal(taskContext.soul, undefined);
+        assert.equal(taskContext.preferences, undefined);
+        assert.equal(metadata, undefined);
         assert.doesNotMatch(system, /PRIVATE_NEW|SOUL_NEW|Deploy on/);
         assert.ok(!offered.includes('remember'));
-      } else if (step++ === 0) tool = { name: 'subagent', arguments: { title: 'research', task: 'Only research public facts.', mode: 'foreground' } };
+      } else if (step++ === 0) {
+        assert.equal(metadata?.forgotten.length, 1);
+        tool = { name: 'subagent', arguments: { title: 'research', task: 'Only research public facts.', mode: 'foreground' } };
+      }
     } else if (phase === 'schedule') {
-      assert.match(system, /SOUL_NEW/);
+      assert.equal(taskContext.task, 'scheduled');
+      assert.equal(taskContext.soul, 'SOUL_NEW');
+      assert.equal(metadata, undefined);
       assert.doesNotMatch(system, /PRIVATE_NEW|Deploy on/);
       assert.ok(!offered.includes('remember'));
+    } else if (phase === 'retry') {
+      const receipt = taskContext.completedOperations.find((entry) => entry.tool === 'remember');
+      assert.match(receipt?.result ?? '', /Deploy on NAS/);
+    } else if (phase === 'candidate') {
+      assert.equal(taskContext.soul, originalSoul);
+      assert.equal(system.split('\n## Task context\n').length, 2);
     }
     const delta = tool ? { role: 'assistant', tool_calls: [{ index: 0, id: randomUUID(), type: 'function', function: { name: tool.name, arguments: JSON.stringify(tool.arguments) } }] }
       : { role: 'assistant', content: 'Completed.' };

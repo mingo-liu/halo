@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { test } from 'node:test';
 import { z } from 'zod';
+import { coreInstructions } from '../apps/server/agent/instructions.ts';
 import { readConfig } from '../apps/server/config.ts';
 import { createServer } from '../apps/server/http.ts';
 import { run, runView, thread } from '../packages/contracts/index.ts';
@@ -65,6 +66,11 @@ test('each task receives the current local date and weekday, including after mid
     assert.ok(succeeded, 'Task should complete with the model fixture');
   }
   assert.equal(systems.length, 2);
+  const boundary = '\n\n## Task context\n';
+  const prefixes = systems.map((system) => system.split(boundary)[0]);
+  assert.equal(prefixes[0], prefixes[1]);
+  assert.ok(prefixes[0]?.includes(coreInstructions));
+  assert.doesNotMatch(prefixes[0] ?? '', /Asia\/Singapore|2026-11-2/);
   assert.match(systems[0] ?? '', /Asia\/Singapore/);
   assert.match(systems[0] ?? '', /2026年11月25日星期三/);
   assert.match(systems[0] ?? '', /2026-11-24T16:30:00\.000Z/);
