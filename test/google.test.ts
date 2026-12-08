@@ -21,6 +21,8 @@ import { createServer } from '../apps/server/http.ts';
 import { Store } from '../apps/server/storage/store.ts';
 import { googleConnections, permissions, run, runView, thread } from '../packages/contracts/index.ts';
 import type { GoogleService, RunView } from '../packages/contracts/index.ts';
+import type { GoogleAuthorizationRequest } from '../packages/contracts/google.ts';
+import { mailContent, mailDraft, mailDraftList } from '../packages/contracts/mail.ts';
 
 const oauth = { clientId: 'fixture-client', clientSecret: 'fixture-client-secret', callbackUrl: `http://127.0.0.1:8788${googleCallbackPath}` };
 const scopes = ['openid', 'email', ...googleScopes.gmail, ...googleScopes.calendar];
@@ -461,4 +463,223 @@ test('Google API and agent enforce approvals across restart, hide secrets and ca
     assert.equal(googleConnections.parse((await server.inject({ url: '/api/connectors/google' })).json()).authorized, false);
     assert.equal((await server.inject({ url: '/health' })).statusCode, 200);
   } finally { await server.close(); model.closeAllConnections(); model.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('email sends only the approved version, persists receipts, and never repeats uncertain sends', { timeout: 30_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'halo-mail-agent-'));
+  const previousHome = process.env.HOME;
+  process.env.HOME = directory;
+  t.after(() => { if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome; });
+
+  const address = 'http://127.0.0.1:8788';
+  const reviewer = { ...headers, origin: address };
+  const content = { to: ['person@example.com'], subject: '确认交付', body: '您好。\n请确认周五交付。' };
+  const sent: string[] = [];
+  let dropResponse = false;
+  let grantSend = false;
+  let sendAuthorized = false;
+  let reviewCookies: Record<string, string> = {};
+  provider(t, (url, options) => {
+    if (url.pathname === '/token' && grantSend) return Response.json({ ...token, scope: [...scopes, ...googleScopes.gmailSend].join(' ') });
+    if (!url.pathname.endsWith('/messages/send')) return undefined;
+    assert.equal(options?.method, 'POST');
+    const { raw } = z.object({ raw: z.string() }).parse(JSON.parse(String(options?.body)));
+    sent.push(Buffer.from(raw, 'base64url').toString());
+    if (dropResponse) throw new Error('response lost after Gmail was called');
+    return Response.json({ id: 'sent-message', threadId: 'sent-thread' });
+  });
+  const model = createModelServer(async (request, response) => {
+    let text = '';
+    for await (const chunk of request) text += chunk;
+    const input = z.object({ messages: z.object({ role: z.string() }).array(), tools: z.array(z.object({ function: z.object({ name: z.string() }) })).optional() }).parse(JSON.parse(text));
+    const name = input.tools?.map((tool) => tool.function.name) ?? [];
+    assert.ok(name.includes('propose_email'));
+    assert.equal(name.some((value) => ['bash', 'write', 'read', 'edit'].includes(value)), !sendAuthorized);
+    for (const secret of Object.values(reviewCookies)) assert.ok(!text.includes(secret));
+    const finished = input.messages.some((item) => item.role === 'tool');
+    const delta = finished ? { role: 'assistant', content: '请审阅草稿。' } : {
+      role: 'assistant', tool_calls: [{ index: 0, id: 'mail-call', type: 'function',
+        function: { name: 'propose_email', arguments: JSON.stringify(content) } }],
+    };
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.end('data: ' + JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture',
+      choices: [{ index: 0, delta, finish_reason: finished ? 'stop' : 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n');
+  });
+  model.listen(0, '127.0.0.1');
+  await once(model, 'listening');
+  const listenAddress = model.address();
+  assert.ok(listenAddress && typeof listenAddress === 'object');
+  const config = readConfig({ HALO_DATA_DIR: directory, GOOGLE_CLIENT_ID: oauth.clientId, GOOGLE_CLIENT_SECRET: oauth.clientSecret });
+  let server = await createServer(config);
+
+  async function authorize(request: GoogleAuthorizationRequest, expected: string[]) {
+    const start = await server.inject({ method: 'POST', url: '/api/connectors/google/oauth', headers, payload: request });
+    assert.equal(start.statusCode, 200, start.body);
+    const url = new URL(z.object({ url: z.string() }).parse(start.json()).url);
+    assert.deepEqual((url.searchParams.get('scope') ?? '').split(' ').sort(), ['openid', 'email', ...expected].sort());
+    if ('granular' in request) assert.equal(url.searchParams.get('enable_granular_consent'), 'true');
+    const cookie = start.cookies[0];
+    assert.ok(cookie);
+    const callback = await server.inject({ url: `${googleCallbackPath}?state=${url.searchParams.get('state')}&code=code`, cookies: { [cookie.name]: cookie.value } });
+    assert.equal(callback.statusCode, 303);
+    const session = callback.cookies.find((item) => item.name === 'halo_mail_reviewer');
+    if (session) {
+      assert.equal(session.httpOnly, true);
+      assert.equal(session.sameSite, 'Strict');
+      reviewCookies = { [session.name]: session.value };
+    }
+    return new URLSearchParams(new URL(String(callback.headers.location), address).hash.slice(1)).get('result');
+  }
+  async function drafts() {
+    return mailDraftList.parse((await server.inject('/api/mail-drafts')).json()).drafts;
+  }
+  async function waitFor(runId: string, state: z.infer<typeof mailDraft>['state']) {
+    for (let attempt = 0; attempt < 160; attempt++) {
+      const result = (await drafts()).find((draft) => draft.runId === runId && draft.state === state);
+      if (result) return result;
+      await setTimeout(35);
+    }
+    assert.fail(`Expected draft ${runId} to reach ${state}`);
+  }
+  async function propose(prompt: string) {
+    const item = thread.parse((await server.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: prompt } })).json());
+    const response = await server.inject({ method: 'POST', url: `/api/threads/${item.id}/runs`, headers, payload: { key: randomUUID(), prompt } });
+    assert.equal(response.statusCode, 202, response.body);
+    const task = run.parse(response.json());
+    const draft = await waitFor(task.id, 'pending');
+    for (let attempt = 0; attempt < 160; attempt++) {
+      const view = runView.parse((await server.inject(`/api/runs/${task.id}`)).json());
+      if (view.run.status === 'succeeded') return draft;
+      assert.notEqual(view.run.status, 'failed', view.run.error ?? 'Task failed');
+      await setTimeout(35);
+    }
+    assert.fail('The draft task did not finish');
+  }
+  function decision(draft: z.infer<typeof mailDraft>, decision = 'approve', cookies = reviewCookies, source = reviewer) {
+    return server.inject({ method: 'POST', url: `/api/mail-drafts/${draft.id}/decision`, headers: source, cookies, payload: { decision, version: draft.version } });
+  }
+
+  try {
+    await configureModel(server, { model: 'fixture', baseUrl: `http://127.0.0.1:${listenAddress.port}/v1` });
+    const gmailSelection = { service: 'gmail', granular: true } as const;
+    const gmailScopes = [...googleScopes.gmail, ...googleScopes.gmailSend];
+    assert.equal(await authorize(gmailSelection, gmailScopes), 'connected');
+    assert.equal(googleConnections.parse((await server.inject('/api/connectors/google')).json()).gmailSend?.status, 'disconnected');
+    const first = await propose('写邮件并交给我审批');
+    assert.equal(await authorize({ gmailPermissions: ['gmail', 'gmailSend'] }, [...googleScopes.gmail, ...googleScopes.gmailSend]), 'denied');
+    assert.deepEqual(reviewCookies, {});
+    grantSend = true;
+    assert.equal(await authorize(gmailSelection, gmailScopes), 'connected');
+    sendAuthorized = true;
+    const connection = googleConnections.parse((await server.inject('/api/connectors/google')).json());
+    assert.equal(connection.gmail.status, 'connected');
+    assert.equal(connection.gmailSend?.status, 'connected');
+    assert.equal(mailDraftList.parse((await server.inject('/api/mail-drafts')).json()).reviewEnabled, false);
+    assert.equal(mailDraftList.parse((await server.inject({ url: '/api/mail-drafts', cookies: reviewCookies })).json()).reviewEnabled, true);
+
+    assert.equal(first.from, identity.email);
+    assert.deepEqual(first.to, content.to);
+    assert.equal(sent.length, 0);
+    assert.equal((await decision(first, 'approve', {})).statusCode, 403);
+    assert.equal((await decision(first, 'approve', { halo_mail_reviewer: 'b'.repeat(43) })).statusCode, 403);
+    assert.equal((await decision(first, 'approve', reviewCookies, { ...reviewer, origin: 'https://other.example' })).statusCode, 403);
+    assert.equal(sent.length, 0);
+    const editedContent = { ...content, to: ['corrected@example.com'], body: '修改后的正文。' };
+    const edit = await server.inject({ method: 'PATCH', url: `/api/mail-drafts/${first.id}`, headers: reviewer, cookies: reviewCookies,
+      payload: { version: first.version, content: editedContent } });
+    assert.equal(edit.statusCode, 200, edit.body);
+    const current = mailDraft.parse(edit.json());
+    assert.equal(current.version, first.version + 1);
+    assert.equal((await decision(first)).statusCode, 409);
+    assert.equal(sent.length, 0);
+    await server.close();
+    server = await createServer(config);
+    for (const answer of await Promise.all([decision(current), decision(current)])) assert.equal(answer.statusCode, 200, answer.body);
+    const receipt = await waitFor(current.runId, 'submitted');
+    assert.equal(receipt.messageId, 'sent-message');
+    assert.equal(receipt.gmailThreadId, 'sent-thread');
+    assert.equal(sent.length, 1);
+    const firstMessage = sent[0] ?? '';
+    assert.match(firstMessage, /To: corrected@example\.com/);
+    assert.ok(firstMessage.includes(Buffer.from(content.subject).toString('base64')));
+    const encoded = firstMessage.split('\r\n\r\n')[1] ?? '';
+    assert.equal(Buffer.from(encoded, 'base64').toString(), editedContent.body);
+
+    const rejected = await propose('写一封会被拒绝的邮件');
+    assert.equal((await decision(rejected, 'reject')).statusCode, 200);
+    await waitFor(rejected.runId, 'rejected');
+    const uncertain = await propose('写一封响应会丢失的邮件');
+    dropResponse = true;
+    assert.equal((await decision(uncertain)).statusCode, 200);
+    await waitFor(uncertain.runId, 'unknown');
+    assert.equal(sent.length, 2);
+    await server.close();
+    server = await createServer(config);
+    await waitFor(uncertain.runId, 'unknown');
+    assert.equal((await decision(uncertain)).statusCode, 200);
+
+    const revoked = await propose('写一封授权撤回前的邮件');
+    assert.equal((await server.inject({ method: 'DELETE', url: '/api/connectors/google/gmailSend', headers })).statusCode, 200);
+    await waitFor(revoked.runId, 'stale');
+    assert.equal((await decision(revoked)).statusCode, 403);
+    assert.equal(sent.length, 2);
+    assert.equal(mailContent.safeParse({ ...content, subject: 'header\r\nBcc: a@example.com' }).success, false);
+    assert.equal(mailContent.safeParse({ ...content, to: ['a@example.com\n'] }).success, false);
+  } finally {
+    await server.close();
+    model.closeAllConnections();
+    model.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('send-only Gmail selection preserves Calendar and grants review only to the consenting browser', async (t) => {
+  const { google } = await fixture(t);
+  let sendOnly = false;
+  provider(t, (url) => url.pathname === '/token' && sendOnly
+    ? Response.json({ ...token, scope: [...googleScopes.calendar, ...googleScopes.gmailSend].join(' ') }) : undefined);
+  await connect(google, 'calendar');
+  const calendarRevision = google.revision('calendar');
+  sendOnly = true;
+  const authorization = google.beginAuthorization('gmail', true);
+  assert.equal(google.protectsSendCredentials(), true);
+  const requested = new URL(authorization.url).searchParams.get('scope') ?? '';
+  assert.ok(googleScopes.gmailSend.every((scope) => requested.includes(scope)));
+  assert.ok(googleScopes.calendar.every((scope) => requested.includes(scope)));
+  assert.ok(googleScopes.gmail.every((scope) => requested.includes(scope)));
+  const cookie = await google.completeAuthorization({ state: authorization.state, code: 'fixture-code' }, authorization.cookie);
+  assert.ok(cookie);
+  assert.equal(google.status().gmail.status, 'disconnected');
+  assert.equal(google.revision('calendar'), calendarRevision);
+  assert.equal(google.status().gmailSend?.status, 'connected');
+  assert.equal(google.canReviewMail(undefined), false);
+  assert.equal(google.canReviewMail(cookie), true);
+  google.disable('gmailSend');
+  assert.equal(google.canReviewMail(cookie), false);
+  assert.equal(google.protectsSendCredentials(), true);
+  await google.disconnect();
+  assert.equal(google.protectsSendCredentials(), false);
+});
+
+test('mail recovery resumes queued work and quarantines interrupted sends and backup approvals', async (t) => {
+  const { store } = await fixture(t);
+  const sender = { from: identity.email, account: identity.sub, grant: randomUUID() };
+  const content = { to: ['person@example.com'], subject: 'Status', body: 'Please confirm.' };
+  function draft() {
+    const run = store.createRun({ trigger: 'manual', requestKey: randomUUID(), prompt: 'Prepare a mail draft' });
+    return store.mail.create(run.id, run.revision, sender, content);
+  }
+  const sending = draft();
+  const queued = draft();
+  const pending = draft();
+  store.mail.decide(sending.id, sending.version, 'approve');
+  assert.ok(store.mail.claim(sending));
+  store.mail.decide(queued.id, queued.version, 'approve');
+  store.mail.recover();
+  assert.equal(store.mail.get(sending.id)?.state, 'unknown');
+  assert.equal(store.mail.next()?.id, queued.id);
+  store.mail.quarantineBackup();
+  assert.equal(store.mail.get(pending.id)?.state, 'stale');
+  assert.equal(store.mail.get(queued.id)?.state, 'unknown');
+  assert.equal(store.mail.next(), undefined);
 });

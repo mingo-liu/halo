@@ -15,6 +15,9 @@ import { ThreadItem } from '../conversation/thread-item.tsx';
 import { AccessRequestCard } from '../conversation/access-request-card.tsx';
 import { dateText, Mark, Notice, statusNames } from '../shared/ui.tsx';
 import { appearanceKey, applyAppearance, parseAppearance } from '../settings/appearance.ts';
+import { mailDraftList } from '../../../packages/contracts/mail.ts';
+import type { MailDraft } from '../../../packages/contracts/mail.ts';
+import { MailDraftCard } from '../conversation/mail-draft-card.tsx';
 
 const nav = [
   { href: '/', title: '对话', icon: MessageSquare },
@@ -24,8 +27,10 @@ const nav = [
   { href: '/settings', title: '设置', icon: SettingsIcon },
 ];
 const defaultPreferences: Preferences = { language: '简体中文', format: '', topics: '' };
-type WorkspaceData = { threads: Thread[]; runs: Run[]; inbox: InboxItem[]; schedules: Schedule[]; prefs: Preferences; requests: AccessRequest[] };
-const initialData: WorkspaceData = { threads: [], runs: [], inbox: [], schedules: [], prefs: defaultPreferences, requests: [] };
+type WorkspaceData = { threads: Thread[]; runs: Run[]; inbox: InboxItem[]; schedules: Schedule[]; prefs: Preferences; requests: AccessRequest[];
+  mail: { drafts: MailDraft[]; reviewEnabled: boolean } };
+const initialData: WorkspaceData = { threads: [], runs: [], inbox: [], schedules: [], prefs: defaultPreferences, requests: [],
+  mail: { drafts: [], reviewEnabled: false } };
 
 export function Workspace({ demo }: { demo: boolean }) {
   useEffect(() => {
@@ -54,13 +59,14 @@ export function Workspace({ demo }: { demo: boolean }) {
   }
   const refresh = useCallback(async (signal?: AbortSignal) => {
     try {
-      const [threads, runs, inbox, schedules, prefs, requests] = await Promise.all([
+      const [threads, runs, inbox, schedules, prefs, requests, mail] = await Promise.all([
         api('/threads', threadSchema.array(), { signal }), api('/runs', runSchema.array(), { signal }),
         api('/inbox', inboxItem.array(), { signal }), api('/schedules', scheduleSchema.array(), { signal }),
         api('/preferences', preferences, { signal }),
         api('/access-requests', accessRequest.array(), { signal }),
+        api('/mail-drafts', mailDraftList, { signal }),
       ]);
-      setData({ threads, runs, inbox, schedules, prefs, requests });
+      setData({ threads, runs, inbox, schedules, prefs, requests, mail });
       setPrefsLoaded(true);
       setError('');
     } catch (cause) {
@@ -76,7 +82,8 @@ export function Workspace({ demo }: { demo: boolean }) {
     return () => { clearInterval(timer); controller.abort(); };
   }, [refresh]);
   const reload = () => { void refresh(); };
-  const pendingApprovals = data.requests.filter((item) => item.status === 'pending').length;
+  const pendingMail = data.mail.drafts.filter((item) => item.state === 'pending');
+  const pendingApprovals = data.requests.filter((item) => item.status === 'pending').length + pendingMail.length;
   const unread = data.inbox.filter((item) => !item.read).length + pendingApprovals;
   const mainThread = data.threads.find((item) => item.kind === 'main');
   const newChat = url.searchParams.get('new') === '1' && !url.searchParams.has('thread');
@@ -90,6 +97,9 @@ export function Workspace({ demo }: { demo: boolean }) {
   const goTo = (path: string) => { setMobileThreads(false); setContextOpen(false); navigate(path); };
   const showApprovals = () => { setContextTab('approvals'); setContextOpen(true); setMobileThreads(false); reload(); };
   const approvalRequests = [...data.requests].sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending'));
+  const selectedRun = url.searchParams.get('run') ?? undefined;
+  const mailCards = (drafts: MailDraft[]) => drafts.map((draft) => <MailDraftCard key={`${draft.id}:${draft.version}`}
+    draft={draft} reviewEnabled={data.mail.reviewEnabled} refresh={reload} />);
 
   return <div className={`workspace${mobileThreads ? ' threads-open' : ''}${contextOpen ? ' context-open' : ''}${keyboardFocus ? ' keyboard-focus' : ''}`}
     onPointerDownCapture={() => setKeyboardFocus(false)}
@@ -143,11 +153,14 @@ export function Workspace({ demo }: { demo: boolean }) {
       </header>
       <div className="main-content">
         <Notice error={error} />
-        {url.pathname === '/runs' ? <Tasks runs={data.runs} selected={url.searchParams.get('run') ?? undefined} refresh={reload} showApprovals={showApprovals} />
-          : url.pathname === '/inbox' ? <Inbox items={data.inbox} runs={data.runs} requests={data.requests} refresh={reload} />
+        {url.pathname === '/runs' ? <Tasks runs={data.runs} selected={selectedRun} refresh={reload} showApprovals={showApprovals}
+          mail={mailCards(data.mail.drafts.filter((draft) => draft.runId === selectedRun))} />
+          : url.pathname === '/inbox' ? <Inbox items={data.inbox} runs={data.runs} requests={data.requests} refresh={reload}
+            mail={mailCards(data.mail.drafts)} />
           : url.pathname === '/schedules' ? <Schedules items={data.schedules} origin={itemFrom} refresh={reload} />
           : !newChat && !thread ? <p className="loading" role="status">{!prefsLoaded ? t('正在加载对话…') : t('找不到这个会话，请从侧栏选择其他对话。')}</p>
-          : <Chat key={threadId ?? 'new'} selected={thread} runs={data.runs} refresh={reload} showApprovals={showApprovals} />}
+          : <Chat key={threadId ?? 'new'} selected={thread} runs={data.runs} refresh={reload} showApprovals={showApprovals}
+            mail={mailCards(data.mail.drafts.filter((draft) => draft.threadId === threadId))} />}
       </div>
     </main>
     <aside className="context-panel" aria-label={t('助理面板')}>
@@ -180,10 +193,11 @@ export function Workspace({ demo }: { demo: boolean }) {
           <span><strong>{item.prompt}</strong><small>{t(statusNames[item.status])} · {dateText(item.updatedAt)}</small></span>
         </button>)}
       </section>
-      </> : approvalRequests.length === 0 ? <div className="approvals-empty">
+      </> : approvalRequests.length === 0 && pendingMail.length === 0 ? <div className="approvals-empty">
         <ShieldCheck size={36} strokeWidth={1.5} aria-hidden /><h2>{t('任务审批')}</h2><p>{t('暂无审批')}</p>
       </div> : <section className="context-approvals">
         <h2>{t('任务审批')}</h2>
+        {mailCards(pendingMail)}
         {approvalRequests.map((item) => <div className="context-approval" key={item.id}>
           <Link className="approval-origin" href={`/runs?run=${item.runId}`} onClick={() => setContextOpen(false)}>{data.runs.find((run) => run.id === item.runId)?.prompt ?? t('查看任务')}</Link>
           <AccessRequestCard item={item} refresh={reload} />

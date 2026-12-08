@@ -21,7 +21,8 @@ import { registerModelRoutes } from './models/routes.ts';
 import { GitHubConnector } from './connectors/github/github.ts';
 import { GoogleConnector, googleOAuthNotConfigured } from './connectors/google/google.ts';
 import { googleCallbackPath } from './connectors/google/google-oauth.ts';
-import { googleOAuthState, googleService } from '../../packages/contracts/google.ts';
+import { googleAuthorizationRequest, googleOAuthState, googleService } from '../../packages/contracts/google.ts';
+import { mailDecision, mailDraft, mailEdit } from '../../packages/contracts/mail.ts';
 import { MAX_MEMORY_IMPORT_BYTES, memoryArchive, memoryImport } from '../../packages/contracts/data.ts';
 import { restoreWorkspace, stageWorkspace, WorkspaceRecoveryError } from './storage/data-files.ts';
 import { workspaceFileName, workspaceFileUpdate } from '../../packages/contracts/workspace.ts';
@@ -49,7 +50,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     const nextStore = new Store(join(config.dataDir, 'app.sqlite'));
     try {
       const nextGitHub = new GitHubConnector(nextStore, config.dataDir, config.github, config.origin ?? `http://${config.host}:${config.port}`);
-      const nextGoogle = new GoogleConnector(nextStore, config.dataDir, config.google);
+      const nextGoogle = new GoogleConnector(nextStore, config.dataDir, config.google, !!config.google && !config.demo);
       const nextRuntime = await AgentRuntime.open(nextStore, config, {
         report(error, runId) {
           server.log.warn({ runId, errorType: error instanceof Error ? error.name : 'runtime_report' }, 'Agent runtime event');
@@ -306,6 +307,36 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     store.markRead(routeId.parse(request.params).id);
     return empty;
   });
+  function verifyMailReviewer(origin: string | undefined, cookies: string | undefined) {
+    if (!google.oauth || origin !== new URL(google.oauth.config.callbackUrl).origin || !google.canReviewMail(cookies)) {
+      throw new HttpError(403, '请在当前浏览器连接 Gmail 发信后审批。');
+    }
+  }
+  server.get('/api/mail-drafts', async (request) => ({ reviewEnabled: google.canReviewMail(request.headers.cookie), drafts: store.mail.list() }));
+  server.patch('/api/mail-drafts/:id', async (request) => {
+    const input = mailEdit.parse(request.body);
+    verifyMailReviewer(request.headers.origin, request.headers.cookie);
+    return mailDraft.parse(store.mail.edit(routeId.parse(request.params).id, input.version, input.content, google.mailSender()));
+  });
+  server.post('/api/mail-drafts/:id/decision', async (request) => {
+    const input = mailDecision.parse(request.body);
+    verifyMailReviewer(request.headers.origin, request.headers.cookie);
+    const { id } = routeId.parse(request.params);
+    const draft = required(store.mail.get(id));
+    if (draft.version !== input.version) throw new HttpError(409, '邮件草稿已更改，请重新审阅。');
+    let grant: string | null = null;
+    if (draft.state === 'pending' && input.decision === 'approve') {
+      const sender = google.mailSender();
+      if (!sender.grant) throw new HttpError(409, '请先在设置中连接 Gmail 发信。');
+      if (draft.account !== sender.account || (draft.grant !== null && draft.grant !== sender.grant) || draft.from !== sender.from) {
+        throw new HttpError(409, '发信授权已更改，请编辑并保存为新版本后再审批。');
+      }
+      grant = sender.grant;
+    }
+    const result = store.mail.decide(id, input.version, input.decision, grant);
+    void runtime.tick();
+    return mailDraft.parse(result);
+  });
   server.get('/api/schedules', async () => store.listSchedules());
   server.post('/api/schedules', async (request, reply) => reply.code(201).send(store.writeSchedule(scheduleInput.parse(request.body))));
   server.patch('/api/schedules/:id', async (request) => {
@@ -381,22 +412,23 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   server.delete('/api/connectors/github', async () => github.disconnect());
   server.get('/api/connectors/google', async () => google.status());
   server.post('/api/connectors/google/oauth', async (request, reply) => {
-    const { service } = z.object({ service: googleService }).strict().parse(request.body);
+    const input = googleAuthorizationRequest.parse(request.body);
     if (!google.oauth) throw new HttpError(503, googleOAuthNotConfigured);
     const origin = request.headers.origin ?? `${request.protocol}://${request.host}`;
     if (new URL(google.oauth.config.callbackUrl).origin !== origin) throw new HttpError(400, '请使用配置的 Halo 地址连接 Google。');
-    const { cookie, ...body } = google.beginAuthorization(service);
+    const { cookie, ...body } = google.beginAuthorization('service' in input ? input.service : input.gmailPermissions, 'granular' in input);
     return reply.header('set-cookie', cookie).send(body);
   });
   server.get(googleCallbackPath, { logLevel: 'silent' }, async (request, reply) => {
     let result = 'connected';
-    try { await google.completeAuthorization(request.query, request.headers.cookie); }
+    let reviewCookie: string | undefined;
+    try { reviewCookie = await google.completeAuthorization(request.query, request.headers.cookie); }
     catch (error) {
       result = error instanceof HttpError && error.statusCode === 403 ? 'denied'
         : error instanceof HttpError && error.statusCode === 400 ? 'expired'
         : error instanceof HttpError && error.statusCode === 409 ? 'changed' : 'failed';
     }
-    if (google.oauth) reply.header('set-cookie', google.oauth.cookie('', 0));
+    if (google.oauth) reply.header('set-cookie', [google.oauth.cookie('', 0), ...(reviewCookie ? [reviewCookie] : [])]);
     const parsed = z.object({ state: googleOAuthState }).safeParse(request.query);
     const fragment = new URLSearchParams({ googleOAuth: parsed.success ? parsed.data.state : '', result });
     return reply.code(303).redirect(`/settings?section=connectors#${fragment}`);
@@ -407,6 +439,11 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     return empty;
   });
   server.post('/api/connectors/google/:service/check', async (request) => google.check(z.object({ service: googleService }).parse(request.params).service));
+  server.delete('/api/connectors/google/gmail-permissions', async () => {
+    const result = google.disable('gmail', 'gmailSend');
+    void runtime.tick();
+    return result;
+  });
   server.delete('/api/connectors/google/:service', async (request) => {
     const result = google.disable(z.object({ service: googleService }).parse(request.params).service);
     void runtime.tick();
@@ -451,6 +488,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
       try {
         yield JSON.stringify({ kind: 'manifest', version: 1, exportedAt: new Date().toISOString(), format: 'halo-ndjson' }) + '\n';
         for (const record of store.exportRecords()) yield JSON.stringify(record) + '\n';
+        for (const record of store.mail.exportRecords()) yield JSON.stringify(record) + '\n';
         yield JSON.stringify({ kind: 'githubConnection', value: github.status() }) + '\n';
         yield JSON.stringify({ kind: 'googleConnections', value: google.status() }) + '\n';
         for (const item of store.listThreads(true)) {

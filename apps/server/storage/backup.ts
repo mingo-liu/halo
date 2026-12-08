@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { acquireDataLock } from './data-lock.ts';
+import { MailDrafts } from './mail-drafts.ts';
 
 const data = resolve(process.env.HALO_DATA_DIR ?? 'data');
 const destination = resolve(process.argv[2] ?? 'backups');
@@ -18,6 +19,9 @@ try {
     try { await backup(db, join(working, name)); }
     finally { db.close(); }
   }
+  const copy = new DatabaseSync(join(working, 'app.sqlite'));
+  try { new MailDrafts(copy).quarantineBackup(); }
+  finally { copy.close(); }
   if (existsSync(join(data, 'connector.key'))) {
     await copyFile(join(data, 'connector.key'), join(working, 'connector.key'));
     await chmod(join(working, 'connector.key'), 0o600);

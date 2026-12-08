@@ -15,11 +15,16 @@ export const googleOAuthConfig = z.object({
 export type GoogleOAuthConfig = z.infer<typeof googleOAuthConfig>;
 export const googleScopes = {
   gmail: ['https://www.googleapis.com/auth/gmail.readonly'],
+  gmailSend: ['https://www.googleapis.com/auth/gmail.send'],
   calendar: ['https://www.googleapis.com/auth/calendar.calendarlist.readonly', 'https://www.googleapis.com/auth/calendar.events.readonly'],
 } satisfies Record<GoogleService, string[]>;
+const sendScopes = new Set([...googleScopes.gmailSend, 'https://www.googleapis.com/auth/gmail.compose',
+  'https://www.googleapis.com/auth/gmail.modify', 'https://mail.google.com/']);
+export function grantsGmailSend(scopes: string[]) { return scopes.some((scope) => sendScopes.has(scope)); }
 export const googleCredential = z.object({
   accessToken: z.string().min(1), refreshToken: z.string().min(1), expiresAt: z.number(),
   refreshExpiresAt: z.number().nullable(), scopes: z.string().array(), clientId: z.string().min(1),
+  sendCapable: z.boolean().optional(),
 });
 const tokenResponse = z.object({
   access_token: z.string().min(1), expires_in: z.number().int().positive(),
@@ -29,7 +34,7 @@ const tokenResponse = z.object({
 const callback = z.object({ state: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
   code: z.string().min(1).max(4000).optional(), error: z.string().max(100).optional() });
 const lifetime = 10 * 60_000;
-type Pending = { service: GoogleService; verifier: string; generation: number; expiresAt: number };
+type Pending = { services: readonly GoogleService[]; replaceGmail: boolean; granularGmail: boolean; verifier: string; generation: number; expiresAt: number };
 
 export class GoogleOAuth {
   readonly config: GoogleOAuthConfig;
@@ -41,17 +46,32 @@ export class GoogleOAuth {
     return `${secure ? '__Host-' : ''}halo_google_oauth=${state}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
   }
 
-  begin(service: GoogleService, generation: number, scopes: string[], email?: string) {
+  #reviewCookieName() { return this.config.callbackUrl.startsWith('https:') ? '__Host-halo_mail_reviewer' : 'halo_mail_reviewer'; }
+
+  reviewCookie(token: string, maxAge: number): string {
+    const secure = this.config.callbackUrl.startsWith('https:');
+    return `${this.#reviewCookieName()}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
+  }
+
+  reviewToken(cookies: string | undefined) {
+    const prefix = this.#reviewCookieName() + '=';
+    const matches = cookies?.split(';').map((part) => part.trim()).filter((part) => part.startsWith(prefix)) ?? [];
+    const value = matches.length === 1 ? matches[0]?.slice(prefix.length) : undefined;
+    return value && /^[A-Za-z0-9_-]{43}$/.test(value) ? value : undefined;
+  }
+
+  begin(services: readonly GoogleService[], replaceGmail: boolean, granularGmail: boolean, generation: number, scopes: string[], email?: string) {
     for (const [key, value] of this.#pending) if (value.expiresAt <= Date.now()) this.#pending.delete(key);
     if (this.#pending.size >= 100) throw new HttpError(429, 'Google 授权请求过多，请稍后重试。');
     const state = randomBytes(32).toString('base64url');
     const verifier = randomBytes(32).toString('base64url');
-    this.#pending.set(state, { service, generation, verifier, expiresAt: Date.now() + lifetime });
+    this.#pending.set(state, { services, replaceGmail, granularGmail, generation, verifier, expiresAt: Date.now() + lifetime });
     const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
     url.search = new URLSearchParams({ client_id: this.config.clientId, redirect_uri: this.config.callbackUrl,
-      response_type: 'code', access_type: 'offline', include_granted_scopes: 'true', prompt: 'select_account consent',
+      response_type: 'code', access_type: 'offline', include_granted_scopes: scopes.includes(googleScopes.gmailSend[0] ?? '') ? 'true' : 'false', prompt: 'select_account consent',
       scope: [...new Set(['openid', 'email', ...scopes])].join(' '), state,
       code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
+      ...(granularGmail ? { enable_granular_consent: 'true' } : {}),
       ...(email ? { login_hint: email } : {}),
     }).toString();
     return { url: url.href, state, cookie: this.cookie(state) };
@@ -73,7 +93,7 @@ export class GoogleOAuth {
     if (!parsed.data.code) throw new HttpError(400, 'Google 授权已过期或校验失败，请重新连接。');
     const token = await this.exchange({ grant_type: 'authorization_code', code: parsed.data.code,
       redirect_uri: this.config.callbackUrl, code_verifier: pending.verifier });
-    return { token, service: pending.service, generation: pending.generation };
+    return { token, services: pending.services, replaceGmail: pending.replaceGmail, granularGmail: pending.granularGmail, generation: pending.generation };
   }
 
   async exchange(parameters: Record<string, string>) {

@@ -30,6 +30,7 @@ export function replayPolicy(tool: string): 'safe' | 'unsafe' {
     case 'google_calendar_read':
     case 'reuse_operation':
     case 'create_report':
+    case 'propose_email':
     case 'remember':
     case 'update_memory':
     case 'forget_memory': return 'safe';
@@ -38,6 +39,6 @@ export function replayPolicy(tool: string): 'safe' | 'unsafe' {
 }
 
 export function hasSideEffect(tool: string): boolean {
-  return tool === 'subagent' || tool === 'create_report'
+  return tool === 'subagent' || tool === 'create_report' || tool === 'propose_email'
     || tool === 'remember' || tool === 'update_memory' || tool === 'forget_memory' || replayPolicy(tool) === 'unsafe';
 }

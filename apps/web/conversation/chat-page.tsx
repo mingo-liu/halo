@@ -1,7 +1,7 @@
 import { t } from '../i18n/index.ts';
 import { ArrowUp } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { FormEvent, KeyboardEvent } from 'react';
+import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { history, isTerminal, runSubmission, subagent, thread } from '../../../packages/contracts/index.ts';
 import type { Attachment, History, Run, Subagent, Thread, TimelineItem } from '../../../packages/contracts/index.ts';
 import { api, errorMessage } from '../shared/api.ts';
@@ -32,7 +32,9 @@ function mergeTimeline(base: TimelineItem[], live: TimelineItem[]): TimelineItem
   });
 }
 
-export function Chat({ selected, runs, refresh, showApprovals }: { selected?: Thread; runs: Run[]; refresh: () => void; showApprovals: () => void }) {
+export function Chat({ selected, runs, refresh, showApprovals, mail }: {
+  selected?: Thread; runs: Run[]; refresh: () => void; showApprovals: () => void; mail: ReactNode[];
+}) {
   const latest = selected && runs.find((item) => item.threadId === selected.id);
   const [children, setChildren] = useState<Subagent[]>([]);
   const [backgroundNotice, setBackgroundNotice] = useState<string[]>([]);
@@ -141,7 +143,7 @@ export function Chat({ selected, runs, refresh, showApprovals }: { selected?: Th
   useEffect(() => {
     const area = conversation.current;
     if (area && followBottom.current) area.scrollTop = area.scrollHeight;
-  }, [view?.partial, view?.items, state.items, waiting]);
+  }, [view?.partial, view?.items, state.items, waiting, mail.length]);
   useEffect(() => {
     const area = conversation.current;
     const layer = composerLayer.current;
@@ -206,6 +208,7 @@ export function Chat({ selected, runs, refresh, showApprovals }: { selected?: Th
       {view && (!busy || view.run.status === 'waiting_approval' || view.run.status === 'retry_wait') && (view.artifacts.length > 0 || view.run.error || view.run.retryCount > 0) && <RunSummary view={view} refresh={refresh} />}
       {view && !busy && view.artifacts.length === 0 && !view.run.error && view.run.retryCount === 0
         && <div className="chat-run-actions"><RunControls item={view.run} refresh={refresh} /></div>}
+      {mail}
     </div>
     <div className="composer-layer" ref={composerLayer}>
     <form className={`composer followup${speech.active ? ' speech-active' : ''}`} onSubmit={(event) => void submit(event)}>

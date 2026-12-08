@@ -17,6 +17,9 @@ import { contextSnapshot, memoryWrite } from '../agent/workspace-memory.ts';
 import type { GoogleService } from '../../../packages/contracts/google.ts';
 import { modelUpdate } from '../../../packages/contracts/model.ts';
 import { executionModel } from '../../../packages/contracts/providers.ts';
+import { MailDrafts } from './mail-drafts.ts';
+import type { MailSender } from './mail-drafts.ts';
+import type { MailContent } from '../../../packages/contracts/mail.ts';
 
 const active = "('queued', 'running', 'retry_wait', 'waiting_approval')";
 const sqlBoolean = z.union([z.literal(0), z.literal(1)]).transform(Boolean);
@@ -59,8 +62,10 @@ const subagentRow = subagent.omit({ status: true, delivered: true }).extend({
 export type StoredSubagent = z.infer<typeof subagentRow>;
 const receipt = z.object({ result: z.string() });
 const githubRow = z.object({ login: z.string(), encryptedToken: z.string(), checkedAt: z.number(), message: z.string() });
-const googleServiceState = z.object({ revision: z.uuid(), checkedAt: z.number(), message: z.string() });
-const googleServices = z.object({ gmail: googleServiceState.nullable(), calendar: googleServiceState.nullable() });
+const googleServiceState = z.object({ revision: z.uuid(), checkedAt: z.number(), message: z.string(),
+  reviewer: z.object({ digest: z.string().regex(/^[a-f0-9]{64}$/), expiresAt: z.number() }).optional() });
+const googleServices = z.object({ gmail: googleServiceState.nullable(), calendar: googleServiceState.nullable(),
+  gmailSend: googleServiceState.nullable().optional() });
 const googleRow = z.object({ subject: z.string().min(1), email: z.email(), encryptedCredential: z.string(),
   services: z.string().transform((value) => googleServices.parse(JSON.parse(value))),
 });
@@ -205,10 +210,12 @@ const schema = `
 
 export class Store {
   readonly #db: DatabaseSync;
+  readonly mail: MailDrafts;
 
   constructor(path: string) {
     this.#db = new DatabaseSync(path);
     this.#db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
+    this.mail = new MailDrafts(this.#db);
     this.#transaction(() => {
       this.#db.exec(schema);
       const permissionColumns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(permissions)').all());
@@ -356,16 +363,17 @@ export class Store {
   deleteGitHubConnection() { this.#db.prepare('DELETE FROM github_connection').run(); }
 
   getGoogleConnection() { return this.#one(googleRow, 'SELECT * FROM google_connection WHERE id = 1'); }
-  saveGoogleConnection(value: z.infer<typeof googleRow>, invalidatedService?: GoogleService) {
+  saveGoogleConnection(value: z.infer<typeof googleRow>, invalidatedServices: GoogleService[] = []) {
     this.#transaction(() => {
       this.#db.prepare(`INSERT INTO google_connection VALUES (1, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET subject = excluded.subject, email = excluded.email,
         encryptedCredential = excluded.encryptedCredential, services = excluded.services`)
         .run(value.subject, value.email, value.encryptedCredential, JSON.stringify(value.services));
-      if (invalidatedService) this.#invalidateGoogleAccess(invalidatedService);
+      for (const service of invalidatedServices) this.#invalidateGoogleAccess(service);
     });
   }
   #invalidateGoogleAccess(service: GoogleService) {
+    if (service === 'gmailSend') this.mail.staleGrant();
     this.#db.prepare(`UPDATE access_requests SET status = 'cancelled', signalPending = 1
       WHERE "group" = ? AND status IN ('pending', 'approved')`).run(service);
   }
@@ -514,6 +522,7 @@ export class Store {
       const children = this.subagentsForThread(id);
       const threadIds = [id, ...children.map((child) => child.childThreadId)];
       if (this.activeRuns().some((item) => threadIds.includes(item.threadId))) throw new HttpError(409, '请先停止这个会话及其子代理中正在执行的任务，再删除对话。');
+      if (this.mail.sendingInThread(id)) throw new HttpError(409, '请等待邮件发送结果，再删除对话。');
       // Both databases must remain recoverable if the process stops between their commits.
       for (const threadId of threadIds) {
         const piId = required(this.getThread(threadId)).piId;
@@ -668,6 +677,7 @@ export class Store {
         throw new HttpError(409, '这个会话的任务正在停止或无法接收新消息，请稍后再发送。');
       }
       this.#addInput(ongoing.id, draft, now);
+      this.mail.cancelRun(ongoing.id);
       this.#db.prepare('UPDATE runs SET updatedAt = ? WHERE id = ?').run(now, ongoing.id);
       this.#db.prepare('UPDATE threads SET updatedAt = ? WHERE id = ?').run(now, threadId);
       return required(this.getRun(ongoing.id));
@@ -797,10 +807,13 @@ export class Store {
       .run(state, at, Number(waiting), at, Number(waiting), at, id, state);
   }
   requestCancel(id: string, at = Date.now()) {
-    this.cancelForegroundChildren(id);
-    this.#db.prepare(`UPDATE runs SET cancelRequested = 1, updatedAt = ?
-      WHERE id = ? AND status IN ${active} AND cancelRequested = 0`).run(at, id);
-    return required(this.getRun(id));
+    return this.#transaction(() => {
+      this.cancelForegroundChildren(id);
+      const result = this.#db.prepare(`UPDATE runs SET cancelRequested = 1, updatedAt = ?
+        WHERE id = ? AND status IN ${active} AND cancelRequested = 0`).run(at, id);
+      if (result.changes) this.mail.cancelRun(id);
+      return required(this.getRun(id));
+    });
   }
   finishRun(item: StoredRun, state: Extract<RunStatus, 'succeeded' | 'failed' | 'cancelled'>, error: string | null, lastEntry: number | null = null, errorCode: string | null = null) {
     return this.#transaction(() => {
@@ -975,6 +988,21 @@ export class Store {
       this.#db.prepare('INSERT INTO artifacts VALUES (?, ?, ?, ?, ?, ?)')
         .run(id, runId, title, markdown, JSON.stringify(sources), Date.now());
       return this.#recordToolReceipt(taskId, `报告已保存。编号 ${id}`);
+    });
+  }
+
+  proposeMail(run: StoredRun, taskId: number, sender: MailSender, content: MailContent): string {
+    return this.#transaction(() => {
+      const receipt = this.toolReceipt(taskId);
+      if (receipt !== undefined) return receipt;
+      const current = required(this.getRun(run.id));
+      if (current.cancelRequested || isTerminal(current.status) || current.revision !== run.revision) {
+        throw new HttpError(409, '当前任务已改变，请重新提交草稿。');
+      }
+      const draft = this.mail.create(run.id, run.revision, sender, content);
+      return this.#recordToolReceipt(taskId, JSON.stringify({
+        id: draft.id, version: draft.version, state: draft.state, message: '邮件草稿已保存，请在 Halo 收件箱或本对话审阅。草稿提交不会发送邮件。',
+      }));
     });
   }
 }

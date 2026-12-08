@@ -1,13 +1,16 @@
 import { t } from '../i18n/index.ts';
 import { Bell } from 'lucide-react';
 import { useState } from 'react';
+import type { ReactNode } from 'react';
 import type { AccessRequest, InboxItem, Run } from '../../../packages/contracts/index.ts';
 import { api, errorMessage, success } from '../shared/api.ts';
 import { navigate } from '../shared/navigation.tsx';
 import { Blank, dateText, Notice, PageTitle } from '../shared/ui.tsx';
 import { AccessRequestCard } from '../conversation/access-request-card.tsx';
 
-export function Inbox({ items, runs, requests, refresh }: { items: InboxItem[]; runs: Run[]; requests: AccessRequest[]; refresh: () => void }) {
+export function Inbox({ items, runs, requests, refresh, mail }: {
+  items: InboxItem[]; runs: Run[]; requests: AccessRequest[]; refresh: () => void; mail: ReactNode[];
+}) {
   const [error, setError] = useState('');
   const labels: Record<InboxItem['kind'], string> = { approval: '等待你确认', result: '任务已完成', failure: '任务未完成', skipped: '已跳过' };
   async function read(item: InboxItem) {
@@ -20,7 +23,8 @@ export function Inbox({ items, runs, requests, refresh }: { items: InboxItem[]; 
   return <div className="page"><PageTitle title={t('收件箱')} description={t('处理确认事项，查看后台与定时任务交付。')} />
     <Notice error={error} />
     {requests.filter((item) => item.status === 'pending').map((item) => <AccessRequestCard key={item.id} item={item} refresh={refresh} />)}
-    {items.length === 0 && !requests.some((item) => item.status === 'pending') ? <Blank title={t('收件箱已清空')} text={t('需要你确认的操作和后台任务结果会汇集在这里。')} /> :
+    {mail}
+    {items.length === 0 && mail.length === 0 && !requests.some((item) => item.status === 'pending') ? <Blank title={t('收件箱已清空')} text={t('需要你确认的操作和后台任务结果会汇集在这里。')} /> :
       <ul className="entry-list">{items.map((item) => <li key={item.id}><button className="entry" onClick={() => void read(item)}>
         <span className="entry-icon"><Bell size={18} aria-hidden /></span><span className="entry-text">
           <strong>{t(labels[item.kind])}{!item.read && <span className="unread" aria-label={t('未读')} />}</strong>

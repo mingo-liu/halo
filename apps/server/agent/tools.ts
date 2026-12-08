@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { defineExtension, defineSignal, defineTool, hook, ToolTask } from '@earendil-works/pi-durable';
-import { bool, int, obj, oneOf, str } from '@earendil-works/pi-schema';
+import { arr, bool, int, obj, oneOf, str } from '@earendil-works/pi-schema';
 import { z } from 'zod';
 import { accessRequest, shellDetails } from '../../../packages/contracts/index.ts';
 import type { AccessRequest } from '../../../packages/contracts/index.ts';
@@ -17,9 +17,11 @@ import { childToolNames, subagentTool } from './subagents.ts';
 import { hasSideEffect, replayPolicy } from './execution-policy.ts';
 import { WorkspaceMemory, workspaceDirectory } from './workspace-memory.ts';
 import type { ModelService } from '../models/service.ts';
+import { mailContent } from '../../../packages/contracts/mail.ts';
 
 export const approvalSignal = defineSignal({ name: 'halo.approval', version: 1, schema: obj({ allowed: bool() }) });
 export const approvalKey = 'decision';
+export const localToolNames = new Set(['read', 'write', 'edit', 'bash']);
 const demoUrl = 'https://sqlite.org/wal.html';
 
 function result(text: string) {
@@ -204,11 +206,25 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
     },
   });
 
+  const proposeMail = defineTool({
+    name: 'propose_email', replay: 'safe', executionMode: 'sequential',
+    description: 'Save a new plain-text email draft for human review when explicitly requested. Use the exact recipient addresses confirmed by the user. This tool never sends email. Tell the user where to review the saved draft.',
+    parameters: obj({ to: arr(str()), subject: str(), body: str() }),
+    async execute(args, api) {
+      const run = currentRun(api.conversationId);
+      if (run.trigger !== 'manual' || run.scheduleId !== null || store.subagentForRun(run.id)) {
+        throw new HttpError(403, '只有用户发起的主对话可以提交邮件草稿。');
+      }
+      return result(store.toolReceipt(api.taskId) ?? store.proposeMail(run, api.taskId, google.mailSender(), mailContent.parse(args)));
+    },
+  });
+
   return defineExtension({
     name: 'halo',
-    tools: [subagentTool(store, currentRun), search, read, readAttachment, analyzePdf, report, githubRead, gmailRead, calendarRead, reuse, remember, updateMemory, forgetMemory],
+    tools: [subagentTool(store, currentRun), search, read, readAttachment, analyzePdf, report, githubRead, gmailRead, calendarRead, reuse, remember, updateMemory, forgetMemory, proposeMail],
     hooks: [hook(ToolTask, {
       beforeTool(call, api) {
+        if (localToolNames.has(call.name) && google.protectsSendCredentials()) return { block: '此实例需保护 Gmail 发信授权，本地文件和命令工具已停用。' };
         if (store.toolReceipt(api.taskId) !== undefined) return undefined;
         const run = currentRun(api.conversationId);
         if (store.subagentForRun(run.id) && !childToolNames.has(call.name)) return { block: '子代理无权执行此工具。' };

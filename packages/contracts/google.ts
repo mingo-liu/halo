@@ -1,13 +1,23 @@
 import { z } from 'zod';
 
-export const googleService = z.enum(['gmail', 'calendar']);
+export const googleService = z.enum(['gmail', 'calendar', 'gmailSend']);
 export type GoogleService = z.infer<typeof googleService>;
+export const gmailPermission = z.enum(['gmail', 'gmailSend']);
+export type GmailPermission = z.infer<typeof gmailPermission>;
+export const googleAuthorizationRequest = z.union([
+  z.object({ service: googleService }).strict(),
+  z.object({ service: z.literal('gmail'), granular: z.literal(true) }).strict(),
+  z.object({ gmailPermissions: gmailPermission.array().min(1).max(2).refine((items) => new Set(items).size === items.length) }).strict(),
+]);
+export type GoogleAuthorizationRequest = z.infer<typeof googleAuthorizationRequest>;
 export const googleConnection = z.discriminatedUnion('status', [
   z.object({ status: z.literal('disconnected') }),
   z.object({ status: z.enum(['connected', 'error']), email: z.email(), checkedAt: z.number(), message: z.string() }),
 ]);
 export const googleConnections = z.object({
   configured: z.boolean(), authorized: z.boolean(), gmail: googleConnection, calendar: googleConnection,
+  gmailSend: googleConnection.optional(),
+  mailApprovalAvailable: z.boolean().optional(),
 });
 export type GoogleConnections = z.infer<typeof googleConnections>;
 export const googleOAuthState = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
