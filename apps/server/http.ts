@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { rm } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import fastify from 'fastify';
 import type { FastifyInstance } from 'fastify';
@@ -24,7 +23,7 @@ import { googleCallbackPath } from './connectors/google/google-oauth.ts';
 import { googleAuthorizationRequest, googleOAuthState, googleService } from '../../packages/contracts/google.ts';
 import { mailDecision, mailDraft, mailEdit } from '../../packages/contracts/mail.ts';
 import { MAX_MEMORY_IMPORT_BYTES, memoryArchive, memoryImport } from '../../packages/contracts/data.ts';
-import { restoreWorkspace, stageWorkspace, WorkspaceRecoveryError } from './storage/data-files.ts';
+import { commitWorkspace, recoverWorkspace, stageWorkspace } from './storage/data-files.ts';
 import { workspaceFileName, workspaceFileUpdate } from '../../packages/contracts/workspace.ts';
 import { contentHash, memoryEntries, readWorkspaceFile, replaceWorkspaceFile, workspaceDirectory } from './agent/workspace-memory.ts';
 import { modelUpdate } from '../../packages/contracts/model.ts';
@@ -37,6 +36,7 @@ const manualInput = z.object({ prompt, key: id, files: uploadFile.array().max(MA
 const keyed = z.object({ key: id });
 const scheduleParams = z.object({ scheduleId: id });
 const empty = { ok: true };
+const resetCleanupFailed = '新工作台已启动，但旧数据清理失败，请检查数据目录中的 .reset- 文件夹。';
 
 export async function createServer(config: Config, options: { logger?: boolean; onFatal?: (server: FastifyInstance) => void } = {}) {
   mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
@@ -46,6 +46,11 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   let runtime: AgentRuntime;
   let github: GitHubConnector;
   let google: GoogleConnector;
+  let cleanupPending = false;
+  function reportResetCleanup(error: unknown) {
+    cleanupPending = true;
+    server.log.warn({ err: error, directory: config.dataDir }, 'Could not remove staged Halo reset files');
+  }
   async function openWorkspace() {
     const nextStore = new Store(join(config.dataDir, 'app.sqlite'));
     try {
@@ -64,6 +69,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     }
   }
   try {
+    await recoverWorkspace(config.dataDir, { onCleanupError: reportResetCleanup });
     ({ store, runtime, github, google } = await openWorkspace());
   } catch (error) {
     release();
@@ -73,10 +79,16 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   const streams = new Set<() => void>();
   const mutations = new Set<string>();
   let maintenance = false;
+  let resetting = false;
+  let workspaceOpen = true;
+  async function closeWorkspace(opened: { runtime: AgentRuntime; store: Store }) {
+    try { await opened.runtime.close(); }
+    finally { opened.store.close(); }
+  }
   server.addHook('preClose', async () => { for (const stop of streams) stop(); });
   server.addHook('onClose', async () => {
-    try { await runtime.close(); }
-    finally { try { store.close(); } finally { release(); } }
+    try { if (workspaceOpen) await closeWorkspace({ runtime, store }); }
+    finally { release(); }
   });
 
   server.setErrorHandler((error, request, reply) => {
@@ -143,7 +155,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     maintenance = false;
     runtime.resumeAdmission();
   }
-  server.get('/health', async (_request, reply) => healthy ? empty : reply.code(503).send({ ok: false }));
+  server.get('/health', async (_request, reply) => healthy && !resetting ? empty : reply.code(503).send({ ok: false }));
   server.get('/api/config', async () => ({ demo: config.demo }));
   registerModelRoutes(server, () => runtime.modelService);
   server.get('/api/model', async () => runtime.modelService.info());
@@ -509,45 +521,60 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   server.post('/api/data/reset', async (request) => {
     z.object({ confirmation: z.literal('重置 Halo') }).strict().parse(request.body);
     await beginMaintenance();
-    let staged: string | undefined;
-    let replacement: Awaited<ReturnType<typeof openWorkspace>> | undefined;
+    resetting = true;
+    function failReset(error: unknown): never {
+      healthy = false;
+      server.log.error({ err: error, directory: config.dataDir }, 'Halo reset recovery failed');
+      options.onFatal?.(server);
+      throw new HttpError(503, '重置文件恢复失败，服务已停止接收数据操作，请检查数据目录中的 .reset- 文件夹。');
+    }
     try {
+      if (cleanupPending) {
+        try { await recoverWorkspace(config.dataDir); cleanupPending = false; }
+        catch (error) {
+          reportResetCleanup(error);
+          throw new HttpError(500, resetCleanupFailed);
+        }
+      }
+      for (const stop of streams) stop();
+      workspaceOpen = false;
+      try { await closeWorkspace({ runtime, store }); }
+      catch (error) { failReset(error); }
+      let replacement: Awaited<ReturnType<typeof openWorkspace>> | undefined;
       try {
-        try { await runtime.close(); } finally { store.close(); }
-        staged = await stageWorkspace(config.dataDir);
+        const staged = await stageWorkspace(config.dataDir);
         replacement = await openWorkspace();
         await replacement.runtime.pauseAdmission();
         await replacement.runtime.start();
+        await commitWorkspace(config.dataDir, staged);
       } catch (error) {
-        if (error instanceof WorkspaceRecoveryError) {
-          healthy = false;
-          server.log.error(error.message);
-          options.onFatal?.(server);
-          throw new HttpError(503, '重置文件恢复失败，服务已停止接收数据操作，请检查数据目录中的 .reset- 文件夹。');
-        }
-        if (replacement) { try { await replacement.runtime.close(); } finally { replacement.store.close(); } }
+        let recovery: Awaited<ReturnType<typeof recoverWorkspace>>;
         try {
-          if (staged) await restoreWorkspace(config.dataDir, staged);
+          if (replacement) await closeWorkspace(replacement);
+          recovery = await recoverWorkspace(config.dataDir, { requireWorkspace: true, onCleanupError: reportResetCleanup });
           ({ store, runtime, github, google } = await openWorkspace());
+          workspaceOpen = true;
           await runtime.pauseAdmission();
           await runtime.start();
           watchRuntime(runtime);
-        } catch {
-          healthy = false;
-          options.onFatal?.(server);
-          throw new HttpError(503, '重置和恢复启动失败，服务已停止接收数据操作，请检查服务日志和数据目录。');
+        } catch (cause) { failReset(cause); }
+        if (recovery === 'committed') {
+          if (cleanupPending) throw new HttpError(500, resetCleanupFailed);
+          return empty;
         }
         server.log.error({ errorType: error instanceof Error ? error.name : 'unknown' }, 'Workspace reset rolled back');
         throw new HttpError(500, '重置失败，原工作台已恢复。');
       }
       ({ store, runtime, github, google } = replacement);
+      workspaceOpen = true;
       watchRuntime(runtime);
-      if (staged) {
-        try { await rm(staged, { recursive: true }); }
-        catch { throw new HttpError(500, '新工作台已启动，但旧数据清理失败，请检查数据目录中的 .reset- 文件夹。'); }
+      try { await recoverWorkspace(config.dataDir); }
+      catch (error) {
+        reportResetCleanup(error);
+        throw new HttpError(500, resetCleanupFailed);
       }
       return empty;
-    } finally { endMaintenance(); }
+    } finally { resetting = false; endMaintenance(); }
   });
 
   if (existsSync(join(clientDirectory, 'index.html'))) {

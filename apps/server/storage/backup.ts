@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { acquireDataLock } from './data-lock.ts';
+import { recoverWorkspace } from './data-files.ts';
 import { MailDrafts } from './mail-drafts.ts';
 
 const data = resolve(process.env.HALO_DATA_DIR ?? 'data');
@@ -12,6 +13,7 @@ const workspace = join(homedir(), '.halo', 'workspace');
 const release = acquireDataLock(data);
 let working: string | undefined;
 try {
+  await recoverWorkspace(data);
   await mkdir(destination, { recursive: true, mode: 0o700 });
   working = await mkdtemp(join(destination, '.halo-'));
   for (const name of ['app.sqlite', 'pi.sqlite']) {

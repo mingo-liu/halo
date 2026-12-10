@@ -175,11 +175,17 @@ test('a reset startup failure restores original data and returns a failure inste
     await server.inject({ method: 'POST', url: '/api/data/memory', headers, payload: { key: randomUUID(), memory } });
     const originalOpen = AgentRuntime.open;
     let fail = true;
+    let resettingHealth: number | undefined;
     t.mock.method(AgentRuntime, 'open', async (...args: Parameters<typeof AgentRuntime.open>) => {
-      if (fail) { fail = false; throw new Error('Fixture startup failure'); }
+      if (fail) {
+        fail = false;
+        resettingHealth = (await server.inject({ url: '/health' })).statusCode;
+        throw new Error('Fixture startup failure');
+      }
       return originalOpen(...args);
     });
     const result = await server.inject({ method: 'POST', url: '/api/data/reset', headers, payload: { confirmation: '重置 Halo' } });
+    assert.equal(resettingHealth, 503);
     assert.equal(result.statusCode, 500);
     assert.match(result.body, /原工作台已恢复/);
     assert.equal((await server.inject({ url: '/health' })).statusCode, 200);

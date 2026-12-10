@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { stageWorkspace } from '../apps/server/storage/data-files.ts';
 
 const execute = promisify(execFile);
 const backupScript = fileURLToPath(new URL('../apps/server/storage/backup.ts', import.meta.url));
@@ -59,6 +60,23 @@ test('older instances without a workspace can still be backed up', async () => {
   try {
     const { stdout } = await execute(process.execPath, [backupScript, join(state.directory, 'backups')], { env: state.env });
     assert.deepEqual((await readdir(stdout.trim())).sort(), ['app.sqlite', 'pi.sqlite']);
+  } finally { await rm(state.directory, { recursive: true, force: true }); }
+});
+
+test('backup recovers an interrupted reset before reading either database', async () => {
+  const state = await fixture();
+  try {
+    await stageWorkspace(state.data);
+    const replacement = new DatabaseSync(join(state.data, 'app.sqlite'));
+    try { replacement.exec('CREATE TABLE incomplete_reset (value TEXT)'); }
+    finally { replacement.close(); }
+
+    const { stdout } = await execute(process.execPath, [backupScript, join(state.directory, 'backups')], { env: state.env });
+    for (const name of ['app.sqlite', 'pi.sqlite']) {
+      const db = new DatabaseSync(join(stdout.trim(), name), { readOnly: true });
+      try { assert.equal(db.prepare('SELECT value FROM marker').get()?.value, 'PERSISTED_DB_MARKER'); }
+      finally { db.close(); }
+    }
   } finally { await rm(state.directory, { recursive: true, force: true }); }
 });
 

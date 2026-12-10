@@ -220,6 +220,8 @@ npm run backup -- ./backups
 
 Each snapshot includes `app.sqlite`, `pi.sqlite`, the connection key `connector.key` if present, and `workspace/` if present. Back up deployment configuration such as `.env`, files outside the workspace, and external files targeted by symbolic links separately. Web data exports do not replace full backups.
 
+If a workspace reset is interrupted before it commits, the next startup or backup command restores the previous databases and connection key together. After the reset commits, Halo keeps the new workspace and finishes cleaning up the staged files. If the reset record is invalid or a `.reset-*` directory has no matching record, Halo preserves the files and reports their location for manual recovery.
+
 Stop the service before restoring both databases, the connection key, and the workspace from the same snapshot. **Do not run `docker compose down -v`; it deletes data volumes.** See [DEPLOYMENT.md](DEPLOYMENT.md) for container backup and recovery procedures.
 
 ## Development
