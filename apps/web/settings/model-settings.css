@@ -12,9 +12,11 @@
 .model-text-button:hover:not(:disabled) { text-decoration: underline; }
 .provider-picker { display: grid; gap: .6rem; }
 .provider-filters { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); gap: .75rem; }
-.provider-filters > *, .provider-field { display: grid; gap: .35rem; min-width: 0; }
+.provider-filters > *, .provider-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: .35rem; min-width: 0; }
 .model-settings :is(.provider-field, .provider-filters) label { font-size: .8rem; font-weight: 500; }
-.model-settings input:not([type=radio], [type=checkbox]), .model-settings select, .model-settings textarea { width: 100%; min-width: 0; min-height: 2.75rem; box-sizing: border-box; font: inherit; font-size: max(1rem, 1em); padding: .6rem .75rem; border: 1px solid var(--control-line); border-radius: .5rem; color: inherit; background: var(--surface); }
+.model-settings input:not([type=radio], [type=checkbox]), .model-settings select, .model-settings textarea { min-width: 0; min-height: 2.75rem; box-sizing: border-box; font: inherit; font-size: max(1rem, 1em); padding: .6rem .75rem; border: 1px solid var(--control-line); border-radius: .5rem; color: inherit; background: var(--surface); }
+.model-settings input:not([type=radio], [type=checkbox]), .model-settings textarea { width: 100%; }
+.model-settings select { inline-size: max-content; max-inline-size: 100%; justify-self: start; }
 .model-settings input:user-invalid, .model-settings textarea:user-invalid { border-color: #b4443e; }
 .model-settings :is(input, select, textarea, button, a, summary):focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 .model-settings fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: .8rem; min-width: 0; }
@@ -53,7 +55,7 @@
 .provider-feedback p:empty { display: none; }
 .custom-provider { padding: 1rem; }
 .custom-provider h3 { margin: 0 0 .85rem; }
-.custom-provider label { display: grid; gap: .35rem; }
+.custom-provider label { display: grid; grid-template-columns: minmax(0, 1fr); gap: .35rem; }
 .custom-provider .provider-checkbox { display: flex; gap: .5rem; align-items: center; }
 .custom-provider .provider-form-actions .button { min-width: 7rem; min-height: 2.75rem; border-color: var(--accent); }
 .custom-provider .provider-form-actions .secondary { color: var(--link); }

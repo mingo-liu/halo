@@ -616,7 +616,9 @@ html:has(.workspace), .sidebar-history, .main-content { scrollbar-width: none; }
 .settings-card + .settings-card { margin-top: .75rem; }
 .settings-row { display: flex; align-items: center; justify-content: space-between; gap: .75rem; min-height: 3rem; padding: .45rem .85rem; font-size: .95rem; }
 .settings-row + .settings-row { border-top: 1px solid color-mix(in srgb, var(--ink) 7%, transparent); }
-.settings-row > :is(input, textarea, select) { width: 64%; min-width: 0; min-height: 2rem; padding: .3rem; border: 0; border-radius: .35rem; background: transparent; font-size: .9rem; }
+.settings-row > :is(input, textarea, select) { min-width: 0; min-height: 2rem; padding: .3rem; border: 0; border-radius: .35rem; background: transparent; font-size: .9rem; }
+.settings-row > :is(input, textarea) { width: 64%; }
+.settings-row > select { inline-size: max-content; max-inline-size: 64%; }
 .settings-row > input, .settings-row > select { text-align: end; }
 .settings-textarea { align-items: flex-start; }
 .settings-textarea > textarea { resize: vertical; min-height: 2.5rem; max-height: 8rem; }
@@ -687,7 +689,9 @@ html:has(.workspace), .sidebar-history, .main-content { scrollbar-width: none; }
   .settings-header h2 { font-size: 1.2rem; }
   .settings-scroll { padding: 0 1rem 1rem; }
   .settings-row { gap: .5rem; padding: .45rem .75rem; font-size: .85rem; }
-  .settings-row > :is(input, textarea, select) { width: 59%; font-size: .85rem; }
+  .settings-row > :is(input, textarea, select) { font-size: .85rem; }
+  .settings-row > :is(input, textarea) { width: 59%; }
+  .settings-row > select { max-inline-size: 59%; }
   .settings-mode-icon { width: 2rem; height: 2rem; }
   .settings-colors { gap: .55rem; }
   .settings-color { width: 1.6rem; height: 1.6rem; }
