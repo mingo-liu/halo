@@ -477,8 +477,13 @@ test('email sends only the approved version, persists receipts, and never repeat
   const sent: string[] = [];
   let dropResponse = false;
   let grantSend = false;
-  let sendAuthorized = false;
   let reviewCookies: Record<string, string> = {};
+  const codingPrompt = '在沙箱内验证 Gmail 发信与本地编码工具共存';
+  const codingTools = ['bash', 'edit', 'read', 'write'];
+  const credentialFiles = [join(directory, 'connector.key'), join(directory, 'app.sqlite')];
+  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+  let localHealthUrl = '';
+  let offeredCodingTools: string[] = [];
   provider(t, (url, options) => {
     if (url.pathname === '/token' && grantSend) return Response.json({ ...token, scope: [...scopes, ...googleScopes.gmailSend].join(' ') });
     if (!url.pathname.endsWith('/messages/send')) return undefined;
@@ -494,16 +499,28 @@ test('email sends only the approved version, persists receipts, and never repeat
     const input = z.object({ messages: z.object({ role: z.string() }).array(), tools: z.array(z.object({ function: z.object({ name: z.string() }) })).optional() }).parse(JSON.parse(text));
     const name = input.tools?.map((tool) => tool.function.name) ?? [];
     assert.ok(name.includes('propose_email'));
-    assert.equal(name.some((value) => ['bash', 'write', 'read', 'edit'].includes(value)), !sendAuthorized);
     for (const secret of Object.values(reviewCookies)) assert.ok(!text.includes(secret));
-    const finished = input.messages.some((item) => item.role === 'tool');
-    const delta = finished ? { role: 'assistant', content: '请审阅草稿。' } : {
-      role: 'assistant', tool_calls: [{ index: 0, id: 'mail-call', type: 'function',
-        function: { name: 'propose_email', arguments: JSON.stringify(content) } }],
-    };
+    const toolResults = input.messages.filter((item) => item.role === 'tool').length;
+    const coding = text.includes(codingPrompt);
+    if (coding) offeredCodingTools = name.filter((tool) => codingTools.includes(tool)).sort();
+    const codingSteps = [
+      { name: 'write', arguments: { path: 'gmail-srt.txt', content: 'workspace file' } },
+      { name: 'edit', arguments: { path: 'gmail-srt.txt', edits: [{ oldText: 'workspace file', newText: 'edited workspace file' }] } },
+      { name: 'read', arguments: { path: 'gmail-srt.txt' } },
+      ...credentialFiles.map((path) => ({ name: 'read', arguments: { path } })),
+      { name: 'bash', arguments: { command: [
+        ...credentialFiles.map((path) => `if cat ${quote(path)} >/dev/null 2>&1; then exit 31; fi`),
+        `if curl --noproxy '*' --max-time 3 -fsS ${quote(localHealthUrl)}; then exit 32; else test "$?" -eq 7; fi`,
+      ].join('\n') } },
+    ];
+    const step = coding ? codingSteps[toolResults] : toolResults === 0 ? { name: 'propose_email', arguments: content } : undefined;
+    const delta = step && name.includes(step.name) ? {
+      role: 'assistant', tool_calls: [{ index: 0, id: coding ? `coding-${toolResults}` : 'mail-call', type: 'function',
+        function: { name: step.name, arguments: JSON.stringify(step.arguments) } }],
+    } : { role: 'assistant', content: '检查完成。' };
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     response.end('data: ' + JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture',
-      choices: [{ index: 0, delta, finish_reason: finished ? 'stop' : 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n');
+      choices: [{ index: 0, delta, finish_reason: 'tool_calls' in delta ? 'tool_calls' : 'stop' }] }) + '\n\ndata: [DONE]\n\n');
   });
   model.listen(0, '127.0.0.1');
   await once(model, 'listening');
@@ -541,11 +558,14 @@ test('email sends only the approved version, persists receipts, and never repeat
     }
     assert.fail(`Expected draft ${runId} to reach ${state}`);
   }
-  async function propose(prompt: string) {
+  async function submit(prompt: string) {
     const item = thread.parse((await server.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: prompt } })).json());
     const response = await server.inject({ method: 'POST', url: `/api/threads/${item.id}/runs`, headers, payload: { key: randomUUID(), prompt } });
     assert.equal(response.statusCode, 202, response.body);
-    const task = run.parse(response.json());
+    return run.parse(response.json());
+  }
+  async function propose(prompt: string) {
+    const task = await submit(prompt);
     const draft = await waitFor(task.id, 'pending');
     for (let attempt = 0; attempt < 160; attempt++) {
       const view = runView.parse((await server.inject(`/api/runs/${task.id}`)).json());
@@ -570,12 +590,30 @@ test('email sends only the approved version, persists receipts, and never repeat
     assert.deepEqual(reviewCookies, {});
     grantSend = true;
     assert.equal(await authorize(gmailSelection, gmailScopes), 'connected');
-    sendAuthorized = true;
     const connection = googleConnections.parse((await server.inject('/api/connectors/google')).json());
     assert.equal(connection.gmail.status, 'connected');
     assert.equal(connection.gmailSend?.status, 'connected');
     assert.equal(mailDraftList.parse((await server.inject('/api/mail-drafts')).json()).reviewEnabled, false);
     assert.equal(mailDraftList.parse((await server.inject({ url: '/api/mail-drafts', cookies: reviewCookies })).json()).reviewEnabled, true);
+
+    localHealthUrl = await server.listen({ host: '127.0.0.1', port: 0 }) + '/health';
+    assert.equal((await fetch(localHealthUrl)).status, 200);
+    for (const path of credentialFiles) assert.ok((await stat(path)).size > 0);
+    const codingTask = await submit(codingPrompt);
+    const events = await server.inject(`/api/runs/${codingTask.id}/events`);
+    const lastEvent = events.body.split('\n').findLast((line) => line.startsWith('data: '));
+    assert.ok(lastEvent);
+    const coding = runView.parse(JSON.parse(lastEvent.slice(6)));
+    assert.equal(coding.run.status, 'succeeded', JSON.stringify({ error: coding.run.error, items: coding.items }));
+    assert.deepEqual(offeredCodingTools, codingTools);
+    assert.deepEqual(coding.accessRequests, []);
+    const codingItems = coding.items.filter((item) => item.kind === 'tool');
+    assert.deepEqual(codingItems.map(({ name, state }) => [name, state]), [
+      ['write', 'done'], ['edit', 'done'], ['read', 'done'], ['read', 'error'], ['read', 'error'], ['bash', 'done'],
+    ]);
+    assert.match(codingItems[2]?.text ?? '', /edited workspace file/);
+    assert.equal(await readFile(join(directory, '.halo', 'workspace', 'gmail-srt.txt'), 'utf8'), 'edited workspace file');
+    assert.match(codingItems.at(-1)?.text ?? '', /curl: \(7\)/);
 
     assert.equal(first.from, identity.email);
     assert.deepEqual(first.to, content.to);

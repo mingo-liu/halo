@@ -53,11 +53,22 @@ async function fixture(t: TestContext, handle: (body: z.infer<typeof modelInput>
   await once(model, 'listening');
   const address = model.address();
   assert.ok(address && typeof address === 'object');
-  const dataDir = await mkdtemp(join(tmpdir(), 'halo-execution-'));
+  const directory = await mkdtemp(join(tmpdir(), 'halo-execution-'));
+  const previousHome = process.env.HOME;
+  process.env.HOME = directory;
+  const dataDir = join(directory, 'data');
+  const workspace = join(directory, '.halo', 'workspace');
   const config = readConfig({ HALO_DATA_DIR: dataDir, HALO_MAX_ACTIVE_RUNS: '1' });
-  const state = { app: await createServer(config), config, dataDir, requests: () => count };
+  const state = { app: await createServer(config), config, dataDir, workspace, requests: () => count };
   await configureModel(state.app, { model: 'retry-model', api: 'chat-completions', apiKey: 'fixture-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
-  t.after(async () => { await state.app.close(); model.close(); model.closeAllConnections(); await rm(dataDir, { recursive: true, force: true }); });
+  t.after(async () => {
+    await state.app.close();
+    model.close();
+    model.closeAllConnections();
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    await rm(directory, { recursive: true, force: true });
+  });
   return state;
 }
 async function submit(state: Awaited<ReturnType<typeof fixture>>, prompt = '完成测试任务', threadId?: string) {
@@ -276,10 +287,9 @@ test('automatic recovery reuses a completed operation by ID and blocks a fresh d
 });
 
 test('a model failure after a shell side effect never automatically reruns the command', { timeout: 15_000 }, async (t) => {
-  let path = '';
   const state = await fixture(t, (_body, response, index) => index === 0
-    ? call(response, 'bash', { command: `printf x >> '${path}'` }) : fail(response));
-  path = join(state.dataDir, 'side-effect.txt');
+    ? call(response, 'bash', { command: 'printf x >> side-effect.txt' }) : fail(response));
+  const path = join(state.workspace, 'side-effect.txt');
   const original = await submit(state);
   const done = await waitFor(state, original.id, (view) => isTerminal(view.run.status));
   assert.equal(done.run.status, 'failed');
@@ -290,30 +300,25 @@ test('a model failure after a shell side effect never automatically reruns the c
 });
 
 test('SIGKILL during a shell write recovers as uncertain and never repeats the side effect', { timeout: 15_000 }, async (t) => {
-  let path = '';
-  let pidPath = '';
   const state = await fixture(t, (_body, response, index) => index === 0
-    ? call(response, 'bash', { command: `printf x >> '${path}'; echo $$ > '${pidPath}'; sleep 60` })
+    ? call(response, 'bash', { command: 'printf x >> crash-effect.txt; sleep 5' })
     : answer(response, '命令中断，请核实执行结果'));
-  path = join(state.dataDir, 'crash-effect.txt');
-  pidPath = join(state.dataDir, 'shell.pid');
+  const path = join(state.workspace, 'crash-effect.txt');
   assert.ok(!state.config.demo);
   await state.app.close();
   const worker = fork(fileURLToPath(new URL('./fixtures/replay-worker.ts', import.meta.url)), [state.dataDir], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
   const ended = once(worker, 'exit');
-  let shellPid: number | undefined;
   try {
     const [message] = await once(worker, 'message', { signal: AbortSignal.timeout(5000) });
     const { runId } = z.object({ runId: z.uuid() }).parse(message);
-    for (let count = 0; count < 160; count++) {
-      try { shellPid = z.coerce.number().int().positive().parse((await readFile(pidPath, 'utf8')).trim()); break; }
+    let sideEffect = '';
+    for (let count = 0; count < 160 && !sideEffect; count++) {
+      try { sideEffect = await readFile(path, 'utf8'); }
       catch { await setTimeout(25); }
     }
-    assert.ok(shellPid, 'The external side effect must start before SIGKILL');
-    assert.equal(await readFile(path, 'utf8'), 'x');
+    assert.equal(sideEffect, 'x', 'The side effect must start before SIGKILL');
     worker.kill('SIGKILL');
     await ended;
-    process.kill(-shellPid, 'SIGKILL'); shellPid = undefined;
     state.app = await createServer(state.config);
     const done = await waitFor(state, runId, (view) => isTerminal(view.run.status));
     assert.equal(done.run.status, 'failed');
@@ -324,7 +329,6 @@ test('SIGKILL during a shell write recovers as uncertain and never repeats the s
   } finally {
     if (worker.exitCode === null && worker.signalCode === null) worker.kill('SIGKILL');
     await ended;
-    if (shellPid) { try { process.kill(-shellPid, 'SIGKILL'); } catch { /* Already exited. */ } }
   }
 });
 

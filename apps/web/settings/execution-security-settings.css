@@ -1,0 +1,26 @@
+.execution-mode-help { padding: 0 .85rem .85rem; }
+.execution-mode-help > p { margin: 0; }
+.execution-mode-help > p + p { margin-top: .5rem; }
+
+@media (max-width: 700px) {
+  .execution-mode-help { padding-inline: .75rem; }
+}
+
+.execution-security-details .settings-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  align-items: baseline;
+  align-content: center;
+}
+
+.execution-security-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  text-align: end;
+}
+
+.execution-security-details ul {
+  margin-block: .35rem 0;
+  padding-inline-start: 0;
+  list-style-position: inside;
+}

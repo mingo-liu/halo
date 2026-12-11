@@ -1,5 +1,5 @@
 import { t } from '../i18n/index.ts';
-import { Database, FileText, PanelsTopLeft, Plug, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
+import { Database, FileText, PanelsTopLeft, Plug, Shield, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { preferences } from '../../../packages/contracts/index.ts';
 import type { AccessRequest, Preferences } from '../../../packages/contracts/index.ts';
@@ -11,19 +11,21 @@ import { GoogleSettings } from './google-settings.tsx';
 import { PermissionSettings } from './permission-settings.tsx';
 import type { PermissionSettingsHandle } from './permission-settings.tsx';
 import { DataSettings } from './data-settings.tsx';
+import { ExecutionSecuritySettings } from './execution-security-settings.tsx';
 import { Notice } from '../shared/ui.tsx';
 import { WorkspaceSettings } from './workspace-settings.tsx';
 import type { WorkspaceSettingsHandle } from './workspace-settings.tsx';
 import type { WorkspaceFileName } from '../../../packages/contracts/workspace.ts';
 import { ModelSettings } from './model-settings.tsx';
 
-export type SettingsSection = 'general' | 'models' | 'workspace' | 'connectors' | 'permissions' | 'data';
+export type SettingsSection = 'general' | 'models' | 'workspace' | 'connectors' | 'permissions' | 'execution-security' | 'data';
 const sections = [
   { id: 'general', label: '常规', icon: PanelsTopLeft },
   { id: 'models', label: '模型与提供商', icon: SlidersHorizontal },
   { id: 'workspace', label: '人格与记忆', icon: FileText },
   { id: 'connectors', label: '第三方连接', icon: Plug },
   { id: 'permissions', label: '权限中心', icon: ShieldCheck },
+  { id: 'execution-security', label: '执行安全', icon: Shield },
   { id: 'data', label: '数据管理', icon: Database },
 ] satisfies { id: SettingsSection; label: string; icon: typeof PanelsTopLeft }[];
 
@@ -124,6 +126,7 @@ export function SettingsDialog({ value, requests, loaded, loadError, initialSect
             <div id="settings-models" hidden={section !== 'models'}>{section === 'models' && <ModelSettings />}</div>
             <div id="settings-workspace" hidden={section !== 'workspace'}><WorkspaceSettings ref={workspaceSettings} onUnsavedChange={onUnsavedChange} expandedFile={expandedFile} onExpandedChange={(name) => { setExpandedFile(name); content.current?.scrollTo(0, 0); }} /></div>
             <div id="settings-permissions" hidden={section !== 'permissions'}><PermissionSettings ref={permissionSettings} requests={requests} refresh={refresh} onUnsavedChange={setPermissionsDirty} /></div>
+            <div id="settings-execution-security" hidden={section !== 'execution-security'}>{section === 'execution-security' && <ExecutionSecuritySettings />}</div>
             <div id="settings-data" hidden={section !== 'data'}><DataSettings refresh={refresh} /></div>
           </>}
         </div>

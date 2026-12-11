@@ -4,6 +4,7 @@ services:
     restart: unless-stopped
     environment:
       HALO_DEMO: ${HALO_DEMO:-0}
+      HALO_SANDBOX_CONFIG: ${HALO_SANDBOX_CONFIG:-}
       HALO_ORIGIN: https://${HALO_DOMAIN:-halo.localhost}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}

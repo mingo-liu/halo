@@ -18,6 +18,7 @@ export function AccessRequestCard({ item, refresh }: { item: AccessRequest; refr
   const [mail, setMail] = useState<{ requestId: string; metadata: GmailMessageMetadata }>();
   const current = item.status === 'pending' && local ? local : item;
   const pending = current.status === 'pending';
+  const actionApproval = item.group === 'sandbox' || item.group === 'pdf';
   const messageId = gmailMessageId(item);
   const metadata = mail?.requestId === item.id ? mail.metadata : undefined;
   const summary = accessRequestSummary(item);
@@ -47,15 +48,15 @@ export function AccessRequestCard({ item, refresh }: { item: AccessRequest; refr
       {metadata.subject && <div><dt>{t('主题')}</dt><dd>{metadata.subject}</dd></div>}
       {metadata.from && <div><dt>{t('发件人')}</dt><dd>{metadata.from}</dd></div>}
     </dl>}
-    {pending && <p className="muted">{item.group === 'web' ? t('仅限本次读取') : t('仅限本次读取 · 内容将交给当前模型处理')}</p>}
-    <details className="approval-details">
+    {pending && !actionApproval && <p className="muted">{item.group === 'web' ? t('仅限本次读取') : t('仅限本次读取 · 内容将交给当前模型处理')}</p>}
+    <details className="approval-details" open={actionApproval || undefined}>
       <summary>{t('详情')}</summary>
       <p className="muted">{t('截止 {expires} · 仅授权本次工具调用', { expires: dateText(item.expiresAt) })}</p>
       <pre className="preserve permission-scope">{item.scope}</pre>
-      {item.group !== 'web' && <p className="muted">{t('内容将交给当前模型处理')}</p>}
+      {item.group !== 'web' && item.group !== 'sandbox' && <p className="muted">{t('内容将交给当前模型处理')}</p>}
     </details>
     {pending && <div className="actions">
-      <button type="button" className="button primary" disabled={busy} onClick={() => void decide('approved')}>{t('允许读取')}</button>
+      <button type="button" className="button primary" disabled={busy} onClick={() => void decide('approved')}>{t(actionApproval ? '允许本次操作' : '允许读取')}</button>
       <button type="button" className="button secondary" disabled={busy} onClick={() => void decide('rejected')}>{t('拒绝')}</button>
     </div>}
     <Notice error={error} />

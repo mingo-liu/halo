@@ -1,10 +1,14 @@
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { z } from 'zod';
 import { githubCallbackPath, githubOAuthConfig } from './connectors/github/github-oauth.ts';
 import { googleCallbackPath, googleOAuthConfig } from './connectors/google/google-oauth.ts';
 
+import { sandboxSettings } from './agent/sandbox-policy.ts';
+
 const schema = z.object({
   HALO_DATA_DIR: z.string().default('data'),
+  HALO_SANDBOX_CONFIG: z.string().trim().optional(),
   HALO_HOST: z.string().default('127.0.0.1'),
   HALO_PORT: z.coerce.number().int().min(1).max(65535).default(8788),
   HALO_ORIGIN: z.url({ protocol: /^https?$/ }).transform((url) => new URL(url).origin).optional(),
@@ -27,7 +31,9 @@ export function readConfig(env: NodeJS.ProcessEnv) {
     clientId: value.GOOGLE_CLIENT_ID, clientSecret: value.GOOGLE_CLIENT_SECRET,
     callbackUrl: `${value.HALO_ORIGIN ?? `http://${value.HALO_HOST}:${value.HALO_PORT}`}${googleCallbackPath}`,
   }) : undefined;
+  const sandboxFile = value.HALO_SANDBOX_CONFIG ? resolve(value.HALO_SANDBOX_CONFIG) : undefined;
   const common = {
+    ...(sandboxFile ? { sandbox: sandboxSettings.parse(JSON.parse(readFileSync(sandboxFile, 'utf8'))), sandboxFile } : {}),
     ...(google ? { google } : {}),
     ...(github ? { github } : {}),
     dataDir: resolve(value.HALO_DATA_DIR),

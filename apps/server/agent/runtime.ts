@@ -4,28 +4,30 @@ import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/conte
 import { createModels } from '@earendil-works/pi-ai/models';
 import { createRegistry, defineDoc, Harness, UsageDoc } from '@earendil-works/pi-durable';
 import type {
-  ContextEdit, Conversation, ConversationId, ConversationView, EntryId, EntryRecord, SubmissionId, TaskId, UsageState, UserInput,
+  ContextEdit, Conversation, ConversationId, ConversationView, EntryId, EntryRecord, SubmissionId, TaskId, ToolRegistration, UsageState, UserInput,
 } from '@earendil-works/pi-durable';
 import type { AssistantMessage, ImageContent } from '@earendil-works/pi-ai';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { CodingTools, createBashTool } from '@earendil-works/pi-durable/tools';
+import { arr, num, obj, opt, str } from '@earendil-works/pi-schema';
 import { z } from 'zod';
 import { coreInstructions } from './instructions.ts';
 import { childReceipt, childToolNames, subagentDone } from './subagents.ts';
 import { attachment, executionAttempt, isTerminal, run, shellDetails } from '../../../packages/contracts/index.ts';
-import type { History, RunStatus, RunView, TimelineItem } from '../../../packages/contracts/index.ts';
+import type { ExecutionMode, ExecutionSecurity, History, RunStatus, RunView, TimelineItem } from '../../../packages/contracts/index.ts';
 import type { Config } from '../config.ts';
 import { ModelService } from '../models/service.ts';
 import { createDemoProvider } from '../models/demo.ts';
 import { HttpError, required } from '../errors.ts';
 import { deletePiHistory } from '../storage/pi-history.ts';
 import type { Store, StoredAttempt, StoredInput, StoredRun } from '../storage/store.ts';
-import { approvalKey, approvalSignal, haloTools, localToolNames } from './tools.ts';
+import { approvalKey, approvalSignal, haloTools } from './tools.ts';
 import type { GitHubConnector } from '../connectors/github/github.ts';
 import { GoogleConnector } from '../connectors/google/google.ts';
 import { dispatchMail } from '../connectors/google/gmail-send.ts';
 import { hasSideEffect, replayPolicy, transientFailure } from './execution-policy.ts';
+import { SrtExecutionEnv } from './srt-execution-env.ts';
+import { defaultSandboxSettings, SandboxPolicy } from './sandbox-policy.ts';
 import { initializeWorkspace, loadWorkspaceContext, memoryEntries, WorkspaceMemory, workspaceDirectory } from './workspace-memory.ts';
 
 const context = BACKGROUND_CONTEXT;
@@ -46,6 +48,32 @@ const liveShape = z.object({
 const textShape = z.object({ type: z.literal('text'), text: z.string() });
 const entered = z.object({ text: z.string(), attachments: attachment.array().optional(),
   input: z.object({ id: z.number(), after: z.number() }).optional() });
+
+function sandboxTool(tool: ToolRegistration, sandboxPolicy: (run: StoredRun) => SandboxPolicy, store: Store): ToolRegistration {
+  return {
+    ...tool, replay: replayPolicy(tool.name),
+    async execute(args, api, toolContext) {
+      const env = api.env;
+      if (!(env instanceof SrtExecutionEnv)) throw new Error('SRT is unavailable.');
+      try {
+        const run = required(store.activeByPiId(api.conversationId), '当前任务已经结束。');
+        const policy = sandboxPolicy(run);
+        const plan = policy.plan(tool.name, args);
+        if (plan.approval) {
+          const operation = store.operationForTask(api.taskId);
+          if (run.cancelRequested || store.isSuperseding(run) || !operation || operation.revision !== run.revision
+            || operation.runId !== run.id || operation.callId !== api.callId
+            || !store.claimAccess(api.taskId, 'sandbox', policy.digest(run, api.callId, tool.name, operation.arguments, plan.approval))) {
+            throw new HttpError(403, '本次沙箱授权无效或已被使用。');
+          }
+        }
+        if (tool.name === 'read') env.restrictWrites();
+        env.grant(plan.grant);
+        return await tool.execute(args, api, toolContext);
+      } finally { await env.cleanup(); }
+    },
+  };
+}
 
 // Pi persists positive integer record IDs. Each column stores only the ID kind received from its owning Pi API.
 function isPiId<T extends ConversationId | SubmissionId | TaskId | EntryId>(value: number | null): value is T {
@@ -137,6 +165,8 @@ type Completion = {
 
 export class AgentRuntime {
   readonly modelService: ModelService;
+  readonly #sandboxForMode: (mode: ExecutionMode) => SandboxPolicy;
+  readonly #sandboxAvailable: boolean;
   readonly #harness: Harness;
   readonly #store: Store;
   readonly #config: Config;
@@ -151,7 +181,7 @@ export class AgentRuntime {
   #stopping = false;
   #admissionPaused = false;
 
-  constructor(harness: Harness, store: Store, config: Config, report: (error: unknown, runId?: string) => void, onCompletion: (completion: Completion) => void, modelService: ModelService, google: GoogleConnector, registry: ReturnType<typeof createRegistry>) {
+  constructor(harness: Harness, store: Store, config: Config, report: (error: unknown, runId?: string) => void, onCompletion: (completion: Completion) => void, modelService: ModelService, google: GoogleConnector, registry: ReturnType<typeof createRegistry>, sandboxForMode: (mode: ExecutionMode) => SandboxPolicy, sandboxAvailable: boolean) {
     this.#harness = harness;
     this.#store = store;
     this.#config = config;
@@ -160,6 +190,8 @@ export class AgentRuntime {
     this.modelService = modelService;
     this.#google = google;
     this.#registry = registry;
+    this.#sandboxForMode = sandboxForMode;
+    this.#sandboxAvailable = sandboxAvailable;
   }
 
   static async open(store: Store, config: Config, log: {
@@ -169,23 +201,52 @@ export class AgentRuntime {
     const workspace = workspaceDirectory();
     await mkdir(workspace, { recursive: true });
     initializeWorkspace(workspace);
+    const settings = config.sandbox ?? defaultSandboxSettings;
+    const sandboxPolicies = new Map<ExecutionMode, SandboxPolicy>();
+    function sandboxForMode(mode: ExecutionMode) {
+      const existing = sandboxPolicies.get(mode);
+      if (existing) return existing;
+      const policy = new SandboxPolicy({ ...settings, mode }, workspace, config.dataDir, config.sandboxFile);
+      sandboxPolicies.set(mode, policy);
+      return policy;
+    }
+    sandboxForMode(store.getExecutionMode());
+    const sandboxPolicy = (run: StoredRun) => sandboxForMode(run.executionMode ?? settings.mode);
     new WorkspaceMemory(workspace, store).recover();
     const modelService = new ModelService(store, config);
     await modelService.restoreCatalogs();
     const registry = createRegistry();
-    registry.install(haloTools(store, config, github, google, modelService));
+    registry.install(haloTools(store, config, github, google, modelService, sandboxPolicy));
     const bash = createBashTool({
       async prepare(execution, api, context) {
         await api.details({ command: execution.command, cwd: execution.cwd }, context);
       },
     });
-    registry.install({ ...CodingTools, tools: CodingTools.tools?.map((tool) => ({ ...(tool.name === 'bash' ? bash : tool), replay: replayPolicy(tool.name) })) });
+    const sandboxBash = {
+      ...bash,
+      description: bash.description + ' In Manual mode, specify sandbox.writePaths for writes to files outside the workspace and sandbox.domains for Internet destinations. Grants apply to this invocation only.',
+      parameters: obj({
+        command: str({ description: 'Bash command to execute' }),
+        timeout: opt(num({ description: 'Timeout in seconds' })),
+        sandbox: opt(obj({
+          writePaths: opt(arr(str(), { description: 'Exact existing external files to write.' })),
+          domains: opt(arr(str(), { description: 'Hostnames with explicit port, such as registry.npmjs.org:443.' })),
+        })),
+      }, { open: true }),
+    };
+    const sandboxAvailable = await SrtExecutionEnv.verify(workspace, config.dataDir).then(() => true, (error: unknown) => {
+      log.report(error);
+      return false;
+    });
+    if (sandboxAvailable) {
+      registry.install({ ...CodingTools, tools: CodingTools.tools?.map((tool) => sandboxTool(tool.name === 'bash' ? sandboxBash : tool, sandboxPolicy, store)) });
+    }
     const storage = await openNodeSqliteStorage(join(config.dataDir, 'pi.sqlite'));
     const models = config.demo ? createModels() : modelService.models;
     if (config.demo) models.setProvider(createDemoProvider());
     const harness = await Harness.open(storage, {
       registry, models, identity: { attribution: null },
-      env: ({ cwd }) => new NodeExecutionEnv({ cwd: cwd ?? workspace }),
+      env: ({ cwd }) => sandboxAvailable ? new SrtExecutionEnv(cwd ?? workspace, workspace, config.dataDir, config.sandboxFile) : undefined,
       settings: {
         stream: { timeoutMs: 60_000, maxRetries: 0 },
         // Halo owns the durable retry budget; avoid multiplying it by Pi's model retries.
@@ -195,7 +256,19 @@ export class AgentRuntime {
       },
       onReport: (event) => log.report(event),
     }, context);
-    return new AgentRuntime(harness, store, config, log.report, log.completion, modelService, google, registry);
+    return new AgentRuntime(harness, store, config, log.report, log.completion, modelService, google, registry, sandboxForMode, sandboxAvailable);
+  }
+
+  get executionSecurity(): ExecutionSecurity {
+    const mode = this.#store.getExecutionMode();
+    const policy = this.#sandboxForMode(mode);
+    return { mode, srtAvailable: this.#sandboxAvailable, workspace: policy.workspace, networkDomains: policy.settings[mode].domains };
+  }
+
+  setExecutionMode(mode: ExecutionMode): ExecutionSecurity {
+    this.#sandboxForMode(mode);
+    this.#store.setExecutionMode(mode);
+    return this.executionSecurity;
   }
 
   get closed() { return this.#harness.closed; }
@@ -549,10 +622,9 @@ export class AgentRuntime {
     let entries: ReturnType<typeof memoryEntries> = [];
     try { entries = memoryEntries(workspace.memory); }
     catch { workspace.warnings.push('MEMORY.md: duplicate or invalid entry metadata; repair the file before editing.'); }
-    const protectedMail = this.#google.protectsSendCredentials();
     const available = this.#registry.snapshot().tools().map(({ tool }) => tool);
     const tools = child ? available.filter((tool) => childToolNames.has(tool.name)) : { remove: available.filter((tool) =>
-      (protectedMail && localToolNames.has(tool.name)) || (!privateTask && ['remember', 'update_memory', 'forget_memory', 'propose_email'].includes(tool.name))) };
+      !privateTask && ['remember', 'update_memory', 'forget_memory', 'propose_email'].includes(tool.name)) };
     const taskContext = {
       cwd,
       ...(child ? {

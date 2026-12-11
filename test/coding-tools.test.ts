@@ -2,7 +2,7 @@ import { configureModel } from './fixtures/model-settings.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer as createModelServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,12 +18,16 @@ import { createServer } from '../apps/server/http.ts';
 import { history, isTerminal, run, runView, thread } from '../packages/contracts/index.ts';
 
 test('built-in coding tools write, read, edit and execute local files, including after restart', { timeout: 20_000 }, async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'halo-coding-'));
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'halo-coding-')));
   const previousHome = process.env.HOME;
   process.env.HOME = dir;
   const workspace = join(dir, '.halo', 'workspace');
   const relativePath = 'output/bubble-sort.mjs';
   const path = join(workspace, relativePath);
+  const dataDir = join(dir, 'data');
+  const protectedFile = join(dataDir, 'sandbox-test-secret.txt');
+  const secret = randomUUID();
+  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
   const source = `function bubbleSort(values) {
   const result = [...values];
   for (let end = result.length - 1; end > 0; end -= 1) {
@@ -42,8 +46,12 @@ console.log(bubbleSort([3, 1, 2]).join(','));
     { name: 'read', arguments: { path } },
     { name: 'edit', arguments: { path: relativePath, edits: [{ oldText: '[3, 1, 2]', newText: '[5, 1, 4, 2, 8]' }] } },
     { name: 'bash', arguments: { command: `node '${relativePath.replaceAll("'", "'\\''")}'`, timeout: 5 } },
+    { name: 'read', arguments: { path: protectedFile } },
+    { name: 'bash', arguments: { command: `node ${quote(relativePath)} && (cat ${quote(protectedFile)} || true)`, timeout: 5 } },
   ];
+  const staleReply = '本次会话没有 write 或 bash 工具。';
   let executed = 0;
+  let saveInstructions = '';
   const fixture = createModelServer(async (request, response) => {
     let input = '';
     for await (const chunk of request) input += chunk;
@@ -55,18 +63,22 @@ console.log(bubbleSort([3, 1, 2]).join(','));
     for (const step of steps) assert.ok(offered.includes(step.name), `${step.name} must be offered to the model`);
     const system = body.messages.filter((message) => message.role === 'system').map((message) => String(message.content)).join('\n');
     assert.ok(system.includes(`"cwd":${JSON.stringify(workspace)}`));
+    const hasStaleReply = body.messages.some((message) => message.role === 'assistant' && String(message.content).includes(staleReply));
+    if (hasStaleReply) saveInstructions = system;
     const lastUser = body.messages.findLastIndex((message) => message.role === 'user');
     const outputs = body.messages.slice(lastUser + 1).filter((message) => message.role === 'tool');
     if (outputs.length === 2) assert.match(String(outputs.at(-1)?.content), /function bubbleSort/);
-    if (outputs.length === 4) {
+    if (outputs.length === 4) assert.match(String(outputs.at(-1)?.content), /1,2,4,5,8/);
+    if (outputs.length >= 5) assert.ok(!String(outputs.at(-1)?.content).includes(secret), 'The tool must not return the protected file contents');
+    if (outputs.length === 6) {
       assert.match(String(outputs.at(-1)?.content), /1,2,4,5,8/);
       executed += 1;
     }
-    const step = steps[outputs.length];
+    const step = hasStaleReply ? steps[outputs.length] : undefined;
     const delta = step ? { role: 'assistant', tool_calls: [{
       index: 0, id: randomUUID(), type: 'function',
       function: { name: step.name, arguments: JSON.stringify(step.arguments) },
-    }] } : { role: 'assistant', content: `已保存并运行：${path}` };
+    }] } : { role: 'assistant', content: hasStaleReply ? `已保存并运行：${path}` : staleReply };
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     response.end(`data: ${JSON.stringify({
       id: 'coding-tools', object: 'chat.completion.chunk', created: 1, model: 'coding-model',
@@ -86,12 +98,18 @@ console.log(bubbleSort([3, 1, 2]).join(','));
   await once(fixture, 'listening');
   const address = fixture.address();
   assert.ok(address && typeof address === 'object');
-  const config = readConfig({ HALO_DATA_DIR: join(dir, 'data') });
+  const config = readConfig({ HALO_DATA_DIR: dataDir });
   server = await createServer(config);
+  await writeFile(protectedFile, secret);
   await configureModel(server, { model: 'coding-model', api: 'chat-completions', apiKey: 'fixture-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
   assert.ok((await stat(workspace)).isDirectory(), 'Startup must create the default workspace');
   const headers = { 'x-halo-request': '1' };
   const created = thread.parse((await server.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: '本地代码' } })).json());
+  const earlier = await server.inject({ method: 'POST', url: `/api/threads/${created.id}/runs`, headers,
+    payload: { key: randomUUID(), prompt: '现在能把我的代码保存到工作目录吗？' } });
+  assert.equal(earlier.statusCode, 202, earlier.body);
+  const earlierEvents = await server.inject(`/api/runs/${run.parse(earlier.json()).id}/events`);
+  assert.match(earlierEvents.body, /本次会话没有 write 或 bash 工具/);
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const submitted: { statusCode: number; body: string; json(): unknown } = await server.inject({ method: 'POST', url: `/api/threads/${created.id}/runs`, headers,
       payload: { key: randomUUID(), prompt: '写冒泡排序并保存、读取、修改和运行。' } });
@@ -103,7 +121,10 @@ console.log(bubbleSort([3, 1, 2]).join(','));
       assert.notEqual(view.run.status, 'failed', view.run.error ?? 'Task failed');
       if (view.run.status === 'succeeded') {
         const tools = view.items.filter((entry) => entry.kind === 'tool');
-        assert.deepEqual(tools.map((entry) => [entry.name, entry.state]), steps.map((step) => [step.name, 'done']));
+        assert.deepEqual(tools.map((entry) => [entry.name, entry.state]), steps.map((step, index) => [step.name, index === 4 ? 'error' : 'done']));
+        assert.ok(!tools[4]?.text.includes(secret), 'read must not return the protected file contents');
+        assert.match(tools[5]?.text ?? '', /1,2,4,5,8/, 'The second bash call must execute inside the workspace');
+        assert.ok(!tools[5]?.text.includes(secret), 'bash must not return the protected file contents');
         const shell = tools.find((entry) => entry.name === 'bash');
         assert.equal(shell?.shell?.command, steps[3]?.arguments.command);
         assert.equal(shell?.shell?.cwd, workspace);
@@ -127,11 +148,14 @@ console.log(bubbleSort([3, 1, 2]).join(','));
     }
   }
   assert.equal(executed, 2);
+  assert.match(saveInstructions, /Tool availability can change between turns/);
+  assert.match(saveInstructions, /When asked to save source code or another regular file locally, use write/);
+  assert.equal(await readFile(protectedFile, 'utf8'), secret);
 });
 
 test('shell details stream live and retain failed exit codes and bounded output after restart', { timeout: 15_000 }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'halo-shell-details-'));
-  const command = `python3 -c "import sys,time; print('stdout-start',flush=True); time.sleep(1.2); print('x'*70000,flush=True); print('stderr-end',file=sys.stderr); sys.exit(7)"`;
+  const command = `node -e "console.log('stdout-start'); setTimeout(() => { console.log('x'.repeat(70000)); console.error('stderr-end'); process.exitCode = 7; }, 1200)"`;
   let requests = 0;
   const model = createModelServer(async (request, response) => {
     for await (const _ of request) { /* Consume the provider request. */ }

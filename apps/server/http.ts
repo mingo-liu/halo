@@ -8,7 +8,7 @@ import fastifyStatic from '@fastify/static';
 import { z } from 'zod';
 import type { ConversationView, ConversationWatch } from '@earendil-works/pi-durable';
 import {
-  accessRequest, id, isTerminal, MAX_FILES, permissions, preferences, prompt, run, scheduleInput, threadUpdate, title, uploadFile,
+  accessRequest, executionModeUpdate, id, isTerminal, MAX_FILES, permissions, preferences, prompt, run, scheduleInput, threadUpdate, title, uploadFile,
 } from '../../packages/contracts/index.ts';
 import type { Config } from './config.ts';
 import { acquireDataLock } from './storage/data-lock.ts';
@@ -52,7 +52,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     server.log.warn({ err: error, directory: config.dataDir }, 'Could not remove staged Halo reset files');
   }
   async function openWorkspace() {
-    const nextStore = new Store(join(config.dataDir, 'app.sqlite'));
+    const nextStore = new Store(join(config.dataDir, 'app.sqlite'), config.sandbox?.mode);
     try {
       const nextGitHub = new GitHubConnector(nextStore, config.dataDir, config.github, config.origin ?? `http://${config.host}:${config.port}`);
       const nextGoogle = new GoogleConnector(nextStore, config.dataDir, config.google, !!config.google && !config.demo);
@@ -462,6 +462,8 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     return result;
   });
   server.delete('/api/connectors/google', async () => google.disconnect());
+  server.get('/api/execution-security', async () => runtime.executionSecurity);
+  server.put('/api/execution-security', async (request) => runtime.setExecutionMode(executionModeUpdate.parse(request.body).mode));
   server.get('/api/permissions', async () => store.getPermissions());
   server.put('/api/permissions', async (request) => {
     const result = store.setPermissions(permissions.partial().parse(request.body));

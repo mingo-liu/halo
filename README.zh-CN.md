@@ -185,6 +185,7 @@ GitHub App 的回调地址必须与 `HALO_ORIGIN` 对应。修改访问域名时
 | `HALO_HOST` | 监听地址，默认 `127.0.0.1`；容器中为 `0.0.0.0` |
 | `HALO_PORT` | HTTP 端口，默认 `8788` |
 | `HALO_DATA_DIR` | 数据目录，默认仓库下的 `data/`；容器中为 `/data` |
+| `HALO_SANDBOX_CONFIG` | 可选，指向由部署者管理的 SRT 审批策略 JSON 文件 |
 | `HALO_ORIGIN` | 浏览器访问地址，用于第三方授权回调；默认本地地址为 `http://127.0.0.1:8788` |
 | `HALO_MAX_ACTIVE_RUNS` | 最大同时运行任务数，默认 `2`，范围 `1–8` |
 | `HALO_DEMO` | 设为 `1` 启用演示模式，默认 `0` |
@@ -195,12 +196,28 @@ GitHub App 的回调地址必须与 `HALO_ORIGIN` 对应。修改访问域名时
 
 Compose 会显式传入其中部分变量，完整配置以 [compose.yaml](compose.yaml) 为准。客户端密钥只保存在服务端，不要提交到 Git。
 
+省略策略文件时，Halo 默认使用 Full 模式，只允许在工作区内操作，SRT 出站网络关闭。可用 `HALO_SANDBOX_CONFIG` 指定初始模式和两种模式的资源清单。使用 Compose 时，以只读方式挂载策略文件，文件里的路径使用服务容器内看到的绝对路径。
+
+```json
+{
+  "mode": "manual",
+  "manual": { "writePaths": ["/srv/shared/notes.md"], "domains": ["registry.npmjs.org:443"] },
+  "full": { "writePaths": [], "domains": [] }
+}
+```
+
+Manual 下，工作区内的离线操作直接进 SRT。Manual 清单中的现有普通文件和指定主机及端口可按次申请。执行 `bash` 需要申请额外资源时，通过 `sandbox.writePaths` 和 `sandbox.domains` 声明。公开网页工具联网也需要按次审批。Full 下，本地工具直接使用固定清单。两种模式均保留 SRT 外的连接器和云端 PDF 外发审批。
+
+在 **设置 → 执行安全**选择 Manual 或 Full，变更会立即保存并应用于新任务，重启后仍然有效。已排队、正在执行或等待审批的任务沿用原模式。页面同时展示 SRT 状态、工作目录和当前模式对应的联网范围。
+
+同一实例可以同时启用 Gmail 发信和本地编码工具。SRT 隔离 Halo 的凭据文件和本机回环服务。发送 Gmail 草稿仍需在已授权的浏览器中审批。
+
 如果 Node.js 直连 OpenAI 经常超时或断开，且系统已配置 HTTPS 代理，可在本地 `.env` 设置 `NODE_OPTIONS=--use-env-proxy` 和同一个 `HTTPS_PROXY`。该选项需要 Node.js 24.5+；已有小写 `https_proxy` 时更新该变量，用 `NO_PROXY` 或现有 `no_proxy` 保留本地模型地址直连。
 
 ## 安全与限制
 
 - **访问控制**：Halo 没有内置 Web 登录。原生运行默认仅监听本机，Compose 通过 Caddy 暴露服务；远程使用需自行配置访问控制。
-- **执行权限**：文件和 shell 工具以 Halo 进程的用户权限运行，默认工作目录为 `~/.halo/workspace/`。工作目录不是文件访问沙箱，读取审批也不覆盖所有文件和命令操作。请使用专用用户或容器，只开放所需文件及服务。
+- **本地工具沙箱。** Pi Durable 的 `read`、`write`、`edit` 和 `bash` 在 Anthropic SRT 中运行，Docker 部署同样使用 SRT。工具的工作目录为 `~/.halo/workspace/`。出站网络默认关闭，访问范围由部署策略决定。沙箱限制对 Halo 数据目录、`SOUL.md` 和 `MEMORY.md` 的访问。SRT 启动自检失败时，本地工具停用。macOS 原生部署使用 Seatbelt，需要 `ripgrep`。Linux 需要 `bubblewrap`、`socat` 和 `ripgrep`，服务镜像已包含这些依赖。Docker 宿主机需允许 bubblewrap 在服务容器内创建命名空间。
 - **数据边界**：自托管保留应用状态，云端模型仍会收到对话及任务使用的资料。连接凭据加密不等于数据库、附件或整个工作目录加密。
 - **恢复边界**：对话、审批和任务状态会持久化。恢复时复用已完成操作的回执；文件写入或命令执行结果不确定时，停止自动重放，需要核实后手动发起任务。
 - **能力范围**：第三方连接目前只读；搜索、图片理解和 PDF 视觉分析受模型能力约束。子代理有独立的工具限制，定时任务不能修改长期记忆。

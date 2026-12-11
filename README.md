@@ -185,6 +185,7 @@ Local `npm start` and `npm run dev` commands read `.env` from the repository roo
 | `HALO_HOST` | Listening address; `127.0.0.1` by default, `0.0.0.0` in the container |
 | `HALO_PORT` | HTTP port; `8788` by default |
 | `HALO_DATA_DIR` | Data directory; `data/` in the repository by default, `/data` in the container |
+| `HALO_SANDBOX_CONFIG` | Optional path to server-owned JSON for the SRT approval policy |
 | `HALO_ORIGIN` | Browser-facing address used for third-party authorization callbacks; the default local address is `http://127.0.0.1:8788` |
 | `HALO_MAX_ACTIVE_RUNS` | Maximum concurrent tasks; `2` by default, from `1` to `8` |
 | `HALO_DEMO` | Set to `1` to enable demo mode; `0` by default |
@@ -195,12 +196,28 @@ Local `npm start` and `npm run dev` commands read `.env` from the repository roo
 
 Compose explicitly passes a subset of these variables. See [compose.yaml](compose.yaml) for the complete configuration. Keep client secrets on the server and out of Git.
 
+Without a policy file, Halo defaults to Full mode with a fixed workspace and no sandbox network access. Set `HALO_SANDBOX_CONFIG` to a JSON file to set the initial mode and the resource lists for both modes. For Compose, bind-mount the config read-only and use paths as seen inside the service container.
+
+```json
+{
+  "mode": "manual",
+  "manual": { "writePaths": ["/srv/shared/notes.md"], "domains": ["registry.npmjs.org:443"] },
+  "full": { "writePaths": [], "domains": [] }
+}
+```
+
+Manual runs offline workspace operations directly in SRT. The Manual lists name existing regular files and exact host/port pairs that may be approved for one invocation. To declare these resources for `bash`, use `sandbox.writePaths` and `sandbox.domains`. Manual also asks before public Web tool calls. Full uses its configured lists as fixed grants, with no approval for local SRT tools. Connector and cloud PDF approvals apply outside SRT in both modes.
+
+Choose Manual or Full in **Settings → Execution security**. Halo saves the choice immediately and uses it for new tasks, including after restart. Queued, running, and waiting tasks keep their original mode. The page also shows SRT status, the working directory, and the configured SRT network destinations for the active mode.
+
+Gmail send authorization and local coding tools can be used in the same instance. SRT isolates Halo's credential files and loopback service from local tools. Sending a Gmail draft still requires approval in the authorized browser.
+
 If direct Node.js connections to OpenAI frequently time out or disconnect and your system already has an HTTPS proxy, set `NODE_OPTIONS=--use-env-proxy` and the same `HTTPS_PROXY` in your local `.env`. This option requires Node.js 24.5+. If a lowercase `https_proxy` already exists, update that variable instead. Use `NO_PROXY` or an existing `no_proxy` to keep direct connections to local model endpoints.
 
 ## Security and limitations
 
 - **Access control**: Halo has no built-in web login. Native execution listens only on the local machine by default; Compose exposes the service through Caddy. Configure access control for remote use.
-- **Execution permissions**: File and shell tools run with the permissions of the Halo process user. The default working directory is `~/.halo/workspace/`. This directory is not a file-access sandbox, and read approvals do not cover all file and command operations. Use a dedicated user or container and expose only the files and services you need.
+- **Local tool sandbox.** Pi Durable's `read`, `write`, `edit`, and `bash` run in Anthropic SRT, including when Halo runs in Docker. They use `~/.halo/workspace/` as the working directory. Outbound access is disabled by default and follows the deployment policy. The sandbox blocks access to Halo's data directory, `SOUL.md`, and `MEMORY.md`. Local tools are unavailable if the SRT startup check fails. Native macOS uses Seatbelt and requires `ripgrep`. Linux requires `bubblewrap`, `socat`, and `ripgrep`; the service image includes them. The Docker host must allow bubblewrap to create its namespaces inside the service container.
 - **Data boundaries**: Self-hosting keeps application state on your machine. Cloud models still receive conversations and the materials used by tasks. Encrypted connection credentials do not mean that the database, attachments, or entire workspace are encrypted.
 - **Recovery boundaries**: Conversations, approvals, and task state are persisted. Recovery reuses receipts for completed operations. If a file write or command has an uncertain outcome, automatic replay stops; verify the result before starting a task manually.
 - **Capabilities**: Third-party connections are currently read-only. Search, image understanding, and PDF visual analysis depend on model capabilities. Subagents have their own tool restrictions, and scheduled tasks cannot modify long-term memory.

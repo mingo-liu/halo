@@ -8,7 +8,8 @@ import type { Config } from '../config.ts';
 import { HttpError, required } from '../errors.ts';
 import { publicSourceUrl, searchWithModel } from '../models/model-search.ts';
 import { analyzePdfWithModel } from '../models/model-pdf.ts';
-import type { Store } from '../storage/store.ts';
+import type { ModelEndpointConfig } from '../models/endpoint.ts';
+import type { Store, StoredRun } from '../storage/store.ts';
 import { GitHubConnector } from '../connectors/github/github.ts';
 import { GoogleConnector } from '../connectors/google/google.ts';
 import { GmailConnector } from '../connectors/google/gmail.ts';
@@ -18,11 +19,12 @@ import { hasSideEffect, replayPolicy } from './execution-policy.ts';
 import { WorkspaceMemory, workspaceDirectory } from './workspace-memory.ts';
 import type { ModelService } from '../models/service.ts';
 import { mailContent } from '../../../packages/contracts/mail.ts';
+import type { SandboxPolicy } from './sandbox-policy.ts';
 
 export const approvalSignal = defineSignal({ name: 'halo.approval', version: 1, schema: obj({ allowed: bool() }) });
 // Pi reruns parked gates on open. Use a fresh key when reopening timed waits from older versions.
 export const approvalKey = 'resume';
-export const localToolNames = new Set(['read', 'write', 'edit', 'bash']);
+const localToolNames = new Set(['read', 'write', 'edit', 'bash']);
 const demoUrl = 'https://sqlite.org/wal.html';
 
 function result(text: string) {
@@ -30,11 +32,23 @@ function result(text: string) {
   return { output: [{ type, text }] };
 }
 
-export function haloTools(store: Store, config: Config, github = new GitHubConnector(store, config.dataDir), google = new GoogleConnector(store, config.dataDir, config.google), models?: ModelService) {
+function pdfApproval(run: { id: string; revision: number }, callId: string, file: { id: string; name: string },
+  question: string, endpoint: ModelEndpointConfig) {
+  const url = new URL(endpoint.openai.baseUrl);
+  if (['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return undefined;
+  return {
+    scope: JSON.stringify({ name: file.name, destination: url.origin }, null, 2),
+    digest: createHash('sha256').update(JSON.stringify([run.id, run.revision, callId, file.id, question,
+      endpoint.openai.baseUrl, endpoint.model])).digest('hex'),
+  };
+}
+const pdfArguments = z.object({ id: z.uuid(), question: z.string().max(2000) });
+
+export function haloTools(store: Store, config: Config, github = new GitHubConnector(store, config.dataDir), google = new GoogleConnector(store, config.dataDir, config.google), models?: ModelService, sandboxPolicy?: (run: StoredRun) => SandboxPolicy) {
   const gmail = new GmailConnector(google);
   const calendar = new GoogleCalendarConnector(google);
   const memory = new WorkspaceMemory(workspaceDirectory(), store);
-  async function permitted<T>(group: AccessRequest['group'], taskId: number, action: () => Promise<T>): Promise<T> {
+  async function permitted<T>(group: 'web' | 'github' | 'gmail' | 'calendar', taskId: number, action: () => Promise<T>): Promise<T> {
     if (store.getPermissions()[group] === 'deny') throw new HttpError(403, '权限中心已禁止此操作。');
     const value = await action();
     if (store.getPermissions()[group] === 'deny') throw new HttpError(403, '此操作的权限已被撤回，结果未交给模型。');
@@ -91,7 +105,7 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
   });
   const report = defineTool({
     name: 'create_report',
-    description: 'Save a Markdown report for this task. Pass source URLs returned by search_web. Use a newline-separated URL list, or an empty string if there are no external sources.',
+    description: 'Save a Markdown report in Halo’s report library. For source code or another regular file in the workspace, use write when offered. Pass source URLs returned by search_web. Use a newline-separated URL list, or an empty string if there are no external sources.',
     parameters: obj({ title: str({ minLength: 1, maxLength: 120 }), markdown: str({ minLength: 1, maxLength: 60_000 }), sources: str({ maxLength: 16_000 }) }),
     replay: 'safe',
     async execute(args, api) {
@@ -135,7 +149,10 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
       if (file.mediaType !== 'application/pdf') throw new HttpError(415, 'PDF 分析工具只支持 PDF；文字文档请用 read_attachment，图片请直接查看。');
       if (config.demo) return { ...result('演示模式不调用供应商，无法分析 PDF 的扫描文字和图表。'), isError: true };
       const run = currentRun(api.conversationId);
-      return result(JSON.stringify({ name: file.name, mode: 'provider-pdf-analysis', text: await analyzePdfWithModel(await required(models, '请先在设置中配置模型。').toolConfig(run), file, question, context.abortSignal) }));
+      const endpoint = await required(models, '请先在设置中配置模型。').toolConfig(run);
+      const approval = pdfApproval(currentRun(api.conversationId), api.callId, file, question, endpoint);
+      if (approval && !store.claimAccess(api.taskId, 'pdf', approval.digest)) throw new HttpError(403, '本次 PDF 外发授权无效或已被使用。');
+      return result(JSON.stringify({ name: file.name, mode: 'provider-pdf-analysis', text: await analyzePdfWithModel(endpoint, file, question, context.abortSignal) }));
     },
   });
   const githubRead = defineTool({
@@ -224,8 +241,7 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
     name: 'halo',
     tools: [subagentTool(store, currentRun), search, read, readAttachment, analyzePdf, report, githubRead, gmailRead, calendarRead, reuse, remember, updateMemory, forgetMemory, proposeMail],
     hooks: [hook(ToolTask, {
-      beforeTool(call, api) {
-        if (localToolNames.has(call.name) && google.protectsSendCredentials()) return { block: '此实例需保护 Gmail 发信授权，本地文件和命令工具已停用。' };
+      async beforeTool(call, api) {
         if (store.toolReceipt(api.taskId) !== undefined) return undefined;
         const tool = accessRequest.shape.tool.safeParse(call.name);
         const existing = tool.success ? store.accessForTask(api.taskId) : undefined;
@@ -246,23 +262,43 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
           });
           return undefined;
         }
-        if (tool.success) {
-          const groups = { search_web: 'web', read_source: 'web', github_read: 'github', gmail_read: 'gmail', google_calendar_read: 'calendar' } satisfies Record<AccessRequest['tool'], AccessRequest['group']>;
+        function ask(group: AccessRequest['group'], tool: AccessRequest['tool'], scope: string, digest: string) {
+          const decision = existing ?? store.createAccessRequest({
+            runId: run.id, taskId: api.taskId, group, tool, scope, digest, expiresAt: Date.now() + 86_400_000,
+          });
+          if (decision.digest !== digest || decision.expiresAt <= Date.now()) return { block: '此授权已失效，请重新发起任务。' };
+          if (decision.status === 'approved' || (decision.status === 'applied' && group !== 'sandbox' && group !== 'pdf')) return allow();
+          if (decision.status !== 'pending') return { block: '用户未批准此操作，或本次授权已使用。' };
+          return { sleep: { signals: [approvalSignal.key(approvalKey)] } };
+        }
+        if (localToolNames.has(call.name)) {
+          const sandbox = required(sandboxPolicy)(run);
+          const plan = sandbox.plan(call.name, call.arguments);
+          if (!plan.approval) return existing ? { block: '此授权已失效，请重新发起任务。' } : allow();
+          const parsed = z.enum(['write', 'edit', 'bash']).parse(call.name);
+          return ask('sandbox', parsed, JSON.stringify(plan.approval, null, 2),
+            sandbox.digest(run, call.id, call.name, JSON.stringify(call.arguments), plan.approval));
+        }
+        if (call.name === 'analyze_pdf' && !config.demo) {
+          const args = pdfArguments.parse(call.arguments);
+          const file = currentFile(api.conversationId, args.id);
+          if (file.mediaType !== 'application/pdf') return { block: 'PDF 分析工具只支持 PDF。' };
+          const endpoint = await required(models, '请先在设置中配置模型。').toolConfig(run);
+          const current = currentRun(api.conversationId);
+          if (current.id !== run.id || current.revision !== run.revision) return { block: '任务已改变，请重新发起操作。' };
+          const approval = pdfApproval(run, call.id, file, args.question, endpoint);
+          return approval ? ask('pdf', 'analyze_pdf', approval.scope, approval.digest) : allow();
+        }
+        if (tool.success && tool.data !== 'write' && tool.data !== 'edit' && tool.data !== 'bash' && tool.data !== 'analyze_pdf') {
+          const groups = { search_web: 'web', read_source: 'web', github_read: 'github', gmail_read: 'gmail', google_calendar_read: 'calendar' } as const;
           const group = groups[tool.data];
           if ((group === 'gmail' || group === 'calendar') && google.revision(group) === null) return { block: '请先在设置中连接所需 Google 服务。' };
           const policy = store.getPermissions()[group];
           if (policy === 'deny') return { block: '权限中心已禁止此操作。' };
-          if (policy === 'allow' && !existing) return allow();
+          if (policy === 'allow' && !existing && !(group === 'web' && (run.executionMode ?? config.sandbox?.mode) === 'manual')) return allow();
           const digest = createHash('sha256').update(JSON.stringify([call.name, call.arguments,
             group === 'gmail' || group === 'calendar' ? google.revision(group) : group === 'github' ? store.getGitHubConnection()?.encryptedToken ?? null : null])).digest('hex');
-          const decision = existing ?? store.createAccessRequest({
-            runId: run.id, taskId: api.taskId, group, tool: tool.data, scope: JSON.stringify(call.arguments),
-            digest, expiresAt: Date.now() + 86_400_000,
-          });
-          if (decision.digest !== digest || decision.expiresAt <= Date.now()) return { block: '此授权已失效，请重新发起任务。' };
-          if (decision.status === 'approved' || decision.status === 'applied') return allow();
-          if (decision.status !== 'pending') return { block: '用户未批准此操作。' };
-          return { sleep: { signals: [approvalSignal.key(approvalKey)] } };
+          return ask(group, tool.data, JSON.stringify(call.arguments), digest);
         }
         return allow();
       },

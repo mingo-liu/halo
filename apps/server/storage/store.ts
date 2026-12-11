@@ -3,9 +3,9 @@ import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 import { z } from 'zod';
 import {
-  accessRequest, artifact, attachment, executionAttempt, id, inboxItem, isTerminal, operation, permissions, preferences, run, schedule, source, subagent, thread, title,
+  accessRequest, artifact, attachment, executionAttempt, executionMode, id, inboxItem, isTerminal, operation, permissions, preferences, run, schedule, source, subagent, thread, title,
 } from '../../../packages/contracts/index.ts';
-import type { Artifact, Preferences, Run, RunStatus, Schedule, ScheduleInput, Source, ThreadUpdate } from '../../../packages/contracts/index.ts';
+import type { Artifact, ExecutionMode, Preferences, Run, RunStatus, Schedule, ScheduleInput, Source, ThreadUpdate } from '../../../packages/contracts/index.ts';
 import type { AccessRequest } from '../../../packages/contracts/index.ts';
 import { HttpError, required } from '../errors.ts';
 import { nextOccurrence } from '../schedules.ts';
@@ -29,6 +29,7 @@ const runRow = run.extend({
   cancelRequested: sqlBoolean, submissionId: sqliteId, startedAt: z.number().nullable(), requestKey: z.string(),
   scheduleId: z.string().nullable(), firstEntry: sqliteId, lastEntry: sqliteId,
   waitingSince: z.number().nullable(),
+  executionMode: executionMode.nullable(),
 });
 const inputRow = z.object({
   id: z.number().int().positive(), runId: z.uuid(), requestKey: z.string(), prompt: z.string(),
@@ -83,6 +84,7 @@ type RunDraft = {
   scheduleId?: string;
   files?: ParsedFile[];
   afterEntry?: number;
+  executionMode?: ExecutionMode;
 };
 
 const schema = `
@@ -111,7 +113,8 @@ const schema = `
     prompt TEXT NOT NULL, requestKey TEXT NOT NULL UNIQUE, status TEXT NOT NULL,
     trigger TEXT NOT NULL, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
     submissionId INTEGER UNIQUE, startedAt INTEGER, cancelRequested INTEGER NOT NULL DEFAULT 0,
-    error TEXT, retryOf TEXT REFERENCES runs(id), scheduleId TEXT, firstEntry INTEGER, lastEntry INTEGER
+    error TEXT, retryOf TEXT REFERENCES runs(id), scheduleId TEXT, firstEntry INTEGER, lastEntry INTEGER,
+    executionMode TEXT CHECK (executionMode IN ('manual', 'full'))
   ) STRICT;
   CREATE TABLE IF NOT EXISTS pi_deletions (conversationId INTEGER PRIMARY KEY) STRICT;
   CREATE UNIQUE INDEX IF NOT EXISTS runs_one_active_thread ON runs(threadId) WHERE status IN ${active};
@@ -196,6 +199,9 @@ const schema = `
   CREATE TABLE IF NOT EXISTS permissions (
     id INTEGER PRIMARY KEY CHECK (id = 1), web TEXT NOT NULL, github TEXT NOT NULL, notes TEXT NOT NULL
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS execution_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1), mode TEXT NOT NULL CHECK (mode IN ('manual', 'full'))
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS memory_imports (
     requestKey TEXT PRIMARY KEY, digest TEXT NOT NULL, notes INTEGER NOT NULL, preferences INTEGER NOT NULL
   ) STRICT;
@@ -210,9 +216,11 @@ const schema = `
 
 export class Store {
   readonly #db: DatabaseSync;
+  readonly #defaultExecutionMode: ExecutionMode;
   readonly mail: MailDrafts;
 
-  constructor(path: string) {
+  constructor(path: string, defaultExecutionMode: ExecutionMode = 'full') {
+    this.#defaultExecutionMode = defaultExecutionMode;
     this.#db = new DatabaseSync(path);
     this.#db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
     this.mail = new MailDrafts(this.#db);
@@ -225,7 +233,8 @@ export class Store {
       const runColumns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(runs)').all());
       for (const [name, definition] of [['revision', 'INTEGER NOT NULL DEFAULT 0'], ['appliedRevision', 'INTEGER NOT NULL DEFAULT 0'], ['attemptId', 'INTEGER'],
         ['retryCount', 'INTEGER NOT NULL DEFAULT 0'], ['maxRetries', `INTEGER NOT NULL DEFAULT ${MAX_RETRIES}`],
-        ['nextRetryAt', 'INTEGER'], ['deadlineAt', 'INTEGER'], ['lastErrorCode', 'TEXT'], ['waitingSince', 'INTEGER']]) {
+        ['nextRetryAt', 'INTEGER'], ['deadlineAt', 'INTEGER'], ['lastErrorCode', 'TEXT'], ['waitingSince', 'INTEGER'],
+        ['executionMode', "TEXT CHECK (executionMode IN ('manual', 'full'))"]]) {
         if (!runColumns.some((column) => column.name === name)) this.#db.exec(`ALTER TABLE runs ADD COLUMN ${name} ${definition}`);
       }
       const attemptColumns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(run_attempts)').all());
@@ -412,6 +421,7 @@ export class Store {
     yield* this.#exportRows('modelSetting', modelUpdate, 'SELECT * FROM model_settings ORDER BY id');
     yield { kind: 'preferences', value: this.getPreferences() };
     yield { kind: 'permissions', value: this.getPermissions() };
+    yield { kind: 'executionMode', value: { mode: this.getExecutionMode() } };
     yield* this.#exportRows('thread', threadRow.transform((value) => thread.parse(value)), 'SELECT * FROM threads ORDER BY createdAt');
     yield* this.#exportRows('run', runRow.transform((value) => run.parse(value)), 'SELECT * FROM runs ORDER BY createdAt');
     yield* this.#exportRows('input', inputRow.omit({ requestKey: true, submissionId: true }), 'SELECT * FROM run_inputs ORDER BY id');
@@ -429,6 +439,14 @@ export class Store {
       const item = fileRow.parse(row);
       yield { kind: 'attachment', value: { ...item, data: item.data.toString('base64') } };
     }
+  }
+
+  getExecutionMode(): ExecutionMode {
+    const row = this.#one(z.object({ mode: executionMode }), 'SELECT mode FROM execution_settings WHERE id = 1');
+    return row?.mode ?? this.#defaultExecutionMode;
+  }
+  setExecutionMode(mode: ExecutionMode) {
+    this.#db.prepare('INSERT INTO execution_settings VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET mode = excluded.mode').run(mode);
   }
 
   getPermissions() { return permissions.parse(this.#db.prepare('SELECT web, github, gmail, calendar FROM permissions WHERE id = 1').get()); }
@@ -464,13 +482,21 @@ export class Store {
       if (item.status !== 'pending') throw new HttpError(409, '此授权已处理或已过期。');
       const parent = required(this.getRun(item.runId));
       if (parent.cancelRequested || isTerminal(parent.status)) throw new HttpError(409, '任务正在停止或已经结束。');
-      if (decision === 'approved' && this.getPermissions()[item.group] === 'deny') throw new HttpError(403, '权限中心已禁止此操作。');
+      if (decision === 'approved' && item.group !== 'sandbox' && item.group !== 'pdf' && this.getPermissions()[item.group] === 'deny') {
+        throw new HttpError(403, '权限中心已禁止此操作。');
+      }
       this.#db.prepare('UPDATE access_requests SET status = ?, signalPending = 1 WHERE id = ?').run(decision, id);
       return accessRequest.parse(required(this.accessForTask(item.taskId)));
     });
   }
   markAccessApplied(taskId: number) {
     this.#db.prepare("UPDATE access_requests SET status = 'applied', signalPending = 0 WHERE taskId = ? AND status = 'approved'").run(taskId);
+  }
+
+  claimAccess(taskId: number, group: 'sandbox' | 'pdf', digest: string): boolean {
+    return this.#db.prepare(`UPDATE access_requests SET status = 'applied', signalPending = 0
+      WHERE taskId = ? AND "group" = ? AND digest = ? AND status = 'approved' AND expiresAt > ?`)
+      .run(taskId, group, digest, Date.now()).changes === 1;
   }
 
   #one<T>(parser: z.ZodType<T>, sql: string, ...bindings: SQLInputValue[]): T | undefined {
@@ -586,7 +612,8 @@ export class Store {
       if (current.cancelRequested || isTerminal(current.status) || attempt.id !== parent.attemptId || attempt.revision !== current.revision) throw new HttpError(409, '当前任务已经改变，请重新安排子代理。');
       if (this.subagentsForRun(parent.id).length >= 3) throw new HttpError(409, '每项任务最多创建三个子代理。');
       const childThread = this.createThread(input.title);
-      const childRun = this.#createRun({ threadId: childThread.id, prompt: input.task, requestKey: `subagent:${ownerTaskId}`, trigger: 'manual' }, Date.now());
+      const childRun = this.#createRun({ threadId: childThread.id, prompt: input.task, requestKey: `subagent:${ownerTaskId}`,
+        trigger: 'manual', executionMode: current.executionMode ?? this.#defaultExecutionMode }, Date.now());
       const parentModel = this.runModel(parent.id);
       if (parentModel) this.#db.prepare('INSERT INTO run_models VALUES (?, ?) ON CONFLICT(runId) DO UPDATE SET data = excluded.data')
         .run(childRun.id, JSON.stringify(parentModel));
@@ -684,9 +711,10 @@ export class Store {
     }
     const id = randomUUID();
     this.#db.prepare(`INSERT INTO runs
-      (id, threadId, prompt, requestKey, status, trigger, createdAt, updatedAt, retryOf, scheduleId)
-      VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)`)
-      .run(id, threadId, draft.prompt, draft.requestKey, draft.trigger, now, now, draft.retryOf ?? null, draft.scheduleId ?? null);
+      (id, threadId, prompt, requestKey, status, trigger, createdAt, updatedAt, retryOf, scheduleId, executionMode)
+      VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)`)
+      .run(id, threadId, draft.prompt, draft.requestKey, draft.trigger, now, now, draft.retryOf ?? null, draft.scheduleId ?? null,
+        draft.executionMode ?? this.getExecutionMode());
     this.#addInput(id, draft, now);
     const defaults = this.modelData('defaults');
     if (defaults) {
@@ -907,6 +935,9 @@ export class Store {
   }
   operationsForRun(runId: string) {
     return this.#all(operation, 'SELECT * FROM tool_operations WHERE runId = ? ORDER BY rowid', runId);
+  }
+  operationForTask(taskId: number) {
+    return this.#one(operationRow, 'SELECT * FROM tool_operations WHERE taskId = ?', taskId);
   }
   beginOperation(input: { runId: string; taskId: number; callId: string; tool: string; arguments: string; replay: 'safe' | 'unsafe' }) {
     return this.#transaction(() => {

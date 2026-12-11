@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { AccessRequest, TimelineItem } from '../../../packages/contracts/index.ts';
+import { pdfAccessScope, sandboxAccessScope } from '../../../packages/contracts/permissions.ts';
 import { gmailRead, googleCalendarRead } from '../../../packages/contracts/google.ts';
 import { githubRead } from '../../../packages/contracts/github.ts';
 import { t } from '../i18n/index.ts';
@@ -43,6 +44,16 @@ export function accessRequestSummary(item: Pick<AccessRequest, 'tool' | 'scope'>
   try { scope = JSON.parse(item.scope); }
   catch { return fallback; }
   switch (item.tool) {
+    case 'write':
+    case 'edit':
+    case 'bash': {
+      const parsed = sandboxAccessScope.safeParse(scope);
+      return parsed.success ? [...parsed.data.writePaths, ...parsed.data.domains].join(' · ') || fallback : fallback;
+    }
+    case 'analyze_pdf': {
+      const parsed = pdfAccessScope.safeParse(scope);
+      return parsed.success ? `${parsed.data.name} · ${parsed.data.destination}` : fallback;
+    }
     case 'gmail_read': {
       const parsed = gmailRead.safeParse(scope);
       if (!parsed.success) return fallback;
