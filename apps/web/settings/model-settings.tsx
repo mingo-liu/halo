@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
-import { authSession, availableModel, providerCatalog } from '../../../packages/contracts/providers.ts';
+import { authSession, availableModel, providerCatalog, toolDefaultUpdate } from '../../../packages/contracts/providers.ts';
 import type { AuthSession, ModelSelection, ProviderCatalog, ProviderDescription } from '../../../packages/contracts/providers.ts';
+import { modelInfo } from '../../../packages/contracts/model.ts';
 import { api, errorMessage, success } from '../shared/api.ts';
 import { Notice } from '../shared/ui.tsx';
 import { t } from '../i18n/index.ts';
@@ -39,6 +40,9 @@ export function ModelSettings() {
         <h3 className="model-section-title" id="model-defaults-heading">{t('默认模型')}</h3>
         <dl className="model-defaults">
           <div><dt>{t('默认对话模型')}</dt><dd>{catalog.defaults.chat ? <><strong>{providerName(catalog.defaults.chat)}</strong><span>{catalog.defaults.chat.modelId}</span></> : <strong>{t('尚未配置模型')}</strong>}</dd></div>
+          <div><dt>{t('搜索与 PDF 工具模型')}</dt><dd>{catalog.defaults.tools
+            ? <><strong>{providerName(catalog.defaults.tools)}</strong><span>{catalog.defaults.tools.modelId}</span></>
+            : <strong>{t('跟随任务模型')}</strong>}</dd></div>
         </dl>
       </section>
       <section className="provider-picker" aria-labelledby="provider-picker-heading">
@@ -107,8 +111,12 @@ function ProviderSettings({ provider, defaults, changed }: { provider: ProviderD
   }
   const choice: ModelSelection = { providerId: provider.id, modelId: selected };
   function connect(values: Record<string, string>) { void perform(async () => { setSession(await api(`/providers/${provider.id}/auth`, authSession, { method: 'POST', body: { type: method, values } })); }); }
-  async function setDefault() {
-    await api('/providers/defaults', providerCatalog.shape.defaults, { method: 'PUT', body: { ...defaults, chat: choice } });
+  async function setChatDefault() {
+    await api('/providers/defaults', modelInfo, { method: 'PATCH', body: choice });
+    await changed(); setMessage('已保存，下一项任务生效。');
+  }
+  async function setToolDefault(tools: ModelSelection | null) {
+    await api('/providers/defaults/tools', providerCatalog.shape.defaults, { method: 'PUT', body: toolDefaultUpdate.parse({ tools }) });
     await changed(); setMessage('已保存，下一项任务生效。');
   }
   function cancel() { if (session) void perform(async () => { await api(`/provider-auth/${session.id}`, success, { method: 'DELETE' }); setSession(await api(`/provider-auth/${session.id}`, authSession)); }); }
@@ -153,14 +161,21 @@ function ProviderSettings({ provider, defaults, changed }: { provider: ProviderD
       <div className="model-section-header"><h4 id="provider-model-heading">{t('模型选择')}</h4>
         <button type="button" className="model-text-button" disabled={busy} onClick={() => void perform(async () => { setModels(await api(`/providers/${provider.id}/refresh`, availableModel.array(), { method: 'POST' })); await loadModels(); setMessage('模型目录已刷新。'); })}>{t('刷新模型目录')}</button>
       </div>
-      <form className="provider-model-form" method="post" action="/api/providers/defaults" aria-labelledby="provider-model-heading" onSubmit={(event) => { event.preventDefault(); void perform(setDefault); }}>
-      <div className="provider-field"><label htmlFor="available-model">{t('可用对话模型')}</label>
+      <form className="provider-model-form" method="post" action="/api/providers/defaults" aria-labelledby="provider-model-heading" onSubmit={(event) => { event.preventDefault(); void perform(setChatDefault); }}>
+      <div className="provider-field"><label htmlFor="available-model">{t('可用模型')}</label>
       <select id="available-model" name="model" value={selected} disabled={busy || !models.length} onChange={(event) => setSelected(event.target.value)}>
         {!models.length && <option value="">{t('请先连接并刷新模型目录')}</option>}
         {models.map((model) => <option value={model.id} key={model.id}>{model.name}</option>)}
       </select></div>
       <button type="submit" className="button primary" disabled={busy || !selected}>{t('应用模型')}</button>
       </form>
+      <div className="provider-form-actions">
+        <button type="button" className="button secondary" disabled={busy || !models.find((model) => model.id === selected)?.toolCompatible}
+          onClick={() => void perform(() => setToolDefault(choice))}>{t('设为搜索与 PDF 工具模型')}</button>
+        {defaults.tools && <button type="button" className="model-text-button" disabled={busy}
+          onClick={() => void perform(() => setToolDefault(null))}>{t('工具模型跟随任务')}</button>}
+      </div>
+      <p className="model-caption">{t('搜索请求和获批外发的 PDF 将发送至工具模型。请选择支持相应 Responses API 功能的连接，OAuth 连接不可用。')}</p>
       <div className="provider-model-test"><button type="button" className="model-text-button" disabled={busy || !selected} onClick={() => void perform(async () => { await api('/providers/test', success, { method: 'POST', body: choice }); await changed(); setMessage('模型测试通过。'); })}>{t('测试连接')}</button>
         <span className="model-caption">{t('测试将消耗少量额度')}</span>{provider.testedAt && <span className="model-caption">{t('测试通过')}</span>}
       </div>

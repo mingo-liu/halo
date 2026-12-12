@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { authAnswer, modelSelection, providerConfiguration, providerId } from '../../../packages/contracts/providers.ts';
+import { authAnswer, modelSelection, providerConfiguration, providerId, toolDefaultUpdate } from '../../../packages/contracts/providers.ts';
 import type { ModelService } from './service.ts';
 
 export function registerModelRoutes(server: FastifyInstance, current: () => ModelService) {
@@ -11,6 +11,7 @@ export function registerModelRoutes(server: FastifyInstance, current: () => Mode
   server.get('/api/providers', async () => current().catalog());
   server.get('/api/providers/defaults', async () => current().defaults());
   server.put('/api/providers/defaults', async (request) => current().setDefaults(request.body));
+  server.put('/api/providers/defaults/tools', async (request) => current().setToolDefault(toolDefaultUpdate.parse(request.body).tools));
   server.patch('/api/providers/defaults', async (request) => current().setChatDefault(modelSelection.parse(request.body)));
   server.post('/api/providers/custom', { logLevel: 'silent' }, async (request, reply) => reply.code(201).send(await current().createCustom(request.body)));
   server.get('/api/providers/:providerId/models', async (request) => current().listModels(params.parse(request.params).providerId));

@@ -41,6 +41,12 @@ const notices: Record<string, string> = {
   typesafe: '此提供商仅提供分类模型，不能设为对话模型。',
 };
 
+function toolIncompatibility(providerId: string, api: Api, oauth: boolean) {
+  if (oauth) return '当前订阅连接不支持此原生搜索或 PDF 工具，请在设置中指定支持 Responses API 的工具模型。';
+  if (api !== 'openai-responses' && providerId !== 'deepseek') return '当前模型不支持此原生工具，请在设置中指定支持 Responses API 的工具模型。';
+  return undefined;
+}
+
 export class ModelService {
   readonly credentials: ModelCredentials;
   readonly sessions = new ModelAuthSessions();
@@ -188,10 +194,27 @@ export class ModelService {
     }
     this.model(selection);
   }
+  #toolModel(selection: ModelSelection) {
+    const model = this.model(selection);
+    const error = toolIncompatibility(selection.providerId, model.api, this.credentials.readCurrent(selection.providerId)?.type === 'oauth');
+    if (error) throw new HttpError(400, error);
+    return model;
+  }
+  async setToolDefault(tools: ModelSelection | null) {
+    if (this.#config.demo) throw new HttpError(400, '演示模式不调用真实模型，请关闭 HALO_DEMO 后再切换。');
+    if (tools) {
+      await this.#validateSelection(tools);
+      this.#toolModel(tools);
+    }
+    const defaults = { ...this.defaults(), tools };
+    this.#store.writeModelData('defaults', JSON.stringify(defaults));
+    return defaults;
+  }
   async setDefaults(input: unknown) {
     const defaults = modelDefaults.parse(input);
     if (this.#config.demo) throw new HttpError(400, '演示模式不调用真实模型，请关闭 HALO_DEMO 后再切换。');
     for (const selection of [defaults.chat, defaults.tools]) if (selection) await this.#validateSelection(selection);
+    if (defaults.tools) this.#toolModel(defaults.tools);
     this.#store.writeModelData('defaults', JSON.stringify(defaults));
     return defaults;
   }
@@ -205,9 +228,12 @@ export class ModelService {
   }
   async listModels(id: string) {
     this.#provider(id);
-    if (id === 'openai-native' && this.#store.modelData('chatgpt-models') === undefined
-      && (await this.credentials.read(id))?.type === 'oauth') await this.#refreshChatGPTModels();
-    return (await this.available(id)).map((model) => ({ id: model.id, name: model.name, images: model.input.includes('image'), reasoning: model.reasoning }));
+    const oauth = this.credentials.readCurrent(id)?.type === 'oauth';
+    if (id === 'openai-native' && this.#store.modelData('chatgpt-models') === undefined && oauth) await this.#refreshChatGPTModels();
+    return (await this.available(id)).map((model) => ({
+      id: model.id, name: model.name, images: model.input.includes('image'), reasoning: model.reasoning,
+      toolCompatible: !toolIncompatibility(id, model.api, oauth),
+    }));
   }
   async #refreshChatGPTModels(signal?: AbortSignal) {
     const auth = required(await this.models.getAuth('openai-native', { signal }), '请先连接模型提供商。');
@@ -325,11 +351,7 @@ export class ModelService {
     if (this.#config.demo) throw new HttpError(400, '演示模式不调用供应商工具。');
     const snapshot = this.selectionForRun(run);
     const selection = snapshot.tools ?? snapshot.chat;
-    const credential = await this.credentials.read(selection.providerId);
-    if (credential?.type === 'oauth') throw new HttpError(400, '当前订阅连接不支持此原生搜索或 PDF 工具，请在设置中指定支持 Responses API 的工具模型。');
-    const model = this.model(selection);
-    const deepseek = selection.providerId === 'deepseek';
-    if (model.api !== 'openai-responses' && !deepseek) throw new HttpError(400, '当前模型不支持此原生工具，请在设置中指定支持 Responses API 的工具模型。');
+    const model = this.#toolModel(selection);
     const auth = required(await this.models.getAuth(model), '请先连接工具模型提供商。');
     const baseUrl = auth.auth.baseUrl ?? model.baseUrl;
     if (!auth.auth.apiKey || !baseUrl) throw new HttpError(400, '当前模型的认证方式不支持此原生工具。');
