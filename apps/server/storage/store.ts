@@ -473,7 +473,12 @@ export class Store {
   }
   accessForTask(taskId: number) { return this.#one(accessRow, 'SELECT * FROM access_requests WHERE taskId = ?', taskId); }
   accessRequestsForRun(runId: string) { return this.#all(accessRequest, 'SELECT * FROM access_requests WHERE runId = ? ORDER BY rowid', runId); }
-  listAccessRequests() { return this.#all(accessRequest, 'SELECT * FROM access_requests ORDER BY rowid DESC LIMIT 200'); }
+  listAccessRequests() {
+    return this.#all(accessRequest, `SELECT * FROM access_requests
+      WHERE status = 'pending' OR rowid IN (
+        SELECT rowid FROM access_requests WHERE status != 'pending' ORDER BY rowid DESC LIMIT 200
+      ) ORDER BY rowid DESC`);
+  }
   createAccessRequest(input: Omit<z.infer<typeof accessRow>, 'id' | 'status' | 'signalPending'>) {
     return this.#transaction(() => {
       const existing = this.accessForTask(input.taskId);
@@ -669,7 +674,12 @@ export class Store {
       (SELECT childRunId FROM subagents WHERE parentRunId = ? AND mode = 'foreground')`).run(parentRunId);
   }
 
-  listRuns() { return this.#all(runRow, 'SELECT * FROM runs ORDER BY createdAt DESC LIMIT 200'); }
+  listRuns() {
+    return this.#all(runRow, `SELECT * FROM runs
+      WHERE status IN ${active} OR rowid IN (
+        SELECT rowid FROM runs WHERE status NOT IN ${active} ORDER BY createdAt DESC, rowid DESC LIMIT 200
+      ) ORDER BY createdAt DESC, rowid DESC`);
+  }
   getRun(id: string) { return this.#one(runRow, 'SELECT * FROM runs WHERE id = ?', id); }
   filesForRun(runId: string) {
     return this.#all(fileRow, 'SELECT a.*, r.threadId FROM attachments a JOIN runs r ON r.id = a.runId WHERE a.runId = ? ORDER BY a.rowid', runId);

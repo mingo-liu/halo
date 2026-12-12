@@ -92,7 +92,7 @@ When approval is needed, open the **Approvals** tab in the right-hand assistant 
 
 Approval cards show the scope and status directly, with raw arguments and other information under **Details**. Email subjects and senders are reused only from information already saved in the current task. Halo does not read Gmail in advance just to populate an approval card.
 
-Tasks waiting for approval free an execution slot so other conversations and scheduled tasks can run. Halo saves the decision and resumes the task when a slot is available.
+Tasks waiting for approval free an execution slot so other conversations and scheduled tasks can run. Halo saves the decision and resumes the task when a slot is available. Active tasks, pending access requests, and drafts awaiting review or sending remain visible alongside recent history.
 
 ## Models and providers
 

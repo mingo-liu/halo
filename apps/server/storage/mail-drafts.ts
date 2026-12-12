@@ -5,6 +5,7 @@ import { mailContent, mailDraft } from '../../../packages/contracts/mail.ts';
 import type { MailContent } from '../../../packages/contracts/mail.ts';
 import { HttpError, required } from '../errors.ts';
 
+const active = "('pending', 'queued', 'sending')";
 const lifetime = 86_400_000;
 const row = mailDraft.extend({
   to: z.string().transform((value) => mailContent.shape.to.parse(JSON.parse(value))),
@@ -36,7 +37,10 @@ export class MailDrafts {
 
   list() {
     this.expire();
-    return this.#db.prepare(`${fields} ORDER BY m.state IN ('pending', 'queued', 'sending') DESC, m.updatedAt DESC LIMIT 100`)
+    return this.#db.prepare(`${fields}
+      WHERE m.state IN ${active} OR m.rowid IN (
+        SELECT rowid FROM mail_drafts WHERE state NOT IN ${active} ORDER BY updatedAt DESC, rowid DESC LIMIT 100
+      ) ORDER BY m.state IN ${active} DESC, m.updatedAt DESC, m.rowid DESC`)
       .all().map((value) => mailDraft.parse(row.parse(value)));
   }
 
