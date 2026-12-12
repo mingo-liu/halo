@@ -302,6 +302,7 @@ export class AgentRuntime {
   async start(): Promise<void> {
     this.#store.mail.recover();
     if (!this.#config.google || this.#config.demo) this.#store.mail.staleGrant();
+    void SrtExecutionEnv.cleanupStaleSpills().catch(this.#report);
     await this.#cleanDeletedHistory();
     for (const item of this.#store.activeRuns()) {
       if (item.cancelRequested) await this.#reconcile(item);
