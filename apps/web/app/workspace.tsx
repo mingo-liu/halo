@@ -1,9 +1,10 @@
 import { t } from '../i18n/index.ts';
 import { Archive, Bell, CalendarClock, CheckCircle2, ListTodo, Menu, MessageSquare, PanelRight, Plus, Search, Settings as SettingsIcon, ShieldCheck, X } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { accessRequest, inboxItem, isTerminal, preferences, run as runSchema, schedule as scheduleSchema, thread as threadSchema } from '../../../packages/contracts/index.ts';
 import type { AccessRequest, InboxItem, Preferences, Run, Schedule, Thread } from '../../../packages/contracts/index.ts';
 import { api, errorMessage } from '../shared/api.ts';
+import { startVisibilityPolling } from '../shared/polling.ts';
 import { Link, navigate, useLocation } from '../shared/navigation.tsx';
 import { Chat } from '../conversation/chat-page.tsx';
 import { Inbox } from '../pages/inbox-page.tsx';
@@ -44,6 +45,7 @@ export function Workspace({ demo }: { demo: boolean }) {
   const [data, setData] = useState(initialData);
   const [error, setError] = useState('');
   const [prefsLoaded, setPrefsLoaded] = useState(false);
+  const prefsLoadedRef = useRef(false);
   const [query, setQuery] = useState('');
   const [showArchived, setShowArchived] = useState(false);
   const [mobileThreads, setMobileThreads] = useState(false);
@@ -57,17 +59,21 @@ export function Workspace({ demo }: { demo: boolean }) {
     setContextOpen(false);
     setSettingsSection(section);
   }
-  const refresh = useCallback(async (signal?: AbortSignal) => {
+  const refresh = useCallback(async ({ signal, includePreferences = true }: { signal?: AbortSignal; includePreferences?: boolean } = {}) => {
     try {
-      const [threads, runs, inbox, schedules, prefs, requests, mail] = await Promise.all([
+      const fetchPreferences = includePreferences || !prefsLoadedRef.current;
+      const [threads, runs, inbox, schedules, requests, mail, prefs] = await Promise.all([
         api('/threads', threadSchema.array(), { signal }), api('/runs', runSchema.array(), { signal }),
         api('/inbox', inboxItem.array(), { signal }), api('/schedules', scheduleSchema.array(), { signal }),
-        api('/preferences', preferences, { signal }),
         api('/access-requests', accessRequest.array(), { signal }),
         api('/mail-drafts', mailDraftList, { signal }),
+        fetchPreferences ? api('/preferences', preferences, { signal }) : Promise.resolve(undefined),
       ]);
-      setData({ threads, runs, inbox, schedules, prefs, requests, mail });
-      setPrefsLoaded(true);
+      setData((previous) => ({ threads, runs, inbox, schedules, prefs: prefs ?? previous.prefs, requests, mail }));
+      if (fetchPreferences) {
+        prefsLoadedRef.current = true;
+        setPrefsLoaded(true);
+      }
       setError('');
     } catch (cause) {
       if (signal?.aborted) return;
@@ -76,10 +82,11 @@ export function Workspace({ demo }: { demo: boolean }) {
   }, []);
   useEffect(() => {
     const controller = new AbortController();
-    const update = () => { void refresh(controller.signal); };
-    update();
-    const timer = setInterval(update, 3200);
-    return () => { clearInterval(timer); controller.abort(); };
+    const stop = startVisibilityPolling({
+      intervalMs: 3200,
+      poll: () => refresh({ signal: controller.signal, includePreferences: false }),
+    });
+    return () => { stop(); controller.abort(); };
   }, [refresh]);
   const reload = () => { void refresh(); };
   const pendingMail = data.mail.drafts.filter((item) => item.state === 'pending');
