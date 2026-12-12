@@ -30,10 +30,18 @@ jobs:
           cache: npm
 
       - name: Install sandbox dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap ripgrep socat
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap ripgrep socat
+          sysctl kernel.apparmor_restrict_unprivileged_userns || true
+          bwrap --unshare-user --dev-bind / / true || true
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Verify sandbox runtime
+        run: |
+          mkdir -p /tmp/halo-srt-check-ws /tmp/halo-srt-check-data
+          node -e "import('./apps/server/agent/srt-execution-env.ts').then(({ SrtExecutionEnv }) => SrtExecutionEnv.verify('/tmp/halo-srt-check-ws', '/tmp/halo-srt-check-data'))"
 
       - name: Build
         run: npm run build
