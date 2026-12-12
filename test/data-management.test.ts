@@ -67,6 +67,7 @@ test('upgrade stops a run waiting for the retired tool and preserves its note an
         .run(approvalId, item.id, noteId, Date.now() + 60_000);
       db.prepare("INSERT INTO inbox (id, runId, approvalId, eventKey, kind, time) VALUES (?, ?, ?, ?, 'approval', ?)")
         .run(randomUUID(), item.id, approvalId, `approval:${approvalId}`, Date.now());
+      db.exec('PRAGMA user_version = 0');
     } finally { db.close(); }
     const server = await createServer(fixture.config);
     try {
