@@ -218,6 +218,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     if (!selection) throw new HttpError(409, '请先在设置的“模型与提供商”中连接服务并选择默认模型。');
     if (!runtime.modelService.model(selection).input.includes('image') && files.some((file) => file.mediaType.startsWith('image/'))) throw new HttpError(415, '当前模型不支持图片，请配置支持图片的模型后重试。');
     const item = store.createRun({ threadId, prompt: input.prompt, requestKey: input.key, trigger: 'manual', files, afterEntry });
+    runtime.notifyRun(item.id);
     void runtime.tick();
     return reply.code(202).send({ ...run.parse(item), message: runtime.inputMessage(required(store.getInput(input.key))) });
   });
@@ -247,6 +248,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   server.post('/api/runs/:id/cancel', async (request, reply) => {
     const { id: runId } = routeId.parse(request.params);
     const current = store.requestCancel(runId);
+    runtime.notifyRun(runId);
     void runtime.tick();
     return reply.code(202).send(run.parse(current));
   });
@@ -256,6 +258,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     if (previous.status !== 'failed' && previous.status !== 'cancelled') throw new HttpError(409, '此任务当前无法重试。');
     const { key } = keyed.parse(request.body);
     const item = store.retryRun(previousId, key, await runtime.lastEntry(previous.threadId));
+    runtime.notifyRun(item.id);
     void runtime.tick();
     return reply.code(202).send(run.parse(item));
   });
@@ -275,10 +278,12 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     let live: ConversationView | undefined;
     let previous = '';
     let sending = false;
+    let dirty = false;
     let closed = false;
     function stop(): void {
       if (closed) return;
       closed = true;
+      unsubscribe();
       controller.abort();
       clearInterval(refreshTimer);
       clearInterval(heartbeat);
@@ -286,8 +291,13 @@ export async function createServer(config: Config, options: { logger?: boolean; 
       response.end();
     }
     async function send(): Promise<void> {
-      if (closed || sending) return;
+      if (closed) return;
+      if (sending) {
+        dirty = true;
+        return;
+      }
       sending = true;
+      dirty = false;
       try {
         const current = required(store.getRun(runId));
         if (!watch && !isTerminal(current.status)) {
@@ -313,9 +323,14 @@ export async function createServer(config: Config, options: { logger?: boolean; 
         stop();
       } finally {
         sending = false;
+        if (dirty && !closed) {
+          dirty = false;
+          void send();
+        }
       }
     }
-    const refreshTimer = setInterval(() => { void send(); }, 400);
+    const unsubscribe = runtime.subscribeRun(runId, () => { void send(); });
+    const refreshTimer = setInterval(() => { void send(); }, 2_500);
     const heartbeat = setInterval(() => { if (!closed) response.write(': ping\n\n'); }, 15_000);
     streams.add(stop);
     response.on('close', stop);
@@ -374,6 +389,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     const scheduled = required(store.getSchedule(scheduleId));
     const { key } = keyed.parse(request.body);
     const item = store.createRun({ prompt: scheduled.prompt, requestKey: key, trigger: 'trial', scheduleId });
+    runtime.notifyRun(item.id);
     void runtime.tick();
     return reply.code(202).send(run.parse(item));
   });
@@ -461,11 +477,13 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   server.post('/api/connectors/google/:service/check', async (request) => google.check(z.object({ service: googleService }).parse(request.params).service));
   server.delete('/api/connectors/google/gmail-permissions', async () => {
     const result = google.disable('gmail', 'gmailSend');
+    runtime.notifyAllRuns();
     void runtime.tick();
     return result;
   });
   server.delete('/api/connectors/google/:service', async (request) => {
     const result = google.disable(z.object({ service: googleService }).parse(request.params).service);
+    runtime.notifyAllRuns();
     void runtime.tick();
     return result;
   });
@@ -475,6 +493,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   server.get('/api/permissions', async () => store.getPermissions());
   server.put('/api/permissions', async (request) => {
     const result = store.setPermissions(permissions.partial().parse(request.body));
+    runtime.notifyAllRuns();
     void runtime.tick();
     return result;
   });
@@ -482,6 +501,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   server.post('/api/access-requests/:id/decision', async (request) => {
     const { decision } = z.object({ decision: z.enum(['approved', 'rejected']) }).strict().parse(request.body);
     const result = store.decideAccessRequest(routeId.parse(request.params).id, decision);
+    runtime.notifyRun(result.runId);
     void runtime.tick();
     return accessRequest.parse(result);
   });

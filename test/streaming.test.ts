@@ -81,3 +81,81 @@ test('the main conversation delivers partial text before the model finishes, the
   assert.ok(sawPartial, 'Must deliver content while the provider is still waiting to finish');
   assert.ok(sawComplete);
 });
+
+test('run SSE delivers cancellation promptly via runtime notifications and cleans up on close', { timeout: 15_000 }, async (t) => {
+  const release = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const fixture = createModelServer(async (request, response) => {
+    for await (const _chunk of request) { /* Consume the model request. */ }
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.write(`data: ${JSON.stringify({
+      id: 'chat-cancel', object: 'chat.completion.chunk', created: 1, model: 'stream-model',
+      choices: [{ index: 0, delta: { role: 'assistant', content: '正在处理…' }, finish_reason: null }],
+    })}\n\n`);
+    started.resolve();
+    await release.promise;
+    response.end('data: [DONE]\n\n');
+  });
+  t.after(() => { release.resolve(); fixture.close(); fixture.closeAllConnections(); });
+  fixture.listen(0, '127.0.0.1');
+  await once(fixture, 'listening');
+  const address = fixture.address();
+  assert.ok(address && typeof address === 'object');
+  const directory = await mkdtemp(join(tmpdir(), 'halo-stream-cancel-'));
+  const server = await createServer(readConfig({ HALO_DATA_DIR: join(directory, 'data'), HALO_WORKSPACE_DIR: join(directory, 'workspace') }));
+  await configureModel(server, { model: 'stream-model', api: 'chat-completions', apiKey: 'fixture-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
+  t.after(async () => { release.resolve(); await server.close(); await rm(directory, { recursive: true, force: true }); });
+  const base = await server.listen({ host: '127.0.0.1', port: 0 });
+  const headers = { 'x-halo-request': '1' };
+  const created = thread.parse((await server.inject({ url: '/api/threads/main' })).json());
+  const item = run.parse((await server.inject({
+    method: 'POST', url: `/api/threads/${created.id}/runs`, headers,
+    payload: { key: randomUUID(), prompt: '长任务' },
+  })).json());
+
+  // Open a second stream and close it early to ensure unsubscribing on disconnect is safe.
+  const transient = new AbortController();
+  const dropped = await fetch(`${base}/api/runs/${item.id}/events`, { signal: transient.signal });
+  assert.equal(dropped.status, 200);
+  transient.abort();
+  await dropped.body?.cancel().catch(() => {});
+
+  const response = await fetch(`${base}/api/runs/${item.id}/events`, { signal: AbortSignal.timeout(10_000) });
+  assert.equal(response.status, 200);
+  assert.ok(response.body);
+  await started.promise;
+
+  let buffer = '';
+  let cancelledAt: number | null = null;
+  let sawCancelRequested = false;
+  let sawCancelled = false;
+  let elapsedMs = Number.POSITIVE_INFINITY;
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    buffer += chunk.value;
+    let boundary: number;
+    while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+      const event = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      const data = event.split('\n').find((line) => line.startsWith('data: '));
+      if (!data) continue;
+      const view = runView.parse(JSON.parse(data.slice(6)));
+      if (cancelledAt === null && view.partial === '正在处理…') {
+        cancelledAt = Date.now();
+        const cancelResponse = await server.inject({ method: 'POST', url: `/api/runs/${item.id}/cancel`, headers });
+        assert.equal(cancelResponse.statusCode, 202);
+      }
+      if (view.run.cancelRequested) sawCancelRequested = true;
+      if (view.run.status === 'cancelled') {
+        assert.notEqual(cancelledAt, null);
+        elapsedMs = Date.now() - cancelledAt!;
+        sawCancelled = true;
+      }
+    }
+  }
+  assert.ok(sawCancelRequested, 'Must deliver cancelRequested snapshot');
+  assert.ok(sawCancelled, 'Must deliver terminal cancelled snapshot');
+  assert.ok(elapsedMs < 1_500, `Expected event-driven cancellation update well under 2500ms fallback, got ${elapsedMs}ms`);
+});

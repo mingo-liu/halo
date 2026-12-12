@@ -174,6 +174,7 @@ export class AgentRuntime {
   readonly #onCompletion: (completion: Completion) => void;
   readonly #google: GoogleConnector;
   readonly #registry: ReturnType<typeof createRegistry>;
+  readonly #runListeners = new Map<string, Set<() => void>>();
   #timer: ReturnType<typeof setInterval> | undefined;
   #cycle: Promise<void> | undefined;
   #mailCycle: Promise<void> | undefined;
@@ -273,6 +274,31 @@ export class AgentRuntime {
 
   get closed() { return this.#harness.closed; }
 
+  subscribeRun(runId: string, listener: () => void): () => void {
+    let listeners = this.#runListeners.get(runId);
+    if (!listeners) {
+      listeners = new Set();
+      this.#runListeners.set(runId, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      const current = this.#runListeners.get(runId);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) this.#runListeners.delete(runId);
+    };
+  }
+
+  notifyRun(runId: string): void {
+    const listeners = this.#runListeners.get(runId);
+    if (!listeners) return;
+    for (const listener of [...listeners]) listener();
+  }
+
+  notifyAllRuns(): void {
+    for (const runId of [...this.#runListeners.keys()]) this.notifyRun(runId);
+  }
+
   async start(): Promise<void> {
     this.#store.mail.recover();
     if (!this.#config.google || this.#config.demo) this.#store.mail.staleGrant();
@@ -284,6 +310,7 @@ export class AgentRuntime {
         && !this.#foregroundWaits(item).length) {
         // Older versions could acknowledge a wake before moving the run out of waiting_approval.
         this.#store.markWaiting(item.id, false);
+        this.notifyRun(item.id);
       }
     }
     await this.#settleSubagents();
@@ -389,14 +416,23 @@ export class AgentRuntime {
         const parent = required(this.#store.getRun(child.parentRunId));
         const parentEnded = parent.cancelRequested || isTerminal(parent.status) || parent.attemptId !== child.parentAttemptId || parent.revision !== child.parentRevision;
         if (child.mode === 'foreground' && parentEnded) {
-          if (!isTerminal(run.status)) this.#store.requestCancel(run.id);
-          if (!child.signalSent) this.#store.markSubagentSignal(child.ownerTaskId);
+          if (!isTerminal(run.status)) {
+            this.#store.requestCancel(run.id);
+            this.notifyRun(child.childRunId);
+          }
+          if (!child.signalSent) {
+            this.#store.markSubagentSignal(child.ownerTaskId);
+            this.notifyRun(child.parentRunId);
+          }
         }
         if (!isTerminal(run.status) && !this.#store.getThread(run.threadId)?.piId && isPiId<TaskId>(child.ownerTaskId)) {
           const saved = await this.#harness.snapshot(childReceipt, child.ownerTaskId, context);
-          if (saved?.conversationId) this.#store.setConversation(run.threadId, saved.conversationId);
-          else if (isTerminal(parent.status) || parent.cancelRequested || parent.attemptId !== child.parentAttemptId) {
+          if (saved?.conversationId) {
+            this.#store.setConversation(run.threadId, saved.conversationId);
+            this.notifyRun(child.childRunId);
+          } else if (isTerminal(parent.status) || parent.cancelRequested || parent.attemptId !== child.parentAttemptId) {
             await this.#finish(run, 'failed', '子代理安排过程中原任务已结束，请重新安排。', null, 'delegation_interrupted');
+            this.notifyRun(child.parentRunId);
           }
         }
         if (!isTerminal(run.status)) continue;
@@ -410,6 +446,8 @@ export class AgentRuntime {
           }
           this.#store.completeSubagent(run.id, result);
           child.result = result;
+          this.notifyRun(child.childRunId);
+          this.notifyRun(child.parentRunId);
         }
         if (child.mode === 'background' && child.deliveredEntry === null && run.status !== 'cancelled') {
           const conversation = await this.#conversation(child.parentThreadId);
@@ -433,7 +471,11 @@ export class AgentRuntime {
             saved.entries[child.childRunId] = entry.id;
             return entry.id;
           }, context);
-          if (entryId !== null) this.#store.deliverSubagent(child.id, child.childRunId, entryId);
+          if (entryId !== null) {
+            this.#store.deliverSubagent(child.id, child.childRunId, entryId);
+            this.notifyRun(child.childRunId);
+            this.notifyRun(child.parentRunId);
+          }
         }
       } catch (error) { this.#report(error, child.childRunId); }
     }
@@ -476,6 +518,7 @@ export class AgentRuntime {
       if (outcome === 'duplicate') outcome = await this.#harness.signal(child.ownerTaskId, subagentDone, 'resume', { done: true }, context);
       if (outcome !== 'invalid') this.#store.markSubagentSignal(child.ownerTaskId);
     }
+    this.notifyRun(item.id);
   }
 
   async lastEntry(threadId: string): Promise<number> {
@@ -603,6 +646,7 @@ export class AgentRuntime {
       }, context);
     }
     if (submissionId !== null) this.#store.dispatchAttempt(attempt, submissionId);
+    this.notifyRun(item.id);
   }
 
   async #configure(conversation: Conversation, item: StoredRun): Promise<void> {
@@ -664,6 +708,7 @@ export class AgentRuntime {
   async #finish(item: StoredRun, status: 'succeeded' | 'failed' | 'cancelled', error: string | null, last: number | null, code: string | null = null): Promise<void> {
     this.#store.cancelForegroundChildren(item.id);
     this.#store.finishRun(item, status, error, last, code);
+    this.notifyRun(item.id);
     const conversation = await this.#conversation(item.threadId);
     this.#onCompletion({ runId: item.id, status,
       queueMs: (this.#store.getRun(item.id)?.startedAt ?? item.createdAt) - item.createdAt,
@@ -686,6 +731,7 @@ export class AgentRuntime {
         if (attempt.submissionId === null && saved.submissionId !== null) {
           this.#store.dispatchAttempt(attempt, saved.submissionId);
           attempt = this.#store.currentAttempt(item.id);
+          this.notifyRun(item.id);
         }
       }
     }
@@ -706,19 +752,23 @@ export class AgentRuntime {
       }
       conversation = await this.#harness.createConversation({ ownership: { kind: 'ownerless' } }, context);
       this.#store.setConversation(item.threadId, conversation.id);
+      this.notifyRun(item.id);
     }
     if (attempt && (attempt.revision !== item.revision || attempt.phase === 'superseding')) {
       this.#store.cancelForegroundChildren(item.id);
       this.#store.setAttemptPhase(attempt.id, 'superseding');
       this.#store.cancelPendingApprovals(item.id);
+      this.notifyRun(item.id);
       await conversation.abort(context);
       this.#store.setAttemptPhase(attempt.id, 'superseded', await this.lastEntry(item.threadId));
+      this.notifyRun(item.id);
       attempt = undefined;
     }
     item = required(this.#store.getRun(item.id));
     if (item.cancelRequested) return;
     if (!attempt || attempt.phase === 'superseded' || (attempt.phase === 'failed' && item.status === 'retry_wait')) {
       attempt = this.#store.createAttempt(item.id, await this.lastEntry(item.threadId));
+      this.notifyRun(item.id);
     }
     if (attempt.phase === 'preparing') {
       try { await this.#configure(conversation, item); }
@@ -759,7 +809,10 @@ export class AgentRuntime {
           && message.content.some((part) => part.type === 'toolCall' && hasSideEffect(part.name)
             && !operations.some((entry) => entry.callId === part.id && entry.replay === 'safe' && entry.status === 'completed')));
         const error = failureMessage(reason);
-        if (retryable && !unsafe && !denied && this.#store.scheduleRetry(current, attempt, reason, error, last)) return;
+        if (retryable && !unsafe && !denied && this.#store.scheduleRetry(current, attempt, reason, error, last)) {
+          this.notifyRun(item.id);
+          return;
+        }
         const code = denied ? 'approval_rejected' : retryable && unsafe ? 'unsafe_operation'
           : retryable && current.retryCount >= current.maxRetries ? 'retry_exhausted' : retryable ? 'deadline_exceeded' : reason;
         await this.#finish(current, 'failed', failureMessage(code), last, code);
@@ -777,8 +830,10 @@ export class AgentRuntime {
     if (current.cancelRequested || current.revision !== attempt.revision) return;
     const childWaiting = this.#foregroundWaits(current).some((child) => this.#store.getRun(child.childRunId)?.status === 'waiting_approval');
     const approvalPending = this.#store.accessRequestsForRun(item.id).some((approval) => approval.status === 'pending');
-    if (childWaiting || approvalPending) this.#store.markWaiting(item.id, true);
-    else await this.#wakeTools(current);
+    if (childWaiting || approvalPending) {
+      this.#store.markWaiting(item.id, true);
+      if (current.status !== 'waiting_approval') this.notifyRun(item.id);
+    } else await this.#wakeTools(current);
   }
 
   async history(threadId: string, before?: number): Promise<History> {
