@@ -57,8 +57,8 @@ test('concurrent initialization migrates old databases and creates one durable m
 });
 
 test('main conversation APIs preserve identity and reject archive, deletion and identity changes', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'halo-main-api-'));
-  const config = readConfig({ HALO_DATA_DIR: dataDir, HALO_DEMO: '1' });
+  const directory = await mkdtemp(join(tmpdir(), 'halo-main-api-'));
+  const config = readConfig({ HALO_DATA_DIR: join(directory, 'data'), HALO_WORKSPACE_DIR: join(directory, 'workspace'), HALO_DEMO: '1' });
   let server = await createServer(config);
   try {
     const results = await Promise.all(Array.from({ length: 8 }, () => server.inject({ url: '/api/threads/main' })));
@@ -78,7 +78,7 @@ test('main conversation APIs preserve identity and reject archive, deletion and 
     server = await createServer(config);
     assert.deepEqual(thread.parse((await server.inject({ url: '/api/threads/main' })).json()), main);
     assert.equal(thread.array().parse((await server.inject({ url: '/api/threads' })).json()).filter(({ kind }) => kind === 'main').length, 1);
-  } finally { await server.close(); await rm(dataDir, { recursive: true, force: true }); }
+  } finally { await server.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
 test('main history and model context survive restart and backup, stay isolated, and are cleared by reset', { timeout: 25_000 }, async (t) => {
@@ -95,17 +95,19 @@ test('main history and model context survive restart and backup, stay isolated, 
   await once(model, 'listening');
   const address = model.address();
   assert.ok(address && typeof address === 'object');
-  const dataDir = await mkdtemp(join(tmpdir(), 'halo-main-history-'));
+  const root = await mkdtemp(join(tmpdir(), 'halo-main-history-'));
+  const dataDir = join(root, 'data');
+  const workspaceDir = join(root, 'workspace');
   const backupDir = await mkdtemp(join(tmpdir(), 'halo-main-backup-'));
   const restoreDir = await mkdtemp(join(tmpdir(), 'halo-main-restore-'));
-  const config = readConfig({ HALO_DATA_DIR: dataDir });
+  const config = readConfig({ HALO_DATA_DIR: dataDir, HALO_WORKSPACE_DIR: workspaceDir });
   let server = await createServer(config);
   await configureModel(server, { model: 'main-model', api: 'chat-completions', apiKey: 'fixture-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
   t.after(async () => {
     await server.close();
     model.close();
     model.closeAllConnections();
-    await Promise.all([dataDir, backupDir, restoreDir].map((path) => rm(path, { recursive: true, force: true })));
+    await Promise.all([root, backupDir, restoreDir].map((path) => rm(path, { recursive: true, force: true })));
   });
   async function submit(threadId: string, prompt: string, files: { name: string; data: string }[] = []) {
     const result = await server.inject({ method: 'POST', url: `/api/threads/${threadId}/runs`, headers, payload: { key: randomUUID(), prompt, files } });
@@ -140,7 +142,7 @@ test('main history and model context survive restart and backup, stay isolated, 
   assert.match(exported.body, /MAIN_CONTEXT_MARKER/);
   await server.close();
   const backup = await execute(process.execPath, [fileURLToPath(new URL('../apps/server/storage/backup.ts', import.meta.url)), backupDir], {
-    env: { ...process.env, HALO_DATA_DIR: dataDir, HOME: dataDir },
+    env: { ...process.env, HALO_DATA_DIR: dataDir, HALO_WORKSPACE_DIR: workspaceDir, HOME: dataDir },
   });
   for (const name of ['app.sqlite', 'pi.sqlite', 'connector.key']) await copyFile(join(backup.stdout.trim(), name), join(restoreDir, name));
   server = await createServer({ ...config, dataDir: restoreDir });

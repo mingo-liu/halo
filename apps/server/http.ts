@@ -171,7 +171,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
 
   server.get('/api/workspace-files/:name', async (request) => {
     const { name } = z.object({ name: workspaceFileName }).parse(request.params);
-    const content = readWorkspaceFile(workspaceDirectory(), name);
+    const content = readWorkspaceFile(workspaceDirectory(config.workspaceDir), name);
     return { name, content, version: contentHash(content) };
   });
   server.put('/api/workspace-files/:name', { bodyLimit: 200 * 1024 }, async (request) => {
@@ -181,7 +181,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
       try { memoryEntries(input.content); }
       catch { throw new HttpError(400, '记忆条目标记无效或编号重复，请保留完整的条目注释。'); }
     }
-    replaceWorkspaceFile(workspaceDirectory(), name, input.content, input.version);
+    replaceWorkspaceFile(workspaceDirectory(config.workspaceDir), name, input.content, input.version);
     return { name, content: input.content, version: contentHash(input.content) };
   });
 

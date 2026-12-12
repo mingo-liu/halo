@@ -47,9 +47,9 @@ test('due schedules create one task per occurrence and skip old backlogs', () =>
 });
 
 test('SQLite-backed API keeps report downloads after reopen and no longer exposes note routes', { timeout: 35_000 }, async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'halo-test-'));
+  const root = await mkdtemp(join(tmpdir(), 'halo-test-'));
   const config = {
-    dataDir, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1,
+    dataDir: join(root, 'data'), workspaceDir: join(root, 'workspace'), host: '127.0.0.1', port: 8788, demo: true, concurrency: 1,
     origin: 'http://localhost:8788',
   } satisfies Config;
   let server: Awaited<ReturnType<typeof createServer>> | undefined;
@@ -129,14 +129,19 @@ test('SQLite-backed API keeps report downloads after reopen and no longer expose
     assert.ok(inbox.some((item) => item.runId === trial.id && item.kind === 'result'));
   } finally {
     if (server) await server.close();
-    await rm(dataDir, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
 
 test('a task admitted before SIGKILL continues after restart', { timeout: 25_000 }, async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'halo-crash-'));
-  const child = fork(fileURLToPath(new URL('./fixtures/crash-worker.ts', import.meta.url)), [dataDir], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+  const root = await mkdtemp(join(tmpdir(), 'halo-crash-'));
+  const dataDir = join(root, 'data');
+  const workspaceDir = join(root, 'workspace');
+  const child = fork(fileURLToPath(new URL('./fixtures/crash-worker.ts', import.meta.url)), [dataDir], {
+    env: { ...process.env, HALO_WORKSPACE_DIR: workspaceDir },
+    stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+  });
   const ended = once(child, 'exit');
   let server: Awaited<ReturnType<typeof createServer>> | undefined;
   try {
@@ -149,7 +154,7 @@ test('a task admitted before SIGKILL continues after restart', { timeout: 25_000
     assert.ok(child.kill('SIGKILL'));
     await ended;
     server = await createServer({
-      dataDir, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1,
+      dataDir, workspaceDir, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1,
       origin: undefined,
     });
     for (let attempt = 0; attempt < 150; attempt += 1) {
@@ -169,6 +174,6 @@ test('a task admitted before SIGKILL continues after restart', { timeout: 25_000
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await ended;
     if (server) await server.close();
-    await rm(dataDir, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });

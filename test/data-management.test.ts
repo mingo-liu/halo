@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
@@ -16,9 +16,10 @@ import { Store } from '../apps/server/storage/store.ts';
 const headers = { 'x-halo-request': '1' };
 const memory = { version: 1, notes: [{ title: '导入的笔记', markdown: 'PRIVATE_MEMORY_MARKER' }], preferences: { language: 'English', format: '列表', topics: '数据库' } };
 async function workspace() {
-  const directory = await mkdtemp(join(tmpdir(), 'halo-data-'));
-  const config = { dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined } satisfies Parameters<typeof createServer>[0];
-  return { directory, config, server: await createServer(config) };
+  const root = await mkdtemp(join(tmpdir(), 'halo-data-'));
+  const directory = join(root, 'data');
+  const config = { dataDir: directory, workspaceDir: join(root, 'workspace'), host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined } satisfies Parameters<typeof createServer>[0];
+  return { root, directory, config, server: await createServer(config) };
 }
 type Server = Awaited<ReturnType<typeof createServer>>;
 async function finished(server: Server, id: string) {
@@ -78,7 +79,7 @@ test('upgrade stops a run waiting for the retired tool and preserves its note an
       assert.match(exported.body, /"kind":"noteApproval".*"status":"cancelled"/);
       await finished(server, (await submit(server)).id);
     } finally { await server.close(); }
-  } finally { await rm(fixture.directory, { recursive: true, force: true }); }
+  } finally { await rm(fixture.root, { recursive: true, force: true }); }
 });
 
 test('legacy memory import restores preferences only and remains idempotent across restart', async () => {
@@ -99,11 +100,13 @@ test('legacy memory import restores preferences only and remains idempotent acro
     const exported = await server.inject({ url: '/api/data/memory' });
     assert.match(exported.headers['content-disposition'] ?? '', /halo-memory.json/);
     assert.deepEqual(memoryArchive.parse(exported.json()), { ...memory, notes: [] });
-  } finally { await server.close(); await rm(fixture.directory, { recursive: true, force: true }); }
+  } finally { await server.close(); await rm(fixture.root, { recursive: true, force: true }); }
 });
 
 test('business export includes all tasks beyond UI limits, attachments and history, while excluding connection secrets', async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), 'halo-export-'));
+  const root = await mkdtemp(join(tmpdir(), 'halo-export-'));
+  const directory = join(root, 'data');
+  await mkdir(directory, { recursive: true });
   const store = new Store(join(directory, 'app.sqlite'));
   for (let index = 0; index < 205; index += 1) {
     const item = store.createRun({ prompt: `Old run ${index}`, requestKey: randomUUID(), trigger: 'manual' });
@@ -112,7 +115,7 @@ test('business export includes all tasks beyond UI limits, attachments and histo
   store.close();
   seedLegacyNote(directory);
   t.mock.method(globalThis, 'fetch', async () => Response.json({ login: 'octocat' }));
-  const server = await createServer({ dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined });
+  const server = await createServer({ dataDir: directory, workspaceDir: join(root, 'workspace'), host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined });
   try {
     await server.inject({ method: 'PUT', url: '/api/connectors/github', headers, payload: { token: 'github_pat_DO_NOT_EXPORT' } });
     const item = await submit(server);
@@ -132,7 +135,7 @@ test('business export includes all tasks beyond UI limits, attachments and histo
     assert.doesNotMatch(exported.body, /github_pat_DO_NOT_EXPORT|encryptedToken|connector.key|submissionId|requestKey/);
     assert.equal((await server.inject({ url: '/api/data/summary' })).statusCode, 200);
     assert.equal((await server.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: '导出后可继续操作' } })).statusCode, 201);
-  } finally { await server.close(); await rm(directory, { recursive: true, force: true }); }
+  } finally { await server.close(); await rm(root, { recursive: true, force: true }); }
 });
 
 test('reset requires explicit confirmation and an idle workspace, removes both stores, and starts a usable runtime', async (t) => {
@@ -165,7 +168,7 @@ test('reset requires explicit confirmation and an idle workspace, removes both s
     await server.close();
     server = await createServer(fixture.config);
     assert.equal(dataSummary.parse((await server.inject({ url: '/api/data/summary' })).json()).runs, 1);
-  } finally { await server.close(); await rm(fixture.directory, { recursive: true, force: true }); }
+  } finally { await server.close(); await rm(fixture.root, { recursive: true, force: true }); }
 });
 
 test('a reset startup failure restores original data and returns a failure instead of reporting an empty success', async (t) => {
@@ -190,7 +193,7 @@ test('a reset startup failure restores original data and returns a failure inste
     assert.match(result.body, /原工作台已恢复/);
     assert.equal((await server.inject({ url: '/health' })).statusCode, 200);
     assert.equal(memoryArchive.parse((await server.inject({ url: '/api/data/memory' })).json()).preferences?.language, 'English');
-  } finally { await server.close(); await rm(fixture.directory, { recursive: true, force: true }); }
+  } finally { await server.close(); await rm(fixture.root, { recursive: true, force: true }); }
 });
 
 test('export blocks concurrent mutations and resumes admission when the stream finishes', async (t) => {
@@ -215,5 +218,5 @@ test('export blocks concurrent mutations and resumes admission when the stream f
     release();
     assert.equal((await exporting).statusCode, 200);
     assert.equal((await server.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: '恢复操作' } })).statusCode, 201);
-  } finally { release(); await server.close(); await rm(fixture.directory, { recursive: true, force: true }); }
+  } finally { release(); await server.close(); await rm(fixture.root, { recursive: true, force: true }); }
 });

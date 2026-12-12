@@ -6,7 +6,7 @@ import { run, runView, thread } from '../../packages/contracts/index.ts';
 const dataDir = process.argv[2];
 if (!dataDir || !process.send) throw new Error('Expected data directory and IPC channel.');
 const port = 8788;
-const server = await createServer({ dataDir, port, host: '127.0.0.1', demo: true, concurrency: 1, origin: undefined });
+const server = await createServer({ dataDir, workspaceDir: process.env.HALO_WORKSPACE_DIR, port, host: '127.0.0.1', demo: true, concurrency: 1, origin: undefined });
 const headers = { 'x-halo-request': '1', 'content-type': 'application/json' };
 const created = thread.parse((await server.inject({
   method: 'POST', url: '/api/threads', payload: { title: '重启恢复验证' }, headers,

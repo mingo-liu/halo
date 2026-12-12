@@ -27,7 +27,7 @@ mock.method(fs, 'rm', async (path: string, options?: Parameters<typeof rm>[1]) =
 });
 syncBuiltinESMExports();
 
-const server = await createServer({ dataDir, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined });
+const server = await createServer({ dataDir, workspaceDir: process.env.HALO_WORKSPACE_DIR, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined });
 const openRuntime = AgentRuntime.open;
 mock.method(AgentRuntime, 'open', async (...args: Parameters<typeof openRuntime>) => {
   // Store has opened the replacement app.sqlite. The replacement Pi database has yet to open.

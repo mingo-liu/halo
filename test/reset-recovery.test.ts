@@ -20,12 +20,12 @@ const headers = { 'x-halo-request': '1' };
 const prompt = '调研 SQLite WAL RESET_RECOVERY_TEST';
 const token = 'fixture-reset-credential';
 
-function config(dataDir: string) {
-  return { dataDir, host: '127.0.0.1', port: 8788, concurrency: 1, demo: true, origin: undefined };
+function config(dataDir: string, workspaceDir: string) {
+  return { dataDir, workspaceDir, host: '127.0.0.1', port: 8788, concurrency: 1, demo: true, origin: undefined };
 }
 
-async function seed(dataDir: string) {
-  const app = await createServer(config(dataDir));
+async function seed(dataDir: string, workspaceDir: string) {
+  const app = await createServer(config(dataDir, workspaceDir));
   try {
     const created = thread.parse((await app.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: '重置恢复测试' } })).json());
     const item = run.parse((await app.inject({ method: 'POST', url: `/api/threads/${created.id}/runs`, headers,
@@ -44,15 +44,16 @@ for (const point of ['staging', 'initializing', 'restoring', 'committed']) {
   test(`a process killed during reset at ${point} opens the correct workspace on restart`, { timeout: 15_000 }, async () => {
     const root = await mkdtemp(join(tmpdir(), 'halo-reset-crash-'));
     const dataDir = join(root, 'data');
+    const workspaceDir = join(root, 'workspace');
     try {
-      const item = await seed(dataDir);
+      const item = await seed(dataDir, workspaceDir);
       const credentials = new ConnectorCredentials(dataDir);
       const store = new Store(join(dataDir, 'app.sqlite'));
       try { store.saveGitHubConnection({ login: 'fixture', encryptedToken: credentials.encrypt(token), checkedAt: Date.now(), message: '' }); }
       finally { store.close(); }
 
       const child = spawn(process.execPath, [worker, dataDir, point], {
-        env: { ...process.env, HOME: join(root, 'home') }, stdio: ['ignore', 'ignore', 'pipe'],
+        env: { ...process.env, HOME: join(root, 'home'), HALO_WORKSPACE_DIR: workspaceDir }, stdio: ['ignore', 'ignore', 'pipe'],
       });
       let errors = '';
       child.stderr.setEncoding('utf8').on('data', (chunk: string) => { errors += chunk; });
@@ -69,7 +70,7 @@ for (const point of ['staging', 'initializing', 'restoring', 'committed']) {
 
       assert.match(await readFile(join(dataDir, '.reset-state.json'), 'utf8'), new RegExp(`"phase":"${point}"`));
       for (let boot = 0; boot < 2; boot += 1) {
-        const app = await createServer(config(dataDir));
+        const app = await createServer(config(dataDir, workspaceDir));
         try {
           assert.equal((await app.inject({ url: '/health' })).statusCode, 200);
           const summary = dataSummary.parse((await app.inject({ url: '/api/data/summary' })).json());
@@ -96,21 +97,23 @@ for (const point of ['staging', 'initializing', 'restoring', 'committed']) {
 }
 
 test('startup preserves unrecognized legacy reset files and refuses an incomplete reset snapshot', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'halo-reset-invalid-'));
+  const root = await mkdtemp(join(tmpdir(), 'halo-reset-invalid-'));
+  const dataDir = join(root, 'data');
+  const workspaceDir = join(root, 'workspace');
   try {
-    const originalApp = await createServer(config(dataDir));
+    const originalApp = await createServer(config(dataDir, workspaceDir));
     await originalApp.close();
     const id = randomUUID();
     const staged = join(dataDir, `.reset-${id}`);
     const original = await readFile(join(dataDir, 'app.sqlite'));
     await mkdir(staged);
     await rename(join(dataDir, 'app.sqlite'), join(staged, 'app.sqlite'));
-    await assert.rejects(createServer(config(dataDir)), /Unrecognized Halo reset files/);
+    await assert.rejects(createServer(config(dataDir, workspaceDir)), /Unrecognized Halo reset files/);
     assert.ok(!(await readdir(dataDir)).includes('app.sqlite'));
 
     await writeFile(join(dataDir, '.reset-state.json'), JSON.stringify({ version: 1, id, phase: 'initializing', files: ['app.sqlite', 'pi.sqlite'] }));
-    await assert.rejects(createServer(config(dataDir)), /Incomplete Halo reset snapshot/);
+    await assert.rejects(createServer(config(dataDir, workspaceDir)), /Incomplete Halo reset snapshot/);
     assert.deepEqual(await readFile(join(staged, 'app.sqlite')), original);
     assert.ok((await readdir(dataDir)).includes('pi.sqlite'));
-  } finally { await rm(dataDir, { recursive: true, force: true }); }
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

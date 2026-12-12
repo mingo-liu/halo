@@ -41,11 +41,12 @@ async function fixture(t: TestContext, handle: (body: ModelInput, response: Serv
   await once(model, 'listening');
   const address = model.address();
   assert.ok(address && typeof address === 'object');
-  const dataDir = await mkdtemp(join(tmpdir(), 'halo-steer-'));
-  const config = readConfig({ HALO_DATA_DIR: dataDir });
+  const root = await mkdtemp(join(tmpdir(), 'halo-steer-'));
+  const dataDir = join(root, 'data');
+  const config = readConfig({ HALO_DATA_DIR: dataDir, HALO_WORKSPACE_DIR: join(root, 'workspace') });
   const state = { app: await createServer(config), config, requests, dataDir };
   await configureModel(state.app, { model: 'steer-model', api: 'chat-completions', apiKey: 'fixture-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
-  t.after(async () => { await state.app.close(); model.close(); model.closeAllConnections(); await rm(dataDir, { recursive: true, force: true }); });
+  t.after(async () => { await state.app.close(); model.close(); model.closeAllConnections(); await rm(root, { recursive: true, force: true }); });
   return state;
 }
 

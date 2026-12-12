@@ -198,7 +198,7 @@ export class AgentRuntime {
     report: (error: unknown, runId?: string) => void;
     completion: (completion: Completion) => void;
   }, github?: GitHubConnector, google = new GoogleConnector(store, config.dataDir, config.google, !!config.google && !config.demo)) {
-    const workspace = workspaceDirectory();
+    const workspace = workspaceDirectory(config.workspaceDir);
     await mkdir(workspace, { recursive: true });
     initializeWorkspace(workspace);
     const settings = config.sandbox ?? defaultSandboxSettings;
@@ -606,7 +606,7 @@ export class AgentRuntime {
   }
 
   async #configure(conversation: Conversation, item: StoredRun): Promise<void> {
-    const cwd = workspaceDirectory();
+    const cwd = workspaceDirectory(this.#config.workspaceDir);
     const now = new Date();
     const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const clock = { utc: now.toISOString(), timezone,

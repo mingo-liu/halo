@@ -75,9 +75,10 @@ test('GitHub connector verifies credentials, encrypts storage, filters PRs and r
 });
 
 test('connector API protects mutations and never returns tokens, including after reopen', async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), 'halo-github-api-'));
+  const root = await mkdtemp(join(tmpdir(), 'halo-github-api-'));
+  const directory = join(root, 'data');
   t.mock.method(globalThis, 'fetch', async () => Response.json({ login: 'octocat' }));
-  const config = { dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined } satisfies Parameters<typeof createServer>[0];
+  const config = { dataDir: directory, workspaceDir: join(root, 'workspace'), host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined } satisfies Parameters<typeof createServer>[0];
   let server = await createServer(config);
   const url = '/api/connectors/github';
   const token = 'github_pat_fixture_secret';
@@ -96,7 +97,7 @@ test('connector API protects mutations and never returns tokens, including after
     assert.equal((await server.inject({ method: 'DELETE', url, headers })).statusCode, 200);
     assert.equal(githubConnection.parse((await server.inject({ url })).json()).status, 'disconnected');
     assert.doesNotMatch((await readFile(join(directory, 'app.sqlite'))).toString(), /github_pat_fixture_secret/);
-  } finally { await server.close(); await rm(directory, { recursive: true, force: true }); }
+  } finally { await server.close(); await rm(root, { recursive: true, force: true }); }
 });
 
 test('disconnect wins over in-flight connect and private reads', async (t) => {
@@ -151,7 +152,7 @@ test('Agent calls the real GitHub connector without disclosing the access token 
   await once(fixture, 'listening');
   const address = fixture.address();
   assert.ok(address && typeof address === 'object');
-  const server = await createServer(readConfig({ HALO_DATA_DIR: directory }));
+  const server = await createServer(readConfig({ HALO_DATA_DIR: join(directory, 'data'), HALO_WORKSPACE_DIR: join(directory, 'workspace') }));
   await configureModel(server, { model: 'fixture', api: 'chat-completions', apiKey: 'model-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
   const headers = { 'x-halo-request': '1' };
   try {
