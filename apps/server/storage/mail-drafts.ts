@@ -99,7 +99,11 @@ export class MailDrafts {
   }
 
   sendingInThread(threadId: string) {
-    return Boolean(this.#db.prepare(`${fields} WHERE r.threadId = ? AND m.state = 'sending' LIMIT 1`).get(threadId));
+    return Boolean(this.#db.prepare(`${fields} WHERE r.threadId = ? AND m.state IN ('queued', 'sending') LIMIT 1`).get(threadId));
+  }
+
+  deleteForThread(threadId: string) {
+    this.#db.prepare('DELETE FROM mail_drafts WHERE runId IN (SELECT id FROM runs WHERE threadId = ?)').run(threadId);
   }
 
   failBeforeSend(draft: StoredMail, state: 'stale' | 'failed', reason: string) {

@@ -548,7 +548,7 @@ export class Store {
       const children = this.subagentsForThread(id);
       const threadIds = [id, ...children.map((child) => child.childThreadId)];
       if (this.activeRuns().some((item) => threadIds.includes(item.threadId))) throw new HttpError(409, '请先停止这个会话及其子代理中正在执行的任务，再删除对话。');
-      if (this.mail.sendingInThread(id)) throw new HttpError(409, '请等待邮件发送结果，再删除对话。');
+      if (threadIds.some((threadId) => this.mail.sendingInThread(threadId))) throw new HttpError(409, '请等待邮件发送结果，再删除对话。');
       // Both databases must remain recoverable if the process stops between their commits.
       for (const threadId of threadIds) {
         const piId = required(this.getThread(threadId)).piId;
@@ -574,6 +574,7 @@ export class Store {
     this.#db.prepare(`DELETE FROM inbox WHERE runId IN (${runs})`).run(id);
     this.#db.prepare(`DELETE FROM approvals WHERE runId IN (${runs})`).run(id);
     this.#db.prepare(`DELETE FROM access_requests WHERE runId IN (${runs})`).run(id);
+    this.mail.deleteForThread(id);
     this.#db.prepare(`DELETE FROM sources WHERE runId IN (${runs})`).run(id);
     this.#db.prepare(`DELETE FROM artifacts WHERE runId IN (${runs})`).run(id);
     this.#db.prepare(`DELETE FROM tool_receipts WHERE taskId IN (SELECT taskId FROM tool_budget WHERE runId IN (${runs})
