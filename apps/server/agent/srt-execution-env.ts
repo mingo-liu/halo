@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import { mkdtemp, mkdir, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, mkdir, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -22,6 +22,8 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const nodeDirectory = dirname(process.execPath);
 const searchPath = [nodeDirectory, '/usr/local/bin', '/usr/bin', '/bin', '/opt/homebrew/bin'].join(':');
 const nothing = z.null().transform(() => undefined);
+
+const DEFAULT_SPILL_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 type FinalResponse = Exclude<Response, { type: 'output' }>;
 
@@ -53,6 +55,47 @@ export class SrtExecutionEnv implements ExecutionEnv {
     } finally {
       await env.cleanup();
     }
+  }
+
+  static async cleanupStaleSpills(options?: { baseDir?: string; maxAgeMs?: number; now?: number }): Promise<number> {
+    const baseDir = options?.baseDir ?? tmpdir();
+    const maxAgeMs = options?.maxAgeMs ?? DEFAULT_SPILL_MAX_AGE_MS;
+    const now = options?.now ?? Date.now();
+    let entries: string[];
+    try {
+      entries = await readdir(baseDir);
+    } catch {
+      return 0;
+    }
+    let removed = 0;
+    for (const name of entries) {
+      if (!name.startsWith('halo-srt-')) continue;
+      const candidate = join(baseDir, name);
+      try {
+        const info = await lstat(candidate);
+        if (!info.isDirectory()) continue;
+        // Active SRT sessions retain policy.json until SandboxProcess.#finish removes it.
+        const hasPolicy = await lstat(join(candidate, 'policy.json')).then(
+          () => true,
+          (error: unknown) => {
+            if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return false;
+            throw error;
+          },
+        );
+        if (hasPolicy) continue;
+        const tmpInfo = await lstat(join(candidate, 'tmp')).catch((error: unknown) => {
+          if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined;
+          throw error;
+        });
+        const lastModified = tmpInfo ? Math.max(info.mtimeMs, tmpInfo.mtimeMs) : info.mtimeMs;
+        if (now - lastModified < maxAgeMs) continue;
+        await rm(candidate, { recursive: true, force: true });
+        removed += 1;
+      } catch {
+        // Skip unreadable or concurrently removed entries so cleanup of remaining directories proceeds.
+      }
+    }
+    return removed;
   }
 
   restrictWrites(): void { this.#readOnly = true; }
