@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Readable } from 'node:stream';
 import fastify from 'fastify';
 import type { FastifyInstance } from 'fastify';
 import fastifyStatic from '@fastify/static';
@@ -17,13 +16,13 @@ import { AgentRuntime } from './agent/runtime.ts';
 import { Store } from './storage/store.ts';
 import { parseFiles } from './attachments/attachments.ts';
 import { registerModelRoutes } from './models/routes.ts';
+import { registerConnectorRoutes } from './connectors/routes.ts';
 import { GitHubConnector } from './connectors/github/github.ts';
-import { GoogleConnector, googleOAuthNotConfigured } from './connectors/google/google.ts';
+import { GoogleConnector } from './connectors/google/google.ts';
 import { googleCallbackPath } from './connectors/google/google-oauth.ts';
-import { googleAuthorizationRequest, googleOAuthState, googleService } from '../../packages/contracts/google.ts';
 import { mailDecision, mailDraft, mailEdit } from '../../packages/contracts/mail.ts';
-import { MAX_MEMORY_IMPORT_BYTES, memoryArchive, memoryImport } from '../../packages/contracts/data.ts';
-import { commitWorkspace, recoverWorkspace, stageWorkspace } from './storage/data-files.ts';
+import { recoverWorkspace } from './storage/data-files.ts';
+import { registerDataRoutes } from './storage/data-routes.ts';
 import { workspaceFileName, workspaceFileUpdate } from '../../packages/contracts/workspace.ts';
 import { contentHash, memoryEntries, readWorkspaceFile, replaceWorkspaceFile, workspaceDirectory } from './agent/workspace-memory.ts';
 import { modelUpdate } from '../../packages/contracts/model.ts';
@@ -36,7 +35,6 @@ const manualInput = z.object({ prompt, key: id, files: uploadFile.array().max(MA
 const keyed = z.object({ key: id });
 const scheduleParams = z.object({ scheduleId: id });
 const empty = { ok: true };
-const resetCleanupFailed = '新工作台已启动，但旧数据清理失败，请检查数据目录中的 .reset- 文件夹。';
 
 export async function createServer(config: Config, options: { logger?: boolean; onFatal?: (server: FastifyInstance) => void } = {}) {
   mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
@@ -405,89 +403,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   });
   server.get('/api/preferences', async () => store.getPreferences());
   server.put('/api/preferences', async (request) => store.setPreferences(preferences.parse(request.body)));
-  server.get('/api/connectors/github', async () => github.status());
-  server.get('/api/connectors/github/oauth', async () => ({ configured: github.oauth !== undefined }));
-  server.post('/api/connectors/github/oauth', async (request, reply) => {
-    const origin = request.headers.origin ?? `${request.protocol}://${request.host}`;
-    if (github.registration.origin !== origin) {
-      throw new HttpError(400, '请使用配置的 Halo 地址连接 GitHub。');
-    }
-    const authorization = github.beginAuthorization();
-    const { cookie, ...body } = authorization;
-    return reply.header('set-cookie', cookie).send(body);
-  });
-  server.get(githubRegistrationPath, { logLevel: 'silent' }, async (request, reply) => {
-    try {
-      const installation = await github.completeRegistration(request.query, request.headers.cookie);
-      return reply.header('set-cookie', installation.cookie).code(303).redirect(installation.url);
-    } catch {
-      return reply.header('set-cookie', github.registration.cookie('', 0)).code(303).redirect('/settings?section=connectors&github=failed');
-    }
-  });
-  server.get(githubInstalledPath, { logLevel: 'silent' }, async (request, reply) => {
-    try {
-      const authorization = github.completeInstallation(request.query, request.headers.cookie);
-      return reply.header('set-cookie', [github.registration.cookie('', 0), authorization.cookie]).code(303).redirect(authorization.url);
-    } catch {
-      return reply.header('set-cookie', github.registration.cookie('', 0)).code(303).redirect('/settings?section=connectors&github=failed');
-    }
-  });
-  // Authorization codes and state must never appear in request logs.
-  server.get(githubCallbackPath, { logLevel: 'silent' }, async (request, reply) => {
-    let result = 'connected';
-    try { await github.completeAuthorization(request.query, request.headers.cookie); }
-    catch (error) {
-      result = error instanceof HttpError && error.statusCode === 403 ? 'denied'
-        : error instanceof HttpError && error.statusCode === 400 ? 'expired' : 'failed';
-    }
-    if (github.oauth) reply.header('set-cookie', github.oauth.cookie('', 0));
-    return reply.code(303).redirect(`/settings?section=connectors&github=${result}`);
-  });
-  server.put('/api/connectors/github', async (request) => github.connect(request.body));
-  server.post('/api/connectors/github/check', async () => github.check());
-  server.delete('/api/connectors/github', async () => github.disconnect());
-  server.get('/api/connectors/google', async () => google.status());
-  server.post('/api/connectors/google/oauth', async (request, reply) => {
-    const input = googleAuthorizationRequest.parse(request.body);
-    if (!google.oauth) throw new HttpError(503, googleOAuthNotConfigured);
-    const origin = request.headers.origin ?? `${request.protocol}://${request.host}`;
-    if (new URL(google.oauth.config.callbackUrl).origin !== origin) throw new HttpError(400, '请使用配置的 Halo 地址连接 Google。');
-    const { cookie, ...body } = google.beginAuthorization('service' in input ? input.service : input.gmailPermissions, 'granular' in input);
-    return reply.header('set-cookie', cookie).send(body);
-  });
-  server.get(googleCallbackPath, { logLevel: 'silent' }, async (request, reply) => {
-    let result = 'connected';
-    let reviewCookie: string | undefined;
-    try { reviewCookie = await google.completeAuthorization(request.query, request.headers.cookie); }
-    catch (error) {
-      result = error instanceof HttpError && error.statusCode === 403 ? 'denied'
-        : error instanceof HttpError && error.statusCode === 400 ? 'expired'
-        : error instanceof HttpError && error.statusCode === 409 ? 'changed' : 'failed';
-    }
-    if (google.oauth) reply.header('set-cookie', [google.oauth.cookie('', 0), ...(reviewCookie ? [reviewCookie] : [])]);
-    const parsed = z.object({ state: googleOAuthState }).safeParse(request.query);
-    const fragment = new URLSearchParams({ googleOAuth: parsed.success ? parsed.data.state : '', result });
-    return reply.code(303).redirect(`/settings?section=connectors#${fragment}`);
-  });
-  server.post('/api/connectors/google/oauth/cancel', { logLevel: 'silent' }, async (request) => {
-    const { state } = z.object({ state: googleOAuthState }).strict().parse(request.body);
-    google.cancelAuthorization(state);
-    return empty;
-  });
-  server.post('/api/connectors/google/:service/check', async (request) => google.check(z.object({ service: googleService }).parse(request.params).service));
-  server.delete('/api/connectors/google/gmail-permissions', async () => {
-    const result = google.disable('gmail', 'gmailSend');
-    runtime.notifyAllRuns();
-    void runtime.tick();
-    return result;
-  });
-  server.delete('/api/connectors/google/:service', async (request) => {
-    const result = google.disable(z.object({ service: googleService }).parse(request.params).service);
-    runtime.notifyAllRuns();
-    void runtime.tick();
-    return result;
-  });
-  server.delete('/api/connectors/google', async () => google.disconnect());
+  registerConnectorRoutes(server, () => ({ github, google, runtime }));
   server.get('/api/execution-security', async () => runtime.executionSecurity);
   server.put('/api/execution-security', async (request) => runtime.setExecutionMode(executionModeUpdate.parse(request.body).mode));
   server.get('/api/permissions', async () => store.getPermissions());
@@ -505,106 +421,28 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     void runtime.tick();
     return accessRequest.parse(result);
   });
-  server.get('/api/data/summary', async () => store.dataSummary());
-  server.get('/api/data/memory', async (_request, reply) => {
-    const data = memoryArchive.safeParse(store.exportMemory());
-    if (!data.success) throw new HttpError(413, '记忆超过单次导入上限，请使用业务数据导出。');
-    const output = JSON.stringify(data.data, null, 2);
-    if (Buffer.byteLength(output) > MAX_MEMORY_IMPORT_BYTES) throw new HttpError(413, '记忆超过 8 MB，请使用业务数据导出。');
-    return reply.type('application/json').header('content-disposition', 'attachment; filename="halo-memory.json"').send(output);
-  });
-  server.post('/api/data/memory', { bodyLimit: MAX_MEMORY_IMPORT_BYTES + 1024 }, async (request) => {
-    const input = memoryImport.parse(request.body);
-    return store.importMemory(input.memory, input.key);
-  });
-  server.get('/api/data/export', async (request, reply) => {
-    if (request.headers['x-halo-request'] !== '1') throw new HttpError(403, '请求来源无效。');
-    await beginMaintenance();
-    let released = false;
-    function releaseExport() {
-      if (released) return;
-      released = true;
-      endMaintenance();
-    }
-    async function* records() {
-      try {
-        yield JSON.stringify({ kind: 'manifest', version: 1, exportedAt: new Date().toISOString(), format: 'halo-ndjson' }) + '\n';
-        for (const record of store.exportRecords()) yield JSON.stringify(record) + '\n';
-        for (const record of store.mail.exportRecords()) yield JSON.stringify(record) + '\n';
-        yield JSON.stringify({ kind: 'githubConnection', value: github.status() }) + '\n';
-        yield JSON.stringify({ kind: 'googleConnections', value: google.status() }) + '\n';
-        for (const item of store.listThreads(true)) {
-          let before: number | undefined;
-          do {
-            const page = await runtime.history(item.id, before);
-            for (const entry of page.items) yield JSON.stringify({ kind: 'history', threadId: item.id, value: entry }) + '\n';
-            before = page.cursor === null ? undefined : Number(page.cursor);
-          } while (before !== undefined);
-        }
-        yield JSON.stringify({ kind: 'end', completed: true }) + '\n';
-      } finally { releaseExport(); }
-    }
-    const stream = Readable.from(records());
-    stream.once('close', releaseExport);
-    return reply.type('application/x-ndjson').header('content-disposition', 'attachment; filename="halo-data.ndjson"').send(stream);
-  });
-  server.post('/api/data/reset', async (request) => {
-    z.object({ confirmation: z.literal('重置 Halo') }).strict().parse(request.body);
-    await beginMaintenance();
-    resetting = true;
-    function failReset(error: unknown): never {
-      healthy = false;
-      server.log.error({ err: error, directory: config.dataDir }, 'Halo reset recovery failed');
-      options.onFatal?.(server);
-      throw new HttpError(503, '重置文件恢复失败，服务已停止接收数据操作，请检查数据目录中的 .reset- 文件夹。');
-    }
-    try {
-      if (cleanupPending) {
-        try { await recoverWorkspace(config.dataDir); cleanupPending = false; }
-        catch (error) {
-          reportResetCleanup(error);
-          throw new HttpError(500, resetCleanupFailed);
-        }
-      }
-      for (const stop of streams) stop();
-      workspaceOpen = false;
-      try { await closeWorkspace({ runtime, store }); }
-      catch (error) { failReset(error); }
-      let replacement: Awaited<ReturnType<typeof openWorkspace>> | undefined;
-      try {
-        const staged = await stageWorkspace(config.dataDir);
-        replacement = await openWorkspace();
-        await replacement.runtime.pauseAdmission();
-        await replacement.runtime.start();
-        await commitWorkspace(config.dataDir, staged);
-      } catch (error) {
-        let recovery: Awaited<ReturnType<typeof recoverWorkspace>>;
-        try {
-          if (replacement) await closeWorkspace(replacement);
-          recovery = await recoverWorkspace(config.dataDir, { requireWorkspace: true, onCleanupError: reportResetCleanup });
-          ({ store, runtime, github, google } = await openWorkspace());
-          workspaceOpen = true;
-          await runtime.pauseAdmission();
-          await runtime.start();
-          watchRuntime(runtime);
-        } catch (cause) { failReset(cause); }
-        if (recovery === 'committed') {
-          if (cleanupPending) throw new HttpError(500, resetCleanupFailed);
-          return empty;
-        }
-        server.log.error({ errorType: error instanceof Error ? error.name : 'unknown' }, 'Workspace reset rolled back');
-        throw new HttpError(500, '重置失败，原工作台已恢复。');
-      }
-      ({ store, runtime, github, google } = replacement);
+  registerDataRoutes(server, {
+    dataDir: config.dataDir,
+    current: () => ({ store, runtime, github, google }),
+    beginMaintenance,
+    endMaintenance,
+    setResetting: (value) => { resetting = value; },
+    isCleanupPending: () => cleanupPending,
+    clearCleanupPending: () => { cleanupPending = false; },
+    reportResetCleanup,
+    closeStreams: () => { for (const stop of streams) stop(); },
+    openWorkspace,
+    closeWorkspace,
+    setWorkspaceOpen: (open) => { workspaceOpen = open; },
+    assignWorkspace: (next) => {
+      ({ store, runtime, github, google } = next);
       workspaceOpen = true;
-      watchRuntime(runtime);
-      try { await recoverWorkspace(config.dataDir); }
-      catch (error) {
-        reportResetCleanup(error);
-        throw new HttpError(500, resetCleanupFailed);
-      }
-      return empty;
-    } finally { resetting = false; endMaintenance(); }
+    },
+    watchRuntime,
+    markFatal: () => {
+      healthy = false;
+      options.onFatal?.(server);
+    },
   });
 
   if (existsSync(join(clientDirectory, 'index.html'))) {
