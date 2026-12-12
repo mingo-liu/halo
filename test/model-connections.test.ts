@@ -16,7 +16,7 @@ import { ModelCatalogStore } from '../apps/server/models/catalog-store.ts';
 import { Store } from '../apps/server/storage/store.ts';
 import { createServer } from '../apps/server/http.ts';
 import { modelInfo } from '../packages/contracts/model.ts';
-import { authSession, providerCatalog } from '../packages/contracts/providers.ts';
+import { authSession, availableModel, providerCatalog } from '../packages/contracts/providers.ts';
 
 async function setup(t: TestContext, providers?: Provider[], env: NodeJS.ProcessEnv = {}) {
   const directory = await mkdtemp(join(os.tmpdir(), 'halo-connections-'));
@@ -203,10 +203,16 @@ test('model defaults, child inheritance and tool model stay pinned across change
   const first = await service.createCustom({ name: 'First', baseUrl: 'http://127.0.0.1:1/v1', api: 'chat-completions', modelIds: ['first'], apiKey: 'first-secret' });
   const second = await service.createCustom({ name: 'Second', baseUrl: 'http://127.0.0.1:2/v1', api: 'responses', modelIds: ['second'], apiKey: 'second-secret' });
   const a = { providerId: first.id, modelId: 'first' }; const b = { providerId: second.id, modelId: 'second' };
-  await service.setDefaults({ chat: a, tools: b });
+  await service.setChatDefault(a);
+  assert.equal((await service.listModels(first.id))[0]?.toolCompatible, false);
+  await assert.rejects(service.setToolDefault(a), /不支持此原生工具/);
+  await assert.rejects(service.setDefaults({ chat: a, tools: a }), /不支持此原生工具/);
+  assert.deepEqual(service.defaults(), { chat: a, tools: null });
+  await service.setToolDefault(b);
   const parent = store.createRun({ prompt: 'Parent', requestKey: randomUUID(), trigger: 'manual' });
   store.createAttempt(parent.id, 0);
-  await service.setDefaults({ chat: b, tools: null });
+  await service.setChatDefault(b);
+  await service.setToolDefault(null);
   const child = store.createSubagent(store.getRun(parent.id)!, 11, { title: 'Child', task: 'Do research', mode: 'background' });
   assert.deepEqual(store.runModel(child.childRunId), { chat: a, tools: b });
   assert.throws(() => service.startLogin(first.id, 'api_key', {}), /活跃任务/);
@@ -254,6 +260,19 @@ test('provider APIs allow first-run setup, protect mutations and never disclose 
   assert.equal(modelInfo.parse(switched.json()).id, alternate.modelId);
   assert.deepEqual((await server.inject('/api/providers/defaults')).json(), { chat: alternate, tools: original });
   assert.deepEqual((await server.inject('/api/model')).json(), switched.json());
+
+  const url = '/api/providers/defaults/tools';
+  const setTools = (payload: object) => server.inject({ method: 'PUT', url, headers, payload });
+  assert.equal((await server.inject({ method: 'PUT', url, payload: { tools: null } })).statusCode, 403);
+  assert.equal((await setTools({ tools: { ...original, modelId: 'missing' } })).statusCode, 400);
+  assert.equal((await setTools({ chat: original, tools: null })).statusCode, 400);
+  assert.deepEqual((await server.inject('/api/providers/defaults')).json(), { chat: alternate, tools: original });
+  assert.deepEqual((await setTools({ tools: null })).json(), { chat: alternate, tools: null });
+  assert.deepEqual((await setTools({ tools: alternate })).json(), { chat: alternate, tools: alternate });
+  await switchModel(original, headers);
+  assert.deepEqual((await server.inject('/api/providers/defaults')).json(), { chat: original, tools: alternate });
+  const models = availableModel.array().parse((await server.inject(`/api/providers/${id}/models`)).json());
+  assert.equal(models[0]?.toolCompatible, true);
   assert.equal((await server.inject({ method: 'DELETE', url: `/api/providers/${id}`, headers })).statusCode, 200);
   assert.equal(providerCatalog.parse((await server.inject('/api/providers')).json()).defaults.chat, null);
   assert.equal((await server.inject('/api/model')).statusCode, 200);
@@ -293,6 +312,8 @@ test('ChatGPT model picker uses the account catalog including newly released mod
   });
   const models = await service.listModels('openai-native');
   assert.deepEqual(models.map((model) => model.id), ['account-only-new-model']);
+  assert.equal(models[0]?.toolCompatible, false);
+  await assert.rejects(service.setToolDefault({ providerId: 'openai-native', modelId: 'account-only-new-model' }), /订阅连接/);
   await service.setDefaults({ chat: { providerId: 'openai-native', modelId: 'account-only-new-model' }, tools: null });
   const restored = new ModelService(store, config);
   try { assert.deepEqual((await restored.listModels('openai-native')).map((model) => model.id), ['account-only-new-model']); }
@@ -382,6 +403,7 @@ test('provider status uses side-effect-free auth checks and demo mode cannot inv
     await assert.rejects(demo.test({ providerId: provider.id, modelId: model.id }), /演示模式/);
     assert.throws(() => demo.startLogin(provider.id, 'api_key', {}), /演示模式/);
     await assert.rejects(demo.setDefaults({ chat: { providerId: provider.id, modelId: model.id }, tools: null }), /演示模式/);
+    await assert.rejects(demo.setToolDefault(null), /演示模式/);
     assert.equal(demo.defaults().chat?.providerId, 'faux');
     assert.equal(resolutions, 0);
   } finally { await demo.close(); }

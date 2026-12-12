@@ -115,7 +115,7 @@ After connecting, click **Apply model**, then verify with **Test connection**. *
 - **Refresh model catalog** retrieves the latest options. After ChatGPT sign-in, the first load retrieves the account-specific catalog; subsequent loads prefer the saved catalog. Retry manually if retrieval fails. A refresh failure does not automatically switch providers or fall back to a paid API key.
 - Each provider stores one current authentication method, and multiple providers can be connected at once. Credentials cannot be replaced or deleted while active tasks depend on that provider.
 - Changing the default model affects only new tasks. Queued tasks, automatic retries, restart recovery, and subagents use their saved model and tool-model selections. Scheduled tasks save the current selection when each run is created.
-- Model settings show provider connections and the default conversation model. Search and PDF capabilities are checked at runtime; unsupported capabilities are not automatically routed to another service.
+- Search and PDF tools use the task model by default. For a separate provider or model, select a compatible model under **Model selection** and click **Use for search and PDF tools**. This provider receives search requests and PDFs approved for upload. Choose **Use task model for tools** to clear the override. OAuth connections are ineligible. The provider must support the requested Responses API feature. Halo does not automatically try other services.
 - Custom endpoints require a name, full API base URL, protocol, model IDs, image capability, and output budget. You can leave the key blank for a local service without authentication. Missing pricing data is not treated as a real free allowance.
 
 </details>

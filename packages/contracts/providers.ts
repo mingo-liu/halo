@@ -4,6 +4,7 @@ export const providerId = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,99}$/);
 export const modelSelection = z.object({ providerId, modelId: z.string().trim().min(1).max(200) }).strict();
 export type ModelSelection = z.infer<typeof modelSelection>;
 export const modelDefaults = z.object({ chat: modelSelection.nullable(), tools: modelSelection.nullable() }).strict();
+export const toolDefaultUpdate = modelDefaults.pick({ tools: true });
 export const executionModel = z.object({ chat: modelSelection, tools: modelSelection.nullable() });
 export const providerField = z.object({ name: z.string(), label: z.string(), required: z.boolean(), secret: z.boolean() });
 export const providerConfiguration = z.object({ values: z.record(z.string(), z.string().max(4096)).default({}) }).strict();
@@ -19,7 +20,7 @@ export const customProviderInput = z.object({
   images: z.boolean().default(false), maxTokens: z.number().int().min(256).max(262144).default(16384),
   apiKey: z.string().trim().max(16384).default(''),
 }).strict();
-export const availableModel = z.object({ id: z.string(), name: z.string(), images: z.boolean(), reasoning: z.boolean() });
+export const availableModel = z.object({ id: z.string(), name: z.string(), images: z.boolean(), reasoning: z.boolean(), toolCompatible: z.boolean() });
 export const providerDescription = z.object({
   id: providerId, name: z.string(), custom: z.boolean(),
   status: z.enum(['configured', 'unconfigured', 'error']),
