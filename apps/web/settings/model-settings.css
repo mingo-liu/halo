@@ -49,7 +49,6 @@
 .provider-notice p { margin-block-start: .4rem; overflow-wrap: anywhere; }
 .provider-models { padding: 1rem 1.1rem; border-top: 1px solid var(--line); display: grid; gap: .75rem; }
 .provider-models h4 { margin: 0; font-size: .85rem; font-weight: 600; }
-.provider-model-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: .75rem; }
 .provider-model-test { display: flex; gap: .65rem; align-items: center; flex-wrap: wrap; }
 .provider-feedback { padding: 0 1.1rem 1rem; font-size: .8rem; }
 .provider-feedback p:empty { display: none; }

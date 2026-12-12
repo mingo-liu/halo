@@ -114,6 +114,7 @@ export const english: Readonly<Record<string, string>> = {
   "打开设备授权页面": "Open device authorization page",
   "设备授权码": "Device code",
   "可用模型": "Available models",
+  "请选择模型": "Select a model",
   "搜索请求和获批外发的 PDF 将发送至工具模型。请选择支持相应 Responses API 功能的连接，OAuth 连接不可用。": "The tool model receives search requests and PDFs approved for upload. Choose a connection with the required Responses API capabilities. OAuth connections are unavailable for these tools.",
   "请先连接并刷新模型目录": "Connect and refresh the model catalog first",
   "模型目录已刷新。": "Model catalog refreshed.",

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
-import { authSession, availableModel, providerCatalog, toolDefaultUpdate } from '../../../packages/contracts/providers.ts';
+import { authSession, availableModel, providerCatalog } from '../../../packages/contracts/providers.ts';
 import type { AuthSession, ModelSelection, ProviderCatalog, ProviderDescription } from '../../../packages/contracts/providers.ts';
 import { modelInfo } from '../../../packages/contracts/model.ts';
 import { api, errorMessage, success } from '../shared/api.ts';
@@ -67,8 +67,11 @@ export function ModelSettings() {
 }
 
 function ProviderSettings({ provider, defaults, changed }: { provider: ProviderDescription; defaults: ProviderCatalog['defaults']; changed: () => Promise<void> }) {
+  const defaultModelId = defaults.chat?.providerId === provider.id ? defaults.chat.modelId : '';
+  const defaultModelRef = useRef(defaultModelId);
+  defaultModelRef.current = defaultModelId;
   const [models, setModels] = useState<z.infer<typeof availableModel>[]>([]);
-  const [selected, setSelected] = useState('');
+  const [selected, setSelected] = useState(defaultModelId);
   const [method, setMethod] = useState<'api_key' | 'oauth'>(provider.authType ?? provider.methods[0]?.type ?? 'api_key');
   const [editing, setEditing] = useState(provider.status !== 'configured');
   const [session, setSession] = useState<AuthSession>();
@@ -78,7 +81,13 @@ function ProviderSettings({ provider, defaults, changed }: { provider: ProviderD
   const pending = session?.status === 'pending';
   const loadModels = useCallback(async () => {
     const next = await api(`/providers/${provider.id}/models`, availableModel.array());
-    setModels(next); setSelected((previous) => next.some((model) => model.id === previous) ? previous : next[0]?.id ?? '');
+    const fallback = defaultModelRef.current;
+    setModels(next);
+    setSelected((previous) => {
+      if (previous && next.some((model) => model.id === previous)) return previous;
+      if (fallback && next.some((model) => model.id === fallback)) return fallback;
+      return '';
+    });
   }, [provider.id]);
   useEffect(() => { void loadModels().catch((cause: unknown) => setError(errorMessage(cause))); }, [loadModels, provider.status]);
   useEffect(() => { if (provider.status === 'unconfigured') setEditing(true); }, [provider.status]);
@@ -111,13 +120,20 @@ function ProviderSettings({ provider, defaults, changed }: { provider: ProviderD
   }
   const choice: ModelSelection = { providerId: provider.id, modelId: selected };
   function connect(values: Record<string, string>) { void perform(async () => { setSession(await api(`/providers/${provider.id}/auth`, authSession, { method: 'POST', body: { type: method, values } })); }); }
-  async function setChatDefault() {
-    await api('/providers/defaults', modelInfo, { method: 'PATCH', body: choice });
-    await changed(); setMessage('已保存，下一项任务生效。');
-  }
-  async function setToolDefault(tools: ModelSelection | null) {
-    await api('/providers/defaults/tools', providerCatalog.shape.defaults, { method: 'PUT', body: toolDefaultUpdate.parse({ tools }) });
-    await changed(); setMessage('已保存，下一项任务生效。');
+  function selectModel(modelId: string) {
+    if (!modelId || modelId === selected) return;
+    const previous = selected;
+    setSelected(modelId);
+    void perform(async () => {
+      try {
+        await api('/providers/defaults', modelInfo, { method: 'PATCH', body: { providerId: provider.id, modelId } });
+        await changed();
+        setMessage('已保存，下一项任务生效。');
+      } catch (cause) {
+        setSelected(previous);
+        throw cause;
+      }
+    });
   }
   function cancel() { if (session) void perform(async () => { await api(`/provider-auth/${session.id}`, success, { method: 'DELETE' }); setSession(await api(`/provider-auth/${session.id}`, authSession)); }); }
   return <section className="provider-details" aria-labelledby="provider-heading" aria-busy={busy}>
@@ -161,20 +177,12 @@ function ProviderSettings({ provider, defaults, changed }: { provider: ProviderD
       <div className="model-section-header"><h4 id="provider-model-heading">{t('模型选择')}</h4>
         <button type="button" className="model-text-button" disabled={busy} onClick={() => void perform(async () => { setModels(await api(`/providers/${provider.id}/refresh`, availableModel.array(), { method: 'POST' })); await loadModels(); setMessage('模型目录已刷新。'); })}>{t('刷新模型目录')}</button>
       </div>
-      <form className="provider-model-form" method="post" action="/api/providers/defaults" aria-labelledby="provider-model-heading" onSubmit={(event) => { event.preventDefault(); void perform(setChatDefault); }}>
       <div className="provider-field"><label htmlFor="available-model">{t('可用模型')}</label>
-      <select id="available-model" name="model" value={selected} disabled={busy || !models.length} onChange={(event) => setSelected(event.target.value)}>
-        {!models.length && <option value="">{t('请先连接并刷新模型目录')}</option>}
+      <select id="available-model" name="model" value={selected} disabled={busy || !models.length} onChange={(event) => selectModel(event.target.value)}>
+        {!models.length ? <option value="">{t('请先连接并刷新模型目录')}</option>
+          : !selected && <option value="" disabled>{t('请选择模型')}</option>}
         {models.map((model) => <option value={model.id} key={model.id}>{model.name}</option>)}
       </select></div>
-      <button type="submit" className="button primary" disabled={busy || !selected}>{t('应用模型')}</button>
-      </form>
-      <div className="provider-form-actions">
-        <button type="button" className="button secondary" disabled={busy || !models.find((model) => model.id === selected)?.toolCompatible}
-          onClick={() => void perform(() => setToolDefault(choice))}>{t('设为搜索与 PDF 工具模型')}</button>
-        {defaults.tools && <button type="button" className="model-text-button" disabled={busy}
-          onClick={() => void perform(() => setToolDefault(null))}>{t('工具模型跟随任务')}</button>}
-      </div>
       <p className="model-caption">{t('搜索请求和获批外发的 PDF 将发送至工具模型。请选择支持相应 Responses API 功能的连接，OAuth 连接不可用。')}</p>
       <div className="provider-model-test"><button type="button" className="model-text-button" disabled={busy || !selected} onClick={() => void perform(async () => { await api('/providers/test', success, { method: 'POST', body: choice }); await changed(); setMessage('模型测试通过。'); })}>{t('测试连接')}</button>
         <span className="model-caption">{t('测试将消耗少量额度')}</span>{provider.testedAt && <span className="model-caption">{t('测试通过')}</span>}
