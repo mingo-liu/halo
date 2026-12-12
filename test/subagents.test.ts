@@ -176,6 +176,10 @@ test('subagent creation is durable, bounded, cannot nest and protects deletion w
     const parent = store.getRun(initial.id)!;
     const draft = { mode: 'background', title: '独立调研', task: '任务快照' } as const;
     const child = store.createSubagent(parent, 100, draft);
+    assert.equal(store.isSubagentThread(child.childThreadId), true);
+    assert.equal(store.isSubagentThread(parent.threadId), false);
+    assert.equal(store.isSubagentThread(store.getMainThread().id), false);
+    assert.equal(store.isSubagentThread(randomUUID()), false);
     assert.equal(store.createSubagent(parent, 100, draft).id, child.id);
     assert.ok(store.toolReceipt(100));
     assert.throws(() => store.deleteThread(parent.threadId), /请先停止/);
@@ -185,6 +189,7 @@ test('subagent creation is durable, bounded, cannot nest and protects deletion w
     assert.throws(() => store.createSubagent(parent, 104, draft), /最多创建三个/);
     for (const run of store.activeRuns()) store.finishRun(run, 'cancelled', null);
     store.deleteThread(parent.threadId);
+    assert.equal(store.isSubagentThread(child.childThreadId), false);
     assert.equal(store.allSubagents().length, 0);
     assert.equal(store.listRuns().length, 0);
     assert.equal(store.listThreads().length, 1);
