@@ -88,8 +88,9 @@ function assertPiDeleted(db: DatabaseSync, records: ReturnType<typeof piRecords>
 
 test('conversation deletion removes parent and child Pi history, preserves main history, and stays deleted after restart', { timeout: 45_000 }, async (t) => {
   for (const mode of ['前台', '后台']) await t.test(mode, async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'halo-pi-delete-'));
-    const config = { dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 2, origin: undefined } satisfies Parameters<typeof createServer>[0];
+    const root = await mkdtemp(join(tmpdir(), 'halo-pi-delete-'));
+    const directory = join(root, 'data');
+    const config = { dataDir: directory, workspaceDir: join(root, 'workspace'), host: '127.0.0.1', port: 8788, demo: true, concurrency: 2, origin: undefined } satisfies Parameters<typeof createServer>[0];
     let server = await createServer(config);
     const app = new DatabaseSync(join(directory, 'app.sqlite'), { readOnly: true });
     const pi = new DatabaseSync(join(directory, 'pi.sqlite'), { readOnly: true });
@@ -131,14 +132,15 @@ test('conversation deletion removes parent and child Pi history, preserves main 
     } finally {
       await server.close();
       app.close(); pi.close();
-      await rm(directory, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 });
 
 test('failed Pi cleanup rolls back, returns failure and resumes the persisted deletion after restart', { timeout: 15_000 }, async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), 'halo-pi-delete-recovery-'));
-  const config = { dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined } satisfies Parameters<typeof createServer>[0];
+  const root = await mkdtemp(join(tmpdir(), 'halo-pi-delete-recovery-'));
+  const directory = join(root, 'data');
+  const config = { dataDir: directory, workspaceDir: join(root, 'workspace'), host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined } satisfies Parameters<typeof createServer>[0];
   let server = await createServer(config);
   const app = new DatabaseSync(join(directory, 'app.sqlite'), { readOnly: true });
   const pi = new DatabaseSync(join(directory, 'pi.sqlite'));
@@ -177,7 +179,7 @@ test('failed Pi cleanup rolls back, returns failure and resumes the persisted de
   } finally {
     await server.close();
     app.close(); pi.close();
-    await rm(directory, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
@@ -209,8 +211,8 @@ test('deleting a completed conversation clears related records and rejects activ
 });
 
 test('conversation action APIs validate updates, enforce request protections and retain state after reopen', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'halo-thread-api-'));
-  const config = { dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined } satisfies Parameters<typeof createServer>[0];
+  const root = await mkdtemp(join(tmpdir(), 'halo-thread-api-'));
+  const config = { dataDir: join(root, 'data'), workspaceDir: join(root, 'workspace'), host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined } satisfies Parameters<typeof createServer>[0];
   let server = await createServer(config);
   const headers = { 'x-halo-request': '1' };
   try {
@@ -236,13 +238,14 @@ test('conversation action APIs validate updates, enforce request protections and
     assert.equal((await server.inject({ method: 'POST', url: `${url}/runs`, headers, payload: { key: randomUUID(), prompt: '已删除对话' } })).statusCode, 404);
   } finally {
     await server.close();
-    await rm(directory, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
 test('deleting a conversation removes its mail drafts and blocks threads with queued drafts', { timeout: 15_000 }, async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'halo-thread-mail-delete-'));
-  const config = { dataDir: directory, host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined } satisfies Parameters<typeof createServer>[0];
+  const root = await mkdtemp(join(tmpdir(), 'halo-thread-mail-delete-'));
+  const directory = join(root, 'data');
+  const config = { dataDir: directory, workspaceDir: join(root, 'workspace'), host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined } satisfies Parameters<typeof createServer>[0];
   const server = await createServer(config);
   const appPath = join(directory, 'app.sqlite');
   const app = new DatabaseSync(appPath, { readOnly: true });
@@ -297,6 +300,6 @@ test('deleting a conversation removes its mail drafts and blocks threads with qu
   } finally {
     await server.close();
     app.close();
-    await rm(directory, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });

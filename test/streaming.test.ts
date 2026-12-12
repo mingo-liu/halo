@@ -34,10 +34,10 @@ test('the main conversation delivers partial text before the model finishes, the
   await once(fixture, 'listening');
   const address = fixture.address();
   assert.ok(address && typeof address === 'object');
-  const dataDir = await mkdtemp(join(tmpdir(), 'halo-stream-'));
-  const server = await createServer(readConfig({ HALO_DATA_DIR: dataDir }));
+  const directory = await mkdtemp(join(tmpdir(), 'halo-stream-'));
+  const server = await createServer(readConfig({ HALO_DATA_DIR: join(directory, 'data'), HALO_WORKSPACE_DIR: join(directory, 'workspace') }));
   await configureModel(server, { model: 'stream-model', api: 'chat-completions', apiKey: 'fixture-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
-  t.after(async () => { finish.resolve(); await server.close(); await rm(dataDir, { recursive: true, force: true }); });
+  t.after(async () => { finish.resolve(); await server.close(); await rm(directory, { recursive: true, force: true }); });
   const base = await server.listen({ host: '127.0.0.1', port: 0 });
   const headers = { 'x-halo-request': '1' };
   const created = thread.parse((await server.inject({ url: '/api/threads/main' })).json());

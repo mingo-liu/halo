@@ -99,7 +99,7 @@ test('agent PDF tool handles scans, text-rich charts, provider errors, cancellat
   const address = fixture.address();
   assert.ok(address && typeof address === 'object');
   const dir = await mkdtemp(join(tmpdir(), 'halo-pdf-routing-'));
-  const server = await createServer(readConfig({ HALO_DATA_DIR: dir }));
+  const server = await createServer(readConfig({ HALO_DATA_DIR: join(dir, 'data'), HALO_WORKSPACE_DIR: join(dir, 'workspace') }));
   await configureModel(server, { model: 'pdf-model', api: 'chat-completions', apiKey: 'fixture-key', baseUrl: `http://127.0.0.1:${address.port}/v1`, tools: true });
   t.after(async () => { await server.close(); fixture.close(); fixture.closeAllConnections(); await rm(dir, { recursive: true, force: true }); });
   const first = thread.parse((await server.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: 'PDF' } })).json());

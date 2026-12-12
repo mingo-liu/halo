@@ -50,11 +50,12 @@ async function fixture(t: TestContext, handle: (body: z.infer<typeof modelInput>
   await once(model, 'listening');
   const address = model.address();
   assert.ok(address && typeof address === 'object');
-  const dataDir = await mkdtemp(join(tmpdir(), 'halo-execution-'));
-  const config = readConfig({ HALO_DATA_DIR: dataDir, HALO_MAX_ACTIVE_RUNS: '1' });
+  const root = await mkdtemp(join(tmpdir(), 'halo-execution-'));
+  const dataDir = join(root, 'data');
+  const config = readConfig({ HALO_DATA_DIR: dataDir, HALO_WORKSPACE_DIR: join(root, 'workspace'), HALO_MAX_ACTIVE_RUNS: '1' });
   const state = { app: await createServer(config), config, dataDir, requests: () => count };
   await configureModel(state.app, { model: 'retry-model', api: 'chat-completions', apiKey: 'fixture-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
-  t.after(async () => { await state.app.close(); model.close(); model.closeAllConnections(); await rm(dataDir, { recursive: true, force: true }); });
+  t.after(async () => { await state.app.close(); model.close(); model.closeAllConnections(); await rm(root, { recursive: true, force: true }); });
   return state;
 }
 async function submit(state: Awaited<ReturnType<typeof fixture>>, prompt = '完成测试任务', threadId?: string) {
@@ -321,9 +322,9 @@ test('late delivery of an earlier attempt cannot mark its new retry as delivered
 });
 
 test('demo mode supports both delegation modes without live model calls', { timeout: 15_000 }, async (t) => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'halo-demo-subagents-'));
-  const app = await createServer(readConfig({ HALO_DATA_DIR: dataDir, HALO_DEMO: '1' }));
-  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const directory = await mkdtemp(join(tmpdir(), 'halo-demo-subagents-'));
+  const app = await createServer(readConfig({ HALO_DATA_DIR: join(directory, 'data'), HALO_WORKSPACE_DIR: join(directory, 'workspace'), HALO_DEMO: '1' }));
+  t.after(async () => { await app.close(); await rm(directory, { recursive: true, force: true }); });
   for (const mode of ['前台', '后台']) {
     const response = await app.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: mode } });
     const target = thread.parse(response.json());

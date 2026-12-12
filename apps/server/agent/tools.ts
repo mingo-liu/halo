@@ -47,7 +47,7 @@ const pdfArguments = z.object({ id: z.uuid(), question: z.string().max(2000) });
 export function haloTools(store: Store, config: Config, github = new GitHubConnector(store, config.dataDir), google = new GoogleConnector(store, config.dataDir, config.google), models?: ModelService, sandboxPolicy?: (run: StoredRun) => SandboxPolicy) {
   const gmail = new GmailConnector(google);
   const calendar = new GoogleCalendarConnector(google);
-  const memory = new WorkspaceMemory(workspaceDirectory(), store);
+  const memory = new WorkspaceMemory(workspaceDirectory(config.workspaceDir), store);
   async function permitted<T>(group: 'web' | 'github' | 'gmail' | 'calendar', taskId: number, action: () => Promise<T>): Promise<T> {
     if (store.getPermissions()[group] === 'deny') throw new HttpError(403, '权限中心已禁止此操作。');
     const value = await action();

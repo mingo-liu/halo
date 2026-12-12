@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, existsSync, fsyncSync, fstatSync, mkdirSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { z } from 'zod';
 import type { Store } from '../storage/store.ts';
 import { HttpError, required } from '../errors.ts';
@@ -37,7 +37,10 @@ export const memoryChange = z.discriminatedUnion('action', [
   z.object({ action: z.literal('update_memory'), id: z.string().min(1), text: z.string().trim().min(1).max(2000) }),
   z.object({ action: z.literal('forget_memory'), id: z.string().min(1) }),
 ]);
-export function workspaceDirectory() { return join(homedir(), '.halo', 'workspace'); }
+export function workspaceDirectory(configured?: string) {
+  const value = configured?.trim() || process.env.HALO_WORKSPACE_DIR?.trim();
+  return value ? resolve(value) : join(homedir(), '.halo', 'workspace');
+}
 export function contentHash(text: string) { return createHash('sha256').update(text).digest('hex'); }
 export function initializeWorkspace(directory: string) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
