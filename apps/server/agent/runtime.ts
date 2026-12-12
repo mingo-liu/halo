@@ -736,9 +736,9 @@ export class AgentRuntime {
     return projectHistory(this.#harness, this.#store, await this.#conversation(threadId), threadId, before, context);
   }
 
-  async view(item: StoredRun, live?: ConversationView): Promise<RunView> {
+  async view(item: StoredRun, { live, before }: { live?: ConversationView; before?: number } = {}): Promise<RunView> {
     const current = this.#store.getRun(item.id) ?? item;
-    return projectRunView(this.#harness, this.#store, await this.#conversation(current.threadId), current, live, context);
+    return projectRunView(this.#harness, this.#store, await this.#conversation(current.threadId), current, live, context, before);
   }
 
   async observe(threadId: string, signal: AbortSignal) {

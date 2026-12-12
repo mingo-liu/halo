@@ -1,14 +1,39 @@
 import { t } from '../i18n/index.ts';
 import { ListTodo, Plus } from 'lucide-react';
+import { useState } from 'react';
 import type { ReactNode } from 'react';
-import { isTerminal } from '../../../packages/contracts/index.ts';
-import type { Run } from '../../../packages/contracts/index.ts';
+import { isTerminal, runView } from '../../../packages/contracts/index.ts';
+import type { History, Run, RunView } from '../../../packages/contracts/index.ts';
+import { api, errorMessage } from '../shared/api.ts';
 import { Link } from '../shared/navigation.tsx';
 import { Blank, dateText, Notice, PageTitle, Status } from '../shared/ui.tsx';
 import { RunSummary, Timeline, useRunView } from '../conversation/run-view.tsx';
 
 const triggerNames: Record<Run['trigger'], string> = { manual: '对话', schedule: '定时', trial: '试跑' };
 
+function TaskTimeline({ view }: { view: RunView }) {
+  const [earlier, setEarlier] = useState<History>();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const cursor = earlier ? earlier.cursor : view.cursor;
+
+  async function loadEarlier() {
+    if (!cursor || loading) return;
+    setLoading(true);
+    setError('');
+    try {
+      const page = await api(`/runs/${view.run.id}?before=${encodeURIComponent(cursor)}`, runView);
+      setEarlier({ items: [...page.items, ...(earlier?.items ?? [])], cursor: page.cursor });
+    } catch (cause) { setError(errorMessage(cause)); }
+    finally { setLoading(false); }
+  }
+
+  return <>
+    {isTerminal(view.run.status) && cursor && <button className="button subtle" disabled={loading} onClick={() => void loadEarlier()}>{t('加载较早消息')}</button>}
+    <Notice error={error} />
+    <Timeline items={earlier ? [...earlier.items, ...view.items] : view.items} partial={view.partial} />
+  </>;
+}
 
 export function Tasks({ runs, selected, refresh, showApprovals, mail }: {
   runs: Run[]; selected?: string; refresh: () => void; showApprovals: () => void; mail: ReactNode[];
@@ -19,7 +44,7 @@ export function Tasks({ runs, selected, refresh, showApprovals, mail }: {
     <Notice error={error} />
     {selected && view && <section className="selected-run">
       <div className="row between"><h2>{view.run.prompt}</h2><Link href={`/?thread=${(view.delegation?.parentThreadId ?? view.run.threadId)}`}>{t('打开对话')}</Link></div>
-      <Timeline items={view.items} partial={view.partial} />
+      <TaskTimeline key={view.run.id} view={view} />
       <RunSummary view={view} refresh={refresh} />
       {mail}
       {view.accessRequests.length > 0 && <button type="button" className="button subtle" onClick={showApprovals}>{t('查看审批')}</button>}

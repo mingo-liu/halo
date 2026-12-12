@@ -168,18 +168,34 @@ export async function projectRunView(
   store: Store,
   conversation: Conversation | undefined,
   item: StoredRun,
-  live: ConversationView | undefined,
+  observed: ConversationView | undefined,
   context: Context,
+  before?: number,
 ): Promise<RunView> {
   const current = store.getRun(item.id) ?? item;
+  // A watch can lag the final commit or hold a shorter window than a persisted page.
+  const live = isTerminal(current.status) || before !== undefined ? undefined : observed;
   let entries: readonly EntryRecord[] = [];
+  let cursor: string | null = null;
   if (conversation && isEntryId(current.firstEntry)) {
     const minEntryId = current.firstEntry;
-    const maxEntryId = isEntryId(current.lastEntry) ? current.lastEntry : undefined;
-    entries = live ? live.entries.filter((entry) => entry.id >= minEntryId && (!maxEntryId || entry.id <= maxEntryId))
-      : (await conversation.entries({ minEntryId, maxEntryId, order: 'ascending' }, 120, undefined, context)).items;
+    const max = before === undefined ? current.lastEntry : Math.min(before - 1, current.lastEntry ?? Infinity);
+    if (live) {
+      entries = live.entries.filter((entry) => entry.id >= minEntryId && (max === null || entry.id <= max));
+      if (live.before !== undefined && live.before >= minEntryId && entries[0]) cursor = String(entries[0].id);
+    } else if (max === null || max >= minEntryId) {
+      const page = await conversation.entries({ minEntryId, maxEntryId: isEntryId(max) ? max : undefined }, 120, undefined, context);
+      entries = [...page.items].reverse();
+      if (page.next && entries[0]) cursor = String(entries[0].id);
+    }
   }
   const latest = store.getRun(item.id) ?? current;
+  if (!isTerminal(current.status) && isTerminal(latest.status)) {
+    return projectRunView(harness, store, conversation, latest, undefined, context, before);
+  }
+  const inputs = store.inputsForRun(current.id);
+  // Inputs still waiting for a Pi entry belong only on the latest page.
+  const pageInputs = before === undefined ? inputs : inputs.filter((input) => input.entryId !== null);
   const attempt = store.currentAttempt(item.id);
   const parsed = liveShape.safeParse(live?.docs['pi.live']);
   const partial = parsed.success && !isTerminal(latest.status) && latest.revision === latest.appliedRevision
@@ -187,12 +203,12 @@ export async function projectRunView(
     ? textOf(parsed.data.generation?.message?.content ?? []) : '';
   return {
     run: run.parse(latest),
-    items: buildTimeline(store, entries, store.inputsForRun(current.id), store.attemptsForRun(item.id), live,
+    items: buildTimeline(store, entries, pageInputs, store.attemptsForRun(item.id), live,
       conversation ? await toolCallEntries(harness, conversation, entries, context) : []),
     partial,
-    adjusting: !isTerminal(latest.status) && store.inputsForRun(item.id).length > 1
+    adjusting: !isTerminal(latest.status) && inputs.length > 1
       && (latest.revision !== latest.appliedRevision || attempt?.phase === 'preparing' || attempt?.phase === 'superseding'),
-    cursor: null,
+    cursor,
     attempts: store.attemptsForRun(item.id).map((entry) => executionAttempt.parse(entry)),
     operations: store.operationsForRun(item.id),
     subagents: store.subagentsForRun(item.id).map((child) => store.subagentSummary(child)),
