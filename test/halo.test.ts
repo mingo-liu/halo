@@ -46,6 +46,20 @@ test('due schedules create one task per occurrence and skip old backlogs', () =>
   } finally { store.close(); }
 });
 
+test('getSchedule returns the matching schedule by id and undefined when missing', () => {
+  const store = new Store(':memory:');
+  try {
+    const start = Date.parse('2026-03-01T00:00:00Z');
+    const daily = store.writeSchedule(draft, randomUUID(), start);
+    const weekly = store.writeSchedule({
+      ...draft, title: '周一简报', period: { kind: 'weekly', weekday: 1 }, enabled: false,
+    }, randomUUID(), start);
+    assert.deepEqual(store.getSchedule(daily.id), daily);
+    assert.deepEqual(store.getSchedule(weekly.id), weekly);
+    assert.equal(store.getSchedule(randomUUID()), undefined);
+  } finally { store.close(); }
+});
+
 test('SQLite-backed API keeps report downloads after reopen and no longer exposes note routes', { timeout: 35_000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'halo-test-'));
   const config = {

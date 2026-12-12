@@ -209,7 +209,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   server.post('/api/threads/:id/runs', { bodyLimit: 28 * 1024 * 1024 }, async (request, reply) => {
     const { id: threadId } = routeId.parse(request.params);
     required(store.getThread(threadId));
-    if (store.allSubagents().some((child) => child.childThreadId === threadId)) throw new HttpError(409, '子代理使用任务快照，请在原会话中发送消息。');
+    if (store.isSubagentThread(threadId)) throw new HttpError(409, '子代理使用任务快照，请在原会话中发送消息。');
     const input = manualInput.parse(request.body);
     const files = await parseFiles(input.files);
     const afterEntry = await runtime.lastEntry(threadId);

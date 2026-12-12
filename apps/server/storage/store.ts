@@ -544,7 +544,7 @@ export class Store {
   deleteThread(id: string): void {
     this.#transaction(() => {
       if (required(this.getThread(id)).kind === 'main') throw new HttpError(409, '主会话不能删除。');
-      if (this.#db.prepare('SELECT 1 FROM subagents WHERE childThreadId = ?').get(id)) throw new HttpError(409, '请从原会话管理子代理。');
+      if (this.isSubagentThread(id)) throw new HttpError(409, '请从原会话管理子代理。');
       const children = this.subagentsForThread(id);
       const threadIds = [id, ...children.map((child) => child.childThreadId)];
       if (this.activeRuns().some((item) => threadIds.includes(item.threadId))) throw new HttpError(409, '请先停止这个会话及其子代理中正在执行的任务，再删除对话。');
@@ -592,6 +592,9 @@ export class Store {
     this.#db.prepare('DELETE FROM threads WHERE id = ?').run(id);
   }
 
+  isSubagentThread(threadId: string): boolean {
+    return Boolean(this.#db.prepare('SELECT 1 FROM subagents WHERE childThreadId = ?').get(threadId));
+  }
   subagentForRun(runId: string) { return this.#one(subagentRow, 'SELECT s.* FROM subagents s JOIN runs r ON r.threadId = s.childThreadId WHERE r.id = ?', runId); }
   subagentForTask(taskId: number) { return this.#one(subagentRow, 'SELECT * FROM subagents WHERE ownerTaskId = ?', taskId); }
   pendingSubagents() { return this.#all(subagentRow, `SELECT s.* FROM subagents s JOIN runs r ON r.id = s.childRunId
@@ -817,14 +820,6 @@ export class Store {
       return required(this.getRun(item.id));
     });
   }
-  markDispatched(id: string, submissionId: number, at = Date.now()) {
-    this.#transaction(() => {
-      this.#db.prepare(`UPDATE runs SET submissionId = ?, startedAt = COALESCE(startedAt, ?),
-        status = CASE WHEN status = 'queued' THEN 'running' ELSE status END, updatedAt = ?
-        WHERE id = ? AND status IN ${active}`).run(submissionId, at, at, id);
-      this.#db.prepare('UPDATE run_inputs SET submissionId = ? WHERE requestKey = (SELECT requestKey FROM runs WHERE id = ?)').run(submissionId, id);
-    });
-  }
   setFirstEntry(id: string, entry: number) {
     this.#db.prepare('UPDATE runs SET firstEntry = ? WHERE id = ? AND firstEntry IS NULL').run(entry, id);
     this.#db.prepare('UPDATE run_inputs SET entryId = ? WHERE requestKey = (SELECT requestKey FROM runs WHERE id = ?) AND entryId IS NULL').run(entry, id);
@@ -862,12 +857,18 @@ export class Store {
     });
   }
 
-  listSchedules(): Schedule[] {
-    return this.#all(scheduleRow, 'SELECT * FROM schedules ORDER BY title').map((row) => schedule.parse({
+  #parseSchedule(row: z.infer<typeof scheduleRow>): Schedule {
+    return schedule.parse({
       ...row, period: row.cadence === 'daily' ? { kind: 'daily' } : { kind: 'weekly', weekday: row.weekday },
-    }));
+    });
   }
-  getSchedule(id: string) { return this.listSchedules().find((item) => item.id === id); }
+  listSchedules(): Schedule[] {
+    return this.#all(scheduleRow, 'SELECT * FROM schedules ORDER BY title').map((row) => this.#parseSchedule(row));
+  }
+  getSchedule(id: string): Schedule | undefined {
+    const row = this.#one(scheduleRow, 'SELECT * FROM schedules WHERE id = ?', id);
+    return row ? this.#parseSchedule(row) : undefined;
+  }
   writeSchedule(input: ScheduleInput, id: string = randomUUID(), now = Date.now()) {
     const previous = this.getSchedule(id);
     const weekday = input.period.kind === 'weekly' ? input.period.weekday : null;
