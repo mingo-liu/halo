@@ -857,14 +857,18 @@ export class Store {
       const now = Date.now();
       const changed = this.#db.prepare(`UPDATE runs SET status = ?, error = ?, updatedAt = ?, lastEntry = ?,
         nextRetryAt = NULL, waitingSince = NULL, lastErrorCode = ?
-        WHERE id = ? AND status IN ${active}`).run(state, error, now, lastEntry, errorCode, item.id);
-      if (!changed.changes) return;
+        WHERE id = ? AND status IN ${active} AND revision = ? AND attemptId IS ?
+          AND (cancelRequested = 0 OR ? = 'cancelled')`)
+        .run(state, error, now, lastEntry, errorCode, item.id, item.revision, item.attemptId, state);
+      if (!changed.changes) return false;
+      this.cancelForegroundChildren(item.id);
       this.#db.prepare(`UPDATE run_attempts SET phase = ?, finishedAt = COALESCE(finishedAt, ?),
         lastEntry = COALESCE(?, lastEntry), errorCode = ?, error = ? WHERE id = ? AND phase != 'failed'`)
         .run(state, now, lastEntry, errorCode, error, item.attemptId);
       this.cancelPendingApprovals(item.id);
       this.#db.prepare('UPDATE threads SET updatedAt = ? WHERE id = ?').run(now, item.threadId);
       if (item.trigger !== 'manual') this.#notify(item.id, state === 'succeeded' ? 'result' : 'failure', now);
+      return true;
     });
   }
 

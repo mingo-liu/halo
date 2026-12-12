@@ -363,8 +363,8 @@ export class AgentRuntime {
             this.#store.setConversation(run.threadId, saved.conversationId);
             this.notifyRun(child.childRunId);
           } else if (isTerminal(parent.status) || parent.cancelRequested || parent.attemptId !== child.parentAttemptId) {
-            await this.#finish(run, 'failed', '子代理安排过程中原任务已结束，请重新安排。', null, 'delegation_interrupted');
-            this.notifyRun(child.parentRunId);
+            const finished = await this.#finish(run, 'failed', '子代理安排过程中原任务已结束，请重新安排。', null, 'delegation_interrupted');
+            if (finished) this.notifyRun(child.parentRunId);
           }
         }
         if (!isTerminal(run.status)) continue;
@@ -600,9 +600,8 @@ export class AgentRuntime {
     }, context);
   }
 
-  async #finish(item: StoredRun, status: 'succeeded' | 'failed' | 'cancelled', error: string | null, last: number | null, code: string | null = null): Promise<void> {
-    this.#store.cancelForegroundChildren(item.id);
-    this.#store.finishRun(item, status, error, last, code);
+  async #finish(item: StoredRun, status: 'succeeded' | 'failed' | 'cancelled', error: string | null, last: number | null, code: string | null = null): Promise<boolean> {
+    if (!this.#store.finishRun(item, status, error, last, code)) return false;
     this.notifyRun(item.id);
     const conversation = await this.#conversation(item.threadId);
     this.#onCompletion({ runId: item.id, status,
@@ -610,6 +609,7 @@ export class AgentRuntime {
       elapsedMs: Date.now() - item.createdAt,
       conversationUsage: conversation ? await this.#harness.snapshot(UsageDoc, conversation.id, context) : undefined,
     });
+    return true;
   }
 
   async #reconcile(initial: StoredRun): Promise<void> {
@@ -663,7 +663,9 @@ export class AgentRuntime {
     if (item.cancelRequested) return;
     if (!attempt || attempt.phase === 'superseded' || (attempt.phase === 'failed' && item.status === 'retry_wait')) {
       attempt = this.#store.createAttempt(item.id, await this.lastEntry(item.threadId));
+      item = required(this.#store.getRun(item.id));
       this.notifyRun(item.id);
+      if (item.cancelRequested) return;
     }
     if (attempt.phase === 'preparing') {
       try { await this.#configure(conversation, item); }
@@ -717,7 +719,6 @@ export class AgentRuntime {
       const message = answer?.model?.find((entry) => entry.role === 'assistant');
       const error = message?.stopReason === 'length' ? '模型输出达到长度上限，回答尚未完成。请重试或缩小问题范围。'
         : !message || !textOf(message.content).trim() ? '模型没有返回可展示的正文。请重试或调整模型输出预算。' : null;
-      if (this.#store.getRun(item.id)?.revision !== attempt.revision || this.#store.getRun(item.id)?.cancelRequested) return;
       await this.#finish(current, error ? 'failed' : 'succeeded', error, last, error ? message?.stopReason === 'length' ? 'output_limit' : 'empty_output' : null);
       return;
     }

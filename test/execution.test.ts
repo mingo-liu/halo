@@ -387,3 +387,55 @@ test('execution deadline stops a pending retry, and approval waits preserve its 
   assert.equal(retryDelay(1, 0), 20_000);
   assert.equal(replayPolicy('new_unreviewed_tool'), 'unsafe');
 });
+
+test('a correction arriving during failure handling survives a declined retry', { timeout: 15_000 }, async (t) => {
+  const state = await fixture(t, (body, response, index) => {
+    if (index === 0) return fail(response);
+    assert.match(JSON.stringify(body.messages), /新要求/);
+    answer(response, '已处理新要求');
+  });
+  // Insert the correction after the runtime captured the failed submission, before retry eligibility is checked.
+  const scheduleRetry = Store.prototype.scheduleRetry;
+  t.mock.method(Store.prototype, 'scheduleRetry', function (this: Store, ...args: Parameters<Store['scheduleRetry']>) {
+    this.createRun({ threadId: args[0].threadId, prompt: '新要求', trigger: 'manual', requestKey: randomUUID() });
+    return scheduleRetry.apply(this, args);
+  }, { times: 1 });
+  const original = await submit(state);
+  const done = await waitFor(state, original.id, (view) => isTerminal(view.run.status));
+  assert.equal(done.run.status, 'succeeded');
+  assert.equal(done.run.revision, done.run.appliedRevision);
+  assert.deepEqual(done.attempts.map((attempt) => attempt.phase), ['superseded', 'succeeded']);
+  assert.equal(state.requests(), 2);
+});
+
+test('stale completion cannot settle another attempt, cancel its work or override cancellation', () => {
+  const store = new Store(':memory:');
+  try {
+    const queued = store.createRun({ trigger: 'trial', prompt: '试跑', requestKey: randomUUID() });
+    const first = store.createAttempt(queued.id, 0);
+    store.dispatchAttempt(first, 1);
+    const previous = store.getRun(queued.id)!;
+    assert.ok(store.scheduleRetry(previous, first, 'model_error', '临时错误', 2));
+    const retry = store.createAttempt(queued.id, 2);
+    store.dispatchAttempt(retry, 2);
+    const current = store.getRun(queued.id)!;
+    assert.equal(previous.revision, current.revision);
+    const child = store.createSubagent(current, 10, { mode: 'foreground', title: '调研', task: '独立任务' });
+    store.createAccessRequest({ runId: current.id, taskId: 11, group: 'web', tool: 'search_web',
+      scope: '{}', digest: 'query', expiresAt: Date.now() + 60_000 });
+
+    assert.equal(store.finishRun(previous, 'failed', '旧错误'), false);
+    assert.equal(store.currentAttempt(current.id)?.phase, 'running');
+    assert.equal(store.getRun(child.childRunId)?.cancelRequested, false);
+    assert.equal(store.accessForTask(11)?.status, 'pending');
+    const stopping = store.requestCancel(current.id);
+    assert.equal(store.finishRun(current, 'succeeded', null), false);
+    assert.equal(store.finishRun(stopping, 'failed', '旧错误'), false);
+    assert.deepEqual(store.listInbox(), []);
+    assert.equal(store.finishRun(stopping, 'cancelled', null), true);
+    assert.equal(store.finishRun(stopping, 'cancelled', null), false);
+    assert.equal(store.getRun(current.id)?.status, 'cancelled');
+    assert.equal(store.accessForTask(11)?.status, 'cancelled');
+    assert.equal(store.listInbox().length, 1);
+  } finally { store.close(); }
+});
