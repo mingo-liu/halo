@@ -15,7 +15,7 @@ Halo 是一款基于 [Pi Durable](https://github.com/earendil-works/pi/tree/main
 | 理解一份文件 | PDF、Word、文本、代码及图片附件；支持 PDF 图表和扫描页分析，取决于模型能力 |
 | 处理本地工作 | 读取、编辑和写入文件，执行 shell 命令，查看工具调用及执行结果 |
 | 同时推进独立工作 | 前台或后台子代理，隔离上下文，汇总调研和附件分析结果 |
-| 整理已有信息 | 读取授权范围内的 GitHub 仓库与 Issue、Gmail 邮件及会话、Google 日历与日程 |
+| 整理已有信息 | 读取授权范围内的 GitHub 仓库与 Issue、Gmail 邮件及会话、Google 日历与日程；可选在已授权浏览器中显式审批后起草并发送纯文本 Gmail 邮件 |
 | 定期获得更新 | 按时区设置每日或每周计划，立即试跑、暂停或编辑，在站内收件箱接收交付 |
 | 下次继续协作 | 持久化对话、审批和任务状态，以及可编辑的人格与长期记忆 |
 
@@ -152,10 +152,10 @@ GitHub App 的回调地址必须与 `HALO_ORIGIN` 对应。修改访问域名时
 
 ### Gmail 与 Google Calendar
 
-每个工作台连接一个 Google 账号，两项服务分别启用。支持邮件搜索、会话及正文读取、日历列表和日程查询；暂不支持邮件附件、发送邮件或修改日程。
+每个工作台连接一个 Google 账号，Gmail 读取、可选的 Gmail 发信和 Google Calendar 分别启用。支持邮件搜索、会话及正文读取、在已授权浏览器中经人工显式审批后起草并发送纯文本邮件、日历列表和日程查询；暂不支持邮件附件或修改日程。
 
 1. 在 [Google Cloud Console](https://console.cloud.google.com/) 启用 **Gmail API** 和 **Google Calendar API**，配置 OAuth 同意屏幕；External Testing 模式需添加测试用户。
-2. 配置权限：`openid`、`email`、`https://www.googleapis.com/auth/gmail.readonly`、`https://www.googleapis.com/auth/calendar.calendarlist.readonly` 和 `https://www.googleapis.com/auth/calendar.events.readonly`。
+2. 配置权限：`openid`、`email`、`https://www.googleapis.com/auth/gmail.readonly`、`https://www.googleapis.com/auth/calendar.calendarlist.readonly` 和 `https://www.googleapis.com/auth/calendar.events.readonly`；如需启用 Gmail 发信，另需添加 `https://www.googleapis.com/auth/gmail.send`。
 3. 创建 **Web application** OAuth 客户端，回调地址设为 `HALO_ORIGIN` 加 `/api/connectors/google/oauth/callback`。
 4. 在 `.env` 设置 `GOOGLE_CLIENT_ID` 和 `GOOGLE_CLIENT_SECRET`，重启后连接；另一项服务使用同一账号补充授权。
 
@@ -220,7 +220,7 @@ Manual 下，工作区内的离线操作直接进 SRT。Manual 清单中的现�
 - **本地工具沙箱。** Pi Durable 的 `read`、`write`、`edit` 和 `bash` 在 Anthropic SRT 中运行，Docker 部署同样使用 SRT。工具的工作目录为 `~/.halo/workspace/`。出站网络默认关闭，访问范围由部署策略决定。沙箱限制对 Halo 数据目录、`SOUL.md` 和 `MEMORY.md` 的访问。SRT 启动自检失败时，本地工具停用。macOS 原生部署使用 Seatbelt，需要 `ripgrep`。Linux 需要 `bubblewrap`、`socat` 和 `ripgrep`，服务镜像已包含这些依赖。Docker 宿主机需允许 bubblewrap 在服务容器内创建命名空间。
 - **数据边界**：自托管保留应用状态，云端模型仍会收到对话及任务使用的资料。连接凭据加密不等于数据库、附件或整个工作目录加密。
 - **恢复边界**：对话、审批和任务状态会持久化。恢复时复用已完成操作的回执；文件写入或命令执行结果不确定时，停止自动重放，需要核实后手动发起任务。
-- **能力范围**：第三方连接目前只读；搜索、图片理解和 PDF 视觉分析受模型能力约束。子代理有独立的工具限制，定时任务不能修改长期记忆。
+- **能力范围**：GitHub 和 Google Calendar 连接目前只读；Gmail 支持可选的纯文本发信，但每封草稿均需在已授权浏览器中经用户显式审批后才能发送。搜索、图片理解和 PDF 视觉分析受模型能力约束。子代理有独立的工具限制，定时任务不能修改长期记忆。
 
 ## 部署与备份
 

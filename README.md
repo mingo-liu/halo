@@ -15,7 +15,7 @@ Halo is a personal AI assistant built on [Pi Durable](https://github.com/earendi
 | Understand a file | PDF, Word, text, code, and image attachments; analysis of PDF charts and scanned pages, depending on model capabilities |
 | Work with local files and commands | Read, edit, and write files, run shell commands, and inspect tool calls and their results |
 | Advance independent tasks at the same time | Delegate research and attachment analysis to foreground or background subagents with isolated context, then combine their results |
-| Organize information from your services | Read authorized GitHub repositories and issues, Gmail messages and threads, and Google calendars and events |
+| Organize information from your services | Read authorized GitHub repositories and issues, Gmail messages and threads, and Google calendars and events; optionally draft and send plain-text Gmail messages after explicit approval in the authorized browser |
 | Receive regular updates | Daily or weekly schedules with explicit time zones, immediate trial runs, pausing and editing, and delivery to the built-in inbox |
 | Continue working later | Persistent conversations, approvals, and task state, plus editable personality and long-term memory |
 
@@ -152,10 +152,10 @@ The GitHub App callback URL must match `HALO_ORIGIN`. If you change the domain u
 
 ### Gmail and Google Calendar
 
-Each workspace connects to one Google account, with the two services enabled separately. Supported operations include email search, reading messages and threads, listing calendars, and querying events. Email attachments, sending email, and modifying events are not supported.
+Each workspace connects to one Google account, with Gmail read, optional Gmail send, and Google Calendar enabled separately. Supported operations include email search, reading messages and threads, optional plain-text email drafting and sending after explicit human approval in the authorized browser, listing calendars, and querying events. Email attachments and modifying calendar events are not supported.
 
 1. Enable the **Gmail API** and **Google Calendar API** in [Google Cloud Console](https://console.cloud.google.com/) and configure the OAuth consent screen. Add test users when using External Testing mode.
-2. Configure these scopes: `openid`, `email`, `https://www.googleapis.com/auth/gmail.readonly`, `https://www.googleapis.com/auth/calendar.calendarlist.readonly`, and `https://www.googleapis.com/auth/calendar.events.readonly`.
+2. Configure these scopes: `openid`, `email`, `https://www.googleapis.com/auth/gmail.readonly`, `https://www.googleapis.com/auth/calendar.calendarlist.readonly`, and `https://www.googleapis.com/auth/calendar.events.readonly`. Add `https://www.googleapis.com/auth/gmail.send` as well if you plan to enable Gmail sending.
 3. Create a **Web application** OAuth client with a callback URL of `HALO_ORIGIN` plus `/api/connectors/google/oauth/callback`.
 4. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `.env`, restart, and connect. Authorize the other service with the same account when needed.
 
@@ -220,7 +220,7 @@ If direct Node.js connections to OpenAI frequently time out or disconnect and yo
 - **Local tool sandbox.** Pi Durable's `read`, `write`, `edit`, and `bash` run in Anthropic SRT, including when Halo runs in Docker. They use `~/.halo/workspace/` as the working directory. Outbound access is disabled by default and follows the deployment policy. The sandbox blocks access to Halo's data directory, `SOUL.md`, and `MEMORY.md`. Local tools are unavailable if the SRT startup check fails. Native macOS uses Seatbelt and requires `ripgrep`. Linux requires `bubblewrap`, `socat`, and `ripgrep`; the service image includes them. The Docker host must allow bubblewrap to create its namespaces inside the service container.
 - **Data boundaries**: Self-hosting keeps application state on your machine. Cloud models still receive conversations and the materials used by tasks. Encrypted connection credentials do not mean that the database, attachments, or entire workspace are encrypted.
 - **Recovery boundaries**: Conversations, approvals, and task state are persisted. Recovery reuses receipts for completed operations. If a file write or command has an uncertain outcome, automatic replay stops; verify the result before starting a task manually.
-- **Capabilities**: Third-party connections are currently read-only. Search, image understanding, and PDF visual analysis depend on model capabilities. Subagents have their own tool restrictions, and scheduled tasks cannot modify long-term memory.
+- **Capabilities**: GitHub and Google Calendar connections are read-only; Gmail supports optional plain-text sending only after explicit user approval of each draft in the authorized browser. Search, image understanding, and PDF visual analysis depend on model capabilities. Subagents have their own tool restrictions, and scheduled tasks cannot modify long-term memory.
 
 ## Deployment and backups
 
