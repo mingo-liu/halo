@@ -30,7 +30,7 @@ test('existing attachment databases migrate without losing original files or ext
   assert.ok(originalId);
   store.close();
   const old = new DatabaseSync(path);
-  old.exec('ALTER TABLE attachments DROP COLUMN pdfScanPages');
+  old.exec('ALTER TABLE attachments DROP COLUMN pdfScanPages; PRAGMA user_version = 0;');
   old.close();
   store = new Store(path);
   const restored = store.getFile(originalId);

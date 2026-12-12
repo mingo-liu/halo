@@ -214,6 +214,75 @@ const schema = `
   INSERT OR IGNORE INTO preferences VALUES (1, '简体中文', '', '');
 `;
 
+const userVersion = z.object({ user_version: z.number().int().nonnegative() });
+
+function readUserVersion(db: DatabaseSync): number {
+  return userVersion.parse(db.prepare('PRAGMA user_version').get()).user_version;
+}
+
+const migrations: readonly ((db: DatabaseSync) => void)[] = [
+  (db) => {
+    db.exec(schema);
+    const permissionColumns = z.array(z.object({ name: z.string() })).parse(db.prepare('PRAGMA table_info(permissions)').all());
+    for (const name of ['gmail', 'calendar']) {
+      if (!permissionColumns.some((column) => column.name === name)) db.exec(`ALTER TABLE permissions ADD COLUMN ${name} TEXT NOT NULL DEFAULT 'ask'`);
+    }
+    const runColumns = z.array(z.object({ name: z.string() })).parse(db.prepare('PRAGMA table_info(runs)').all());
+    for (const [name, definition] of [['revision', 'INTEGER NOT NULL DEFAULT 0'], ['appliedRevision', 'INTEGER NOT NULL DEFAULT 0'], ['attemptId', 'INTEGER'],
+      ['retryCount', 'INTEGER NOT NULL DEFAULT 0'], ['maxRetries', `INTEGER NOT NULL DEFAULT ${MAX_RETRIES}`],
+      ['nextRetryAt', 'INTEGER'], ['deadlineAt', 'INTEGER'], ['lastErrorCode', 'TEXT'], ['waitingSince', 'INTEGER'],
+      ['executionMode', "TEXT CHECK (executionMode IN ('manual', 'full'))"]]) {
+      if (!runColumns.some((column) => column.name === name)) db.exec(`ALTER TABLE runs ADD COLUMN ${name} ${definition}`);
+    }
+    const attemptColumns = z.array(z.object({ name: z.string() })).parse(db.prepare('PRAGMA table_info(run_attempts)').all());
+    for (const [name, definition] of [['reason', "TEXT NOT NULL DEFAULT 'initial'"], ['finishedAt', 'INTEGER'], ['errorCode', 'TEXT'], ['error', 'TEXT']]) {
+      if (!attemptColumns.some((column) => column.name === name)) db.exec(`ALTER TABLE run_attempts ADD COLUMN ${name} ${definition}`);
+    }
+    db.exec(`DROP INDEX runs_one_active_thread;
+      CREATE UNIQUE INDEX runs_one_active_thread ON runs(threadId) WHERE status IN ${active}`);
+    const fileColumns = z.array(z.object({ name: z.string() })).parse(db.prepare('PRAGMA table_info(attachments)').all());
+    if (!fileColumns.some(({ name }) => name === 'pdfScanPages')) {
+      db.exec("ALTER TABLE attachments ADD COLUMN pdfScanPages TEXT NOT NULL DEFAULT '[]'");
+    }
+    if (!fileColumns.some(({ name }) => name === 'inputId')) {
+      db.exec('ALTER TABLE attachments ADD COLUMN inputId INTEGER REFERENCES run_inputs(id)');
+    }
+    db.exec(`INSERT OR IGNORE INTO run_inputs (runId, requestKey, prompt, createdAt, afterEntry, submissionId, entryId)
+      SELECT id, requestKey, prompt, createdAt, MAX(COALESCE(firstEntry, 1) - 1, 0), submissionId, firstEntry FROM runs
+      WHERE NOT EXISTS (SELECT 1 FROM run_inputs i WHERE i.requestKey = runs.requestKey) ORDER BY createdAt, rowid;
+      UPDATE attachments SET inputId = (SELECT i.id FROM run_inputs i JOIN runs r ON r.requestKey = i.requestKey WHERE r.id = attachments.runId)
+      WHERE inputId IS NULL;`);
+    db.exec(`UPDATE runs SET revision = (SELECT MAX(i.id) FROM run_inputs i WHERE i.runId = runs.id) WHERE revision = 0;
+      INSERT INTO run_attempts (runId, revision, phase, afterEntry, lastEntry, submissionId, createdAt)
+      SELECT r.id, CASE WHEN r.status IN ${active} THEN i.id ELSE r.revision END,
+        CASE WHEN r.status IN ${active} THEN 'running' ELSE r.status END,
+        MAX(COALESCE(r.firstEntry, 1) - 1, 0), r.lastEntry, r.submissionId, r.createdAt
+      FROM runs r JOIN run_inputs i ON i.requestKey = r.requestKey
+      WHERE r.submissionId IS NOT NULL AND r.attemptId IS NULL;
+      UPDATE runs SET attemptId = (SELECT MAX(a.id) FROM run_attempts a WHERE a.runId = runs.id),
+        appliedRevision = COALESCE((SELECT a.revision FROM run_attempts a WHERE a.runId = runs.id ORDER BY a.id DESC LIMIT 1), 0)
+      WHERE attemptId IS NULL;`);
+    const columns = z.array(z.object({ name: z.string() })).parse(db.prepare('PRAGMA table_info(threads)').all());
+    for (const column of ['pinned', 'archived']) {
+      if (!columns.some(({ name }) => name === column)) {
+        db.exec(`ALTER TABLE threads ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
+      }
+    }
+    if (!columns.some(({ name }) => name === 'kind')) {
+      db.exec("ALTER TABLE threads ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat' CHECK (kind IN ('chat', 'main'))");
+    }
+    db.exec("CREATE UNIQUE INDEX IF NOT EXISTS threads_one_main ON threads(kind) WHERE kind = 'main'");
+    // Stop only runs with unfinished approvals for the retired note tool before Pi resumes.
+    db.exec(`UPDATE runs SET cancelRequested = 1 WHERE status IN ${active}
+      AND id IN (SELECT runId FROM approvals WHERE status IN ('pending', 'approved') OR signalPending = 1);
+      UPDATE approvals SET status = 'cancelled' WHERE status IN ('pending', 'approved');
+      UPDATE approvals SET signalPending = 0 WHERE signalPending = 1;`);
+    const now = Date.now();
+    db.prepare(`INSERT INTO threads (id, title, createdAt, updatedAt, kind)
+      VALUES (?, '主会话', ?, ?, 'main') ON CONFLICT DO NOTHING`).run(randomUUID(), now, now);
+  },
+];
+
 export class Store {
   readonly #db: DatabaseSync;
   readonly #defaultExecutionMode: ExecutionMode;
@@ -222,67 +291,33 @@ export class Store {
   constructor(path: string, defaultExecutionMode: ExecutionMode = 'full') {
     this.#defaultExecutionMode = defaultExecutionMode;
     this.#db = new DatabaseSync(path);
-    this.#db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
-    this.mail = new MailDrafts(this.#db);
+    try {
+      this.#db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
+      this.#migrate();
+      this.mail = new MailDrafts(this.#db);
+    } catch (error) {
+      this.#db.close();
+      throw error;
+    }
+  }
+
+  #migrate(): void {
+    const current = readUserVersion(this.#db);
+    if (current > migrations.length) {
+      throw new Error(`Unsupported database schema version ${current} (max supported: ${migrations.length}).`);
+    }
+    if (current === migrations.length) return;
     this.#transaction(() => {
-      this.#db.exec(schema);
-      const permissionColumns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(permissions)').all());
-      for (const name of ['gmail', 'calendar']) {
-        if (!permissionColumns.some((column) => column.name === name)) this.#db.exec(`ALTER TABLE permissions ADD COLUMN ${name} TEXT NOT NULL DEFAULT 'ask'`);
+      const version = readUserVersion(this.#db);
+      if (version > migrations.length) {
+        throw new Error(`Unsupported database schema version ${version} (max supported: ${migrations.length}).`);
       }
-      const runColumns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(runs)').all());
-      for (const [name, definition] of [['revision', 'INTEGER NOT NULL DEFAULT 0'], ['appliedRevision', 'INTEGER NOT NULL DEFAULT 0'], ['attemptId', 'INTEGER'],
-        ['retryCount', 'INTEGER NOT NULL DEFAULT 0'], ['maxRetries', `INTEGER NOT NULL DEFAULT ${MAX_RETRIES}`],
-        ['nextRetryAt', 'INTEGER'], ['deadlineAt', 'INTEGER'], ['lastErrorCode', 'TEXT'], ['waitingSince', 'INTEGER'],
-        ['executionMode', "TEXT CHECK (executionMode IN ('manual', 'full'))"]]) {
-        if (!runColumns.some((column) => column.name === name)) this.#db.exec(`ALTER TABLE runs ADD COLUMN ${name} ${definition}`);
+      for (let index = version; index < migrations.length; index += 1) {
+        const migrate = migrations[index];
+        if (!migrate) continue;
+        migrate(this.#db);
+        this.#db.exec(`PRAGMA user_version = ${index + 1}`);
       }
-      const attemptColumns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(run_attempts)').all());
-      for (const [name, definition] of [['reason', "TEXT NOT NULL DEFAULT 'initial'"], ['finishedAt', 'INTEGER'], ['errorCode', 'TEXT'], ['error', 'TEXT']]) {
-        if (!attemptColumns.some((column) => column.name === name)) this.#db.exec(`ALTER TABLE run_attempts ADD COLUMN ${name} ${definition}`);
-      }
-      this.#db.exec(`DROP INDEX runs_one_active_thread;
-        CREATE UNIQUE INDEX runs_one_active_thread ON runs(threadId) WHERE status IN ${active}`);
-      const fileColumns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(attachments)').all());
-      if (!fileColumns.some(({ name }) => name === 'pdfScanPages')) {
-        this.#db.exec("ALTER TABLE attachments ADD COLUMN pdfScanPages TEXT NOT NULL DEFAULT '[]'");
-      }
-      if (!fileColumns.some(({ name }) => name === 'inputId')) {
-        this.#db.exec('ALTER TABLE attachments ADD COLUMN inputId INTEGER REFERENCES run_inputs(id)');
-      }
-      this.#db.exec(`INSERT OR IGNORE INTO run_inputs (runId, requestKey, prompt, createdAt, afterEntry, submissionId, entryId)
-        SELECT id, requestKey, prompt, createdAt, MAX(COALESCE(firstEntry, 1) - 1, 0), submissionId, firstEntry FROM runs
-        WHERE NOT EXISTS (SELECT 1 FROM run_inputs i WHERE i.requestKey = runs.requestKey) ORDER BY createdAt, rowid;
-        UPDATE attachments SET inputId = (SELECT i.id FROM run_inputs i JOIN runs r ON r.requestKey = i.requestKey WHERE r.id = attachments.runId)
-        WHERE inputId IS NULL;`);
-      this.#db.exec(`UPDATE runs SET revision = (SELECT MAX(i.id) FROM run_inputs i WHERE i.runId = runs.id) WHERE revision = 0;
-        INSERT INTO run_attempts (runId, revision, phase, afterEntry, lastEntry, submissionId, createdAt)
-        SELECT r.id, CASE WHEN r.status IN ${active} THEN i.id ELSE r.revision END,
-          CASE WHEN r.status IN ${active} THEN 'running' ELSE r.status END,
-          MAX(COALESCE(r.firstEntry, 1) - 1, 0), r.lastEntry, r.submissionId, r.createdAt
-        FROM runs r JOIN run_inputs i ON i.requestKey = r.requestKey
-        WHERE r.submissionId IS NOT NULL AND r.attemptId IS NULL;
-        UPDATE runs SET attemptId = (SELECT MAX(a.id) FROM run_attempts a WHERE a.runId = runs.id),
-          appliedRevision = COALESCE((SELECT a.revision FROM run_attempts a WHERE a.runId = runs.id ORDER BY a.id DESC LIMIT 1), 0)
-        WHERE attemptId IS NULL;`);
-      const columns = z.array(z.object({ name: z.string() })).parse(this.#db.prepare('PRAGMA table_info(threads)').all());
-      for (const column of ['pinned', 'archived']) {
-        if (!columns.some(({ name }) => name === column)) {
-          this.#db.exec(`ALTER TABLE threads ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
-        }
-      }
-      if (!columns.some(({ name }) => name === 'kind')) {
-        this.#db.exec("ALTER TABLE threads ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat' CHECK (kind IN ('chat', 'main'))");
-      }
-      this.#db.exec("CREATE UNIQUE INDEX IF NOT EXISTS threads_one_main ON threads(kind) WHERE kind = 'main'");
-      // Stop only runs with unfinished approvals for the retired note tool before Pi resumes.
-      this.#db.exec(`UPDATE runs SET cancelRequested = 1 WHERE status IN ${active}
-        AND id IN (SELECT runId FROM approvals WHERE status IN ('pending', 'approved') OR signalPending = 1);
-        UPDATE approvals SET status = 'cancelled' WHERE status IN ('pending', 'approved');
-        UPDATE approvals SET signalPending = 0 WHERE signalPending = 1;`);
-      const now = Date.now();
-      this.#db.prepare(`INSERT INTO threads (id, title, createdAt, updatedAt, kind)
-        VALUES (?, '主会话', ?, ?, 'main') ON CONFLICT DO NOTHING`).run(randomUUID(), now, now);
     });
   }
 
