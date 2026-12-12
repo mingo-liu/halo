@@ -127,7 +127,15 @@ export async function createServer(config: Config, options: { logger?: boolean; 
       if (path !== '/api/data/reset') mutations.add(request.id);
     }
   });
+  server.addHook('onSend', async (request, reply, payload) => {
+    if (mutations.has(request.id)) {
+      if (reply.raw.destroyed || reply.raw.closed) mutations.delete(request.id);
+      else reply.raw.once('close', () => { mutations.delete(request.id); });
+    }
+    return payload;
+  });
   server.addHook('onResponse', async (request) => { mutations.delete(request.id); });
+  server.addHook('onRequestAbort', async (request) => { mutations.delete(request.id); });
 
   let healthy = true;
   function watchRuntime(current: AgentRuntime) {

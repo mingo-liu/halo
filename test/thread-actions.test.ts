@@ -241,3 +241,65 @@ test('conversation action APIs validate updates, enforce request protections and
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('deleting a conversation removes its mail drafts and blocks threads with queued drafts', { timeout: 15_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'halo-thread-mail-delete-'));
+  const directory = join(root, 'data');
+  const config = { dataDir: directory, workspaceDir: join(root, 'workspace'), host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined } satisfies Parameters<typeof createServer>[0];
+  const server = await createServer(config);
+  const appPath = join(directory, 'app.sqlite');
+  const app = new DatabaseSync(appPath, { readOnly: true });
+  const countDrafts = () => z.object({ count: z.number() }).parse(app.prepare('SELECT count(*) AS count FROM mail_drafts').get()).count;
+  const sender = { from: 'owner@example.com', account: 'google-subject', grant: randomUUID() };
+  const content = { to: ['person@example.com'], subject: '跟进', body: '请确认。' };
+  try {
+    const deletable = thread.parse((await server.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: '含草稿待删除' } })).json());
+    const finishedRun = await finished(server, (await submit(server, deletable.id, '准备草稿')).id);
+
+    const store = new Store(appPath);
+    try {
+      const pending = store.mail.create(finishedRun.run.id, 1, sender, content);
+      const rejected = store.mail.create(finishedRun.run.id, 2, sender, content);
+      store.mail.decide(rejected.id, rejected.version, 'reject');
+      const stale = store.mail.create(finishedRun.run.id, 3, sender, content);
+      store.mail.decide(stale.id, stale.version, 'approve');
+      store.mail.failBeforeSend(stale, 'stale', '授权已失效');
+      const submitted = store.mail.create(finishedRun.run.id, 4, sender, content);
+      store.mail.decide(submitted.id, submitted.version, 'approve');
+      assert.ok(store.mail.claim(submitted));
+      store.mail.settle(submitted, { state: 'submitted', id: 'msg-1', threadId: 'gmail-1' });
+      assert.equal(store.mail.get(pending.id)?.state, 'pending');
+    } finally {
+      store.close();
+    }
+    assert.equal(countDrafts(), 4);
+
+    const removed = await server.inject({ method: 'DELETE', url: `/api/threads/${deletable.id}`, headers });
+    assert.equal(removed.statusCode, 200, removed.body);
+    assert.equal(countDrafts(), 0);
+    assert.equal(app.prepare('SELECT 1 FROM threads WHERE id = ?').get(deletable.id), undefined);
+
+    const blocked = thread.parse((await server.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: '含待发送邮件' } })).json());
+    const blockedRun = await finished(server, (await submit(server, blocked.id, '准备待发送邮件')).id);
+    let queuedId = '';
+    const storeForQueued = new Store(appPath);
+    try {
+      const draft = storeForQueued.mail.create(blockedRun.run.id, 1, sender, content);
+      const approved = storeForQueued.mail.decide(draft.id, draft.version, 'approve', randomUUID());
+      assert.equal(approved.state, 'queued');
+      queuedId = approved.id;
+    } finally {
+      storeForQueued.close();
+    }
+
+    const rejectedDelete = await server.inject({ method: 'DELETE', url: `/api/threads/${blocked.id}`, headers });
+    assert.equal(rejectedDelete.statusCode, 409, rejectedDelete.body);
+    assert.ok(app.prepare('SELECT 1 FROM threads WHERE id = ?').get(blocked.id));
+    assert.equal(countDrafts(), 1);
+    assert.deepEqual(z.object({ id: z.string(), state: z.string() }).parse(app.prepare('SELECT id, state FROM mail_drafts WHERE id = ?').get(queuedId)), { id: queuedId, state: 'queued' });
+  } finally {
+    await server.close();
+    app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

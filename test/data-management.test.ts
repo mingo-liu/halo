@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
@@ -219,4 +220,31 @@ test('export blocks concurrent mutations and resumes admission when the stream f
     assert.equal((await exporting).statusCode, 200);
     assert.equal((await server.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: '恢复操作' } })).statusCode, 201);
   } finally { release(); await server.close(); await rm(fixture.root, { recursive: true, force: true }); }
+});
+
+test('aborted mutation request releases mutation tracking so export succeeds', async () => {
+  const fixture = await workspace();
+  const server = fixture.server;
+  try {
+    await server.listen({ host: '127.0.0.1', port: 0 });
+    const address = server.server.address();
+    assert.ok(address && typeof address !== 'string');
+    const socket = connect({ host: '127.0.0.1', port: address.port });
+    await new Promise<void>((resolve, reject) => {
+      socket.once('connect', () => {
+        socket.write(
+          `POST /api/threads HTTP/1.1\r\nHost: 127.0.0.1:${address.port}\r\nx-halo-request: 1\r\ncontent-type: application/json\r\ncontent-length: 1000\r\n\r\n{"title":"partial`,
+          (error) => { if (error) reject(error); else resolve(); },
+        );
+      });
+      socket.once('error', reject);
+    });
+    await setTimeout(50);
+    const closed = new Promise<void>((resolve) => { socket.once('close', () => resolve()); });
+    socket.destroy();
+    await closed;
+    await setTimeout(50);
+    const exported = await server.inject({ url: '/api/data/export', headers });
+    assert.equal(exported.statusCode, 200);
+  } finally { await server.close(); await rm(fixture.root, { recursive: true, force: true }); }
 });
