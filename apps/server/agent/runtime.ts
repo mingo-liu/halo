@@ -10,10 +10,10 @@ import type { AssistantMessage, ImageContent } from '@earendil-works/pi-ai';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { CodingTools, createBashTool } from '@earendil-works/pi-durable/tools';
 import { arr, num, obj, opt, str } from '@earendil-works/pi-schema';
-import { z } from 'zod';
 import { coreInstructions } from './instructions.ts';
+import { inputMessage, projectHistory, projectRunView, textOf } from './projection.ts';
 import { childReceipt, childToolNames, subagentDone } from './subagents.ts';
-import { attachment, executionAttempt, isTerminal, run, shellDetails } from '../../../packages/contracts/index.ts';
+import { attachment, isTerminal } from '../../../packages/contracts/index.ts';
 import type { ExecutionMode, ExecutionSecurity, History, RunStatus, RunView, TimelineItem } from '../../../packages/contracts/index.ts';
 import type { Config } from '../config.ts';
 import { ModelService } from '../models/service.ts';
@@ -39,15 +39,6 @@ const deliveryReceipt = defineDoc<{ entries: Record<string, number> }>({
   kind: 'halo.background-delivery', scope: 'conversation', version: 1, history: 'latest', fork: 'initial',
   initial: () => ({ entries: {} }), checkpointWhen: () => true,
 });
-const liveShape = z.object({
-  run: z.object({ inputs: z.array(z.number()) }).optional(),
-  generation: z.object({ message: z.object({ content: z.array(z.unknown()) }).optional() }).optional(),
-  tools: z.array(z.object({ callId: z.string(), name: z.string(), status: z.string(), output: z.string().optional(), details: z.unknown().optional(),
-    droppedBytes: z.number().optional(), droppedLines: z.number().optional() })).optional(),
-});
-const textShape = z.object({ type: z.literal('text'), text: z.string() });
-const entered = z.object({ text: z.string(), attachments: attachment.array().optional(),
-  input: z.object({ id: z.number(), after: z.number() }).optional() });
 
 function sandboxTool(tool: ToolRegistration, sandboxPolicy: (run: StoredRun) => SandboxPolicy, store: Store): ToolRegistration {
   return {
@@ -78,66 +69,6 @@ function sandboxTool(tool: ToolRegistration, sandboxPolicy: (run: StoredRun) => 
 // Pi persists positive integer record IDs. Each column stores only the ID kind received from its owning Pi API.
 function isPiId<T extends ConversationId | SubmissionId | TaskId | EntryId>(value: number | null): value is T {
   return value !== null && Number.isSafeInteger(value) && value > 0;
-}
-
-function textOf(content: readonly unknown[]): string {
-  return content.flatMap((part) => {
-    const text = textShape.safeParse(part);
-    return text.success ? [text.data.text] : [];
-  }).join('');
-}
-
-function timeline(entries: readonly EntryRecord[], live?: ConversationView, callEntries: readonly EntryRecord[] = []): TimelineItem[] {
-  const items: TimelineItem[] = [];
-  const parsed = liveShape.safeParse(live?.docs['pi.live']);
-  const calls = new Map([...callEntries, ...entries].flatMap((entry) => (entry.model ?? []).flatMap((message) => message.role === 'assistant'
-    ? message.content.flatMap((part) => part.type === 'toolCall' ? [[part.id, part] as const] : []) : [])));
-  const settled = new Set(entries.flatMap((entry) => (entry.model ?? []).flatMap((message) => message.role === 'toolResult' ? [message.toolCallId] : [])));
-  function metadata(callId: string, name: string, details: unknown) {
-    const call = calls.get(callId);
-    const shell = shellDetails.safeParse(details);
-    const command = z.object({ command: z.string() }).safeParse(call?.arguments);
-    return {
-      ...(call ? { arguments: z.record(z.string(), z.json()).parse(call.arguments) } : {}),
-      ...(name === 'bash' ? { shell: {
-        ...(command.success ? { command: command.data.command } : {}), ...(shell.success ? shell.data : {}),
-      } } : {}),
-    };
-  }
-  for (const entry of entries) {
-    for (const message of entry.model ?? []) {
-      if (entry.kind === 'halo.input' && message.role === 'user') {
-        const input = entered.safeParse(entry.data);
-        if (input.success) items.push({ kind: 'message', role: 'user', id: entry.id, text: input.data.text,
-          ...(input.data.attachments?.length ? { attachments: input.data.attachments } : {}), ...(input.data.input ? { input: input.data.input } : {}) });
-      }
-      if ((entry.kind === 'pi.assistant' || entry.kind === 'halo.background-result') && message.role === 'assistant') {
-        const text = textOf(message.content);
-        if (text) items.push({ kind: 'message', role: 'assistant', id: entry.id, text,
-          ...(entry.kind === 'halo.background-result' ? { backgroundTask: z.object({ id: z.uuid(), title: z.string(), childRunId: z.uuid() }).parse(entry.data) } : {}) });
-        for (const call of message.content) {
-          if (call.type !== 'toolCall' || settled.has(call.id)) continue;
-          const progress = parsed.success ? parsed.data.tools?.find((tool) => tool.callId === call.id) : undefined;
-          if (!progress || progress.status === 'done') continue;
-          items.push({
-            kind: 'tool', id: entry.id, callId: call.id, name: call.name,
-            state: progress.status === 'sleeping' || progress.status === 'waiting' ? 'waiting' : 'running',
-            text: progress.output ?? '', ...metadata(call.id, call.name, progress.details),
-            outputTruncated: (progress.droppedBytes ?? 0) > 0 || (progress.droppedLines ?? 0) > 0,
-          });
-        }
-      }
-      if (message.role === 'toolResult') {
-        const text = textOf(message.content);
-        items.push({
-          kind: 'tool', id: entry.id, callId: message.toolCallId, name: message.toolName,
-          state: message.isError ? 'error' : 'done', text, ...metadata(message.toolCallId, message.toolName, message.details),
-          outputTruncated: shellDetails.safeParse(message.details).data?.outputTruncated === true,
-        });
-      }
-    }
-  }
-  return items;
 }
 
 function failureMessage(reason: string): string {
@@ -527,44 +458,7 @@ export class AgentRuntime {
   }
 
   inputMessage(input: StoredInput, entryId = input.entryId): TimelineItem {
-    const files = this.#store.attachmentsForInput(input.id);
-    return { kind: 'message', role: 'user', id: entryId ?? -input.id, text: input.prompt,
-      runId: input.runId,
-      input: { id: input.id, after: input.afterEntry }, ...(files.length ? { attachments: files } : {}) };
-  }
-
-  async #toolCallEntries(conversation: Conversation, entries: readonly EntryRecord[]): Promise<EntryRecord[]> {
-    const present = new Set(entries.flatMap((entry) => (entry.model ?? []).flatMap((message) => message.role === 'assistant'
-      ? message.content.flatMap((part) => part.type === 'toolCall' ? [part.id] : []) : [])));
-    const sources = new Map<number, EntryRecord>();
-    for (const entry of entries) {
-      if (entry.byTaskId === undefined || !(entry.model ?? []).some((message) => message.role === 'toolResult' && !present.has(message.toolCallId))) continue;
-      const task = await this.#harness.getTask(entry.byTaskId, context);
-      const input = z.object({ kind: z.literal('model'), assistant: z.number() }).safeParse(task?.input);
-      if (!input.success || !isPiId<EntryId>(input.data.assistant) || sources.has(input.data.assistant)) continue;
-      const source = (await conversation.entries({ minEntryId: input.data.assistant, maxEntryId: input.data.assistant }, 1, undefined, context)).items[0];
-      if (source) sources.set(source.id, source);
-    }
-    return [...sources.values()];
-  }
-
-  #timeline(entries: readonly EntryRecord[], inputs: StoredInput[], attempts: StoredAttempt[], live?: ConversationView, callEntries: readonly EntryRecord[] = []): TimelineItem[] {
-    const byEntry = new Map(inputs.filter((input) => input.entryId !== null).map((input) => [input.entryId, input]));
-    const items = timeline(entries, live, callEntries).map((item) => {
-      const input = item.kind === 'message' && item.role === 'user' ? byEntry.get(item.id) : undefined;
-      if (input) return this.inputMessage(input, item.id);
-      if (item.kind !== 'message' || item.role !== 'assistant' || item.backgroundTask) return item;
-      const attempt = attempts.findLast((entry) => item.id > entry.afterEntry && (entry.lastEntry === null || item.id <= entry.lastEntry));
-      if (!attempt) return item;
-      const parent = this.#store.getRun(attempt.runId);
-      return { ...item, runId: attempt.runId, superseded: attempt.phase === 'superseded' || attempt.phase === 'superseding'
-        || Boolean(parent && !isTerminal(parent.status) && parent.revision > attempt.revision) };
-    });
-    const shown = new Set(items.flatMap((item) => item.kind === 'message' && item.input ? [item.input.id] : []));
-    for (const input of inputs) {
-      if (input.entryId === null && !shown.has(input.id)) items.push(this.inputMessage(input));
-    }
-    return items;
+    return inputMessage(this.#store, input, entryId);
   }
 
   #content(input: StoredInput): UserInput {
@@ -837,55 +731,12 @@ export class AgentRuntime {
   }
 
   async history(threadId: string, before?: number): Promise<History> {
-    const conversation = await this.#conversation(threadId);
-    const attempts = this.#store.attemptsForThread(threadId);
-    if (!conversation) return { items: this.#timeline([], this.#store.inputsForThread(threadId), attempts), cursor: null };
-    const max = before === undefined ? null : before - 1;
-    if (max !== null && max <= 0) return { items: [], cursor: null };
-    const page = await conversation.entries(
-      { maxEntryId: isPiId<EntryId>(max) ? max : undefined }, 60, undefined, context,
-    );
-    const ids = new Set<number>(page.items.map((entry) => entry.id));
-    const min = page.next ? page.items.at(-1)?.id ?? 0 : 0;
-    const inputs = this.#store.inputsForThread(threadId).filter((input) => input.entryId !== null ? ids.has(input.entryId)
-      : input.afterEntry >= min && (before === undefined || input.afterEntry < before));
-    return {
-      items: this.#timeline([...page.items].reverse(), inputs, attempts, undefined, await this.#toolCallEntries(conversation, page.items)),
-      cursor: page.next ? String(page.items.at(-1)?.id ?? '') || null : null,
-    };
+    return projectHistory(this.#harness, this.#store, await this.#conversation(threadId), threadId, before, context);
   }
 
   async view(item: StoredRun, live?: ConversationView): Promise<RunView> {
     const current = this.#store.getRun(item.id) ?? item;
-    const conversation = await this.#conversation(current.threadId);
-    let entries: readonly EntryRecord[] = [];
-    if (conversation && isPiId<EntryId>(current.firstEntry)) {
-      const minEntryId = current.firstEntry;
-      const maxEntryId = isPiId<EntryId>(current.lastEntry) ? current.lastEntry : undefined;
-      entries = live ? live.entries.filter((entry) => entry.id >= minEntryId && (!maxEntryId || entry.id <= maxEntryId))
-        : (await conversation.entries({ minEntryId, maxEntryId, order: 'ascending' }, 120, undefined, context)).items;
-    }
-    const latest = this.#store.getRun(item.id) ?? current;
-    const attempt = this.#store.currentAttempt(item.id);
-    const parsed = liveShape.safeParse(live?.docs['pi.live']);
-    const partial = parsed.success && !isTerminal(latest.status) && latest.revision === latest.appliedRevision
-      && attempt?.phase === 'running' && attempt.submissionId !== null && parsed.data.run?.inputs.includes(attempt.submissionId)
-      ? textOf(parsed.data.generation?.message?.content ?? []) : '';
-    return {
-      run: run.parse(latest), items: this.#timeline(entries, this.#store.inputsForRun(current.id), this.#store.attemptsForRun(item.id), live,
-        conversation ? await this.#toolCallEntries(conversation, entries) : []), partial,
-      adjusting: !isTerminal(latest.status) && this.#store.inputsForRun(item.id).length > 1
-        && (latest.revision !== latest.appliedRevision || attempt?.phase === 'preparing' || attempt?.phase === 'superseding'),
-      cursor: null,
-      attempts: this.#store.attemptsForRun(item.id).map((entry) => executionAttempt.parse(entry)),
-      operations: this.#store.operationsForRun(item.id),
-      subagents: this.#store.subagentsForRun(item.id).map((child) => this.#store.subagentSummary(child)),
-      delegation: (() => { const child = this.#store.subagentForRun(item.id); return child ? this.#store.subagentSummary(child) : null; })(),
-      accessRequests: this.#store.accessRequestsForRun(item.id),
-      artifacts: [ ...this.#store.artifactsForRun(item.id), ...this.#store.subagentsForRun(item.id)
-        .filter((child) => child.mode === 'foreground' && child.parentRevision === latest.revision && this.#store.getRun(child.childRunId)?.status === 'succeeded')
-        .flatMap((child) => this.#store.artifactsForRun(child.childRunId)) ].map(({ markdown: _markdown, ...artifact }) => artifact),
-    };
+    return projectRunView(this.#harness, this.#store, await this.#conversation(current.threadId), current, live, context);
   }
 
   async observe(threadId: string, signal: AbortSignal) {
