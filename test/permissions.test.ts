@@ -100,3 +100,47 @@ test('tool gates park before execution, survive restart, and enforce denied poli
     assert.ok(accessRequest.array().parse((await server.inject({ url: '/api/access-requests' })).json()).length >= 3);
   } finally { await server.close(); await rm(directory, { recursive: true, force: true }); }
 });
+
+test('pending approvals and active runs remain visible beyond the recent history window', () => {
+  const store = new Store(':memory:');
+  try {
+    const now = Date.now();
+    for (let i = 1; i <= 202; i++) {
+      const item = store.createRun({ prompt: String(i), trigger: 'manual', requestKey: randomUUID() }, now + i);
+      store.dispatchAttempt(store.createAttempt(item.id, 0), i);
+      store.createAccessRequest({ runId: item.id, taskId: i, group: 'web', tool: 'search_web', scope: '{}',
+        digest: 'fixture', expiresAt: now + 60_000 });
+      if (i > 1) store.finishRun(store.getRun(item.id)!, 'succeeded', null);
+    }
+    const runs = store.listRuns();
+    const requests = store.listAccessRequests();
+    assert.equal(runs.length, 201);
+    assert.equal(requests.length, 201);
+    assert.equal(runs[0]?.prompt, '202');
+    assert.equal(runs.at(-1)?.status, 'waiting_approval');
+    const pending = requests.filter((item) => item.status === 'pending');
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0]?.runId, runs.at(-1)?.id);
+    store.decideAccessRequest(pending[0]!.id, 'rejected');
+    assert.equal(store.listAccessRequests().length, 200);
+    assert.equal(store.listRuns().length, 201);
+  } finally { store.close(); }
+});
+
+test('the mail history limit never hides a draft awaiting review', () => {
+  const store = new Store(':memory:');
+  try {
+    const sender = { account: 'test', from: 'test@example.com', grant: randomUUID() };
+    const now = Date.now();
+    for (let i = 1; i <= 101; i++) {
+      const item = store.createRun({ prompt: String(i), trigger: 'manual', requestKey: randomUUID() });
+      store.mail.create(item.id, item.revision, sender, { to: ['to@example.com'], subject: String(i), body: 'test' }, now + i);
+      store.finishRun(item, 'succeeded', null);
+    }
+    const drafts = store.mail.list();
+    assert.equal(drafts.length, 101);
+    assert.equal(drafts.at(-1)?.subject, '1');
+    for (const draft of drafts) store.mail.decide(draft.id, draft.version, 'reject');
+    assert.equal(store.mail.list().length, 100);
+  } finally { store.close(); }
+});
