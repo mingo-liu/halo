@@ -19,6 +19,8 @@ import { modelUpdate } from '../../../packages/contracts/model.ts';
 import { executionModel } from '../../../packages/contracts/providers.ts';
 import { MailDrafts } from './mail-drafts.ts';
 import type { MailSender } from './mail-drafts.ts';
+import { ConnectorStore } from './connectors-store.ts';
+import type { StoredGitHubConnection, StoredGoogleConnection } from './connectors-store.ts';
 import type { MailContent } from '../../../packages/contracts/mail.ts';
 
 const active = "('queued', 'running', 'retry_wait', 'waiting_approval')";
@@ -62,14 +64,6 @@ const subagentRow = subagent.omit({ status: true, delivered: true }).extend({
 });
 export type StoredSubagent = z.infer<typeof subagentRow>;
 const receipt = z.object({ result: z.string() });
-const githubRow = z.object({ login: z.string(), encryptedToken: z.string(), checkedAt: z.number(), message: z.string() });
-const googleServiceState = z.object({ revision: z.uuid(), checkedAt: z.number(), message: z.string(),
-  reviewer: z.object({ digest: z.string().regex(/^[a-f0-9]{64}$/), expiresAt: z.number() }).optional() });
-const googleServices = z.object({ gmail: googleServiceState.nullable(), calendar: googleServiceState.nullable(),
-  gmailSend: googleServiceState.nullable().optional() });
-const googleRow = z.object({ subject: z.string().min(1), email: z.email(), encryptedCredential: z.string(),
-  services: z.string().transform((value) => googleServices.parse(JSON.parse(value))),
-});
 const accessRow = accessRequest.extend({ taskId: z.number(), digest: z.string(), signalPending: sqlBoolean });
 export type StoredRun = z.infer<typeof runRow>;
 export type StoredInput = z.infer<typeof inputRow>;
@@ -287,6 +281,7 @@ export class Store {
   readonly #db: DatabaseSync;
   readonly #defaultExecutionMode: ExecutionMode;
   readonly mail: MailDrafts;
+  readonly #connectors: ConnectorStore;
 
   constructor(path: string, defaultExecutionMode: ExecutionMode = 'full') {
     this.#defaultExecutionMode = defaultExecutionMode;
@@ -295,6 +290,7 @@ export class Store {
       this.#db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
       this.#migrate();
       this.mail = new MailDrafts(this.#db);
+      this.#connectors = new ConnectorStore(this.#db, this.mail, (change) => this.#transaction(change));
     } catch (error) {
       this.#db.close();
       throw error;
@@ -391,37 +387,17 @@ export class Store {
     return this.#all(z.object({ id: z.string(), sourceRunId: z.string(), contentHash: z.string() }), 'SELECT id, sourceRunId, contentHash FROM memory_records WHERE forgotten = 1');
   }
 
-  getGitHubConnection() { return this.#one(githubRow, 'SELECT * FROM github_connection WHERE id = 1'); }
-  getGitHubApp() {
-    return this.#one(z.object({ encryptedCredentials: z.string() }), 'SELECT encryptedCredentials FROM github_app WHERE id = 1')?.encryptedCredentials;
-  }
-  saveGitHubApp(encryptedCredentials: string) {
-    this.#db.prepare('INSERT INTO github_app VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET encryptedCredentials = excluded.encryptedCredentials').run(encryptedCredentials);
-  }
-  saveGitHubConnection(value: z.infer<typeof githubRow>) {
-    this.#db.prepare(`INSERT INTO github_connection VALUES (1, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET login = excluded.login, encryptedToken = excluded.encryptedToken,
-      checkedAt = excluded.checkedAt, message = excluded.message`)
-      .run(value.login, value.encryptedToken, value.checkedAt, value.message);
-  }
-  deleteGitHubConnection() { this.#db.prepare('DELETE FROM github_connection').run(); }
+  getGitHubConnection() { return this.#connectors.getGitHubConnection(); }
+  getGitHubApp() { return this.#connectors.getGitHubApp(); }
+  saveGitHubApp(encryptedCredentials: string) { this.#connectors.saveGitHubApp(encryptedCredentials); }
+  saveGitHubConnection(value: StoredGitHubConnection) { this.#connectors.saveGitHubConnection(value); }
+  deleteGitHubConnection() { this.#connectors.deleteGitHubConnection(); }
 
-  getGoogleConnection() { return this.#one(googleRow, 'SELECT * FROM google_connection WHERE id = 1'); }
-  saveGoogleConnection(value: z.infer<typeof googleRow>, invalidatedServices: GoogleService[] = []) {
-    this.#transaction(() => {
-      this.#db.prepare(`INSERT INTO google_connection VALUES (1, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET subject = excluded.subject, email = excluded.email,
-        encryptedCredential = excluded.encryptedCredential, services = excluded.services`)
-        .run(value.subject, value.email, value.encryptedCredential, JSON.stringify(value.services));
-      for (const service of invalidatedServices) this.#invalidateGoogleAccess(service);
-    });
+  getGoogleConnection() { return this.#connectors.getGoogleConnection(); }
+  saveGoogleConnection(value: StoredGoogleConnection, invalidatedServices: GoogleService[] = []) {
+    this.#connectors.saveGoogleConnection(value, invalidatedServices);
   }
-  #invalidateGoogleAccess(service: GoogleService) {
-    if (service === 'gmailSend') this.mail.staleGrant();
-    this.#db.prepare(`UPDATE access_requests SET status = 'cancelled', signalPending = 1
-      WHERE "group" = ? AND status IN ('pending', 'approved')`).run(service);
-  }
-  deleteGoogleConnection() { this.#db.prepare('DELETE FROM google_connection').run(); }
+  deleteGoogleConnection() { this.#connectors.deleteGoogleConnection(); }
 
   dataSummary() {
     return dataSummary.parse(this.#db.prepare(`SELECT
