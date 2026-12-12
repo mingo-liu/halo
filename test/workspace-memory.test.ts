@@ -184,7 +184,7 @@ test('model requests use durable snapshots, memory tools and private context bou
       assert.equal(taskContext.soul, 'SOUL_NEW');
       assert.equal(metadata, undefined);
       assert.doesNotMatch(system, /PRIVATE_NEW|Deploy on/);
-      assert.ok(!offered.includes('remember'));
+      for (const name of ['remember', 'update_memory', 'forget_memory', 'propose_email']) assert.ok(!offered.includes(name));
     } else if (phase === 'retry') {
       const receipt = taskContext.completedOperations.find((entry) => entry.tool === 'remember');
       assert.match(receipt?.result ?? '', /Deploy on NAS/);
@@ -246,6 +246,23 @@ test('model requests use durable snapshots, memory tools and private context bou
   await wait((await submit('委派独立研究')).id, 'succeeded');
   phase = 'schedule';
   const scheduledStore = new Store(join(dataDir, 'app.sqlite'));
-  const scheduled = scheduledStore.createRun({ prompt: 'scheduled', trigger: 'schedule', requestKey: randomUUID() }); scheduledStore.close();
-  await wait(scheduled.id, 'succeeded');
+  try {
+    const scheduled = scheduledStore.createRun({ prompt: 'scheduled', trigger: 'schedule', requestKey: randomUUID() });
+    await wait(scheduled.id, 'succeeded');
+    for (const trigger of ['schedule', 'trial'] as const) {
+      const scheduleId = randomUUID();
+      const original = scheduledStore.createRun({ prompt: 'original', trigger, scheduleId, requestKey: randomUUID() });
+      const corrected = scheduledStore.createRun({ threadId: original.threadId, prompt: 'correction', trigger: 'manual', requestKey: randomUUID() });
+      scheduledStore.finishRun(corrected, 'failed', 'fixture');
+      const key = randomUUID();
+      const retry = async () => run.parse((await app.inject({ method: 'POST', url: `/api/runs/${original.id}/retry`, headers, payload: { key } })).json());
+      const next = await retry();
+      assert.equal(next.trigger, trigger);
+      assert.equal(scheduledStore.getRun(next.id)?.scheduleId, scheduleId);
+      assert.deepEqual(scheduledStore.inputsForRun(next.id).map((item) => item.prompt), ['original', 'correction']);
+      await wait(next.id, 'succeeded');
+      assert.equal((await retry()).id, next.id);
+      assert.deepEqual(scheduledStore.listInbox().filter((item) => item.runId === next.id).map((item) => item.kind), ['result']);
+    }
+  } finally { scheduledStore.close(); }
 });

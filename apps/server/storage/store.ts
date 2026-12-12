@@ -822,8 +822,8 @@ export class Store {
       const inputs = this.inputsForRun(previousId);
       const first = required(inputs[0]);
       const now = Date.now();
-      const item = this.#createRun({ threadId: previous.threadId, prompt: first.prompt, requestKey, trigger: 'manual',
-        retryOf: previousId, files: this.filesForInput(first.id), afterEntry }, now);
+      const item = this.#createRun({ threadId: previous.threadId, prompt: first.prompt, requestKey,
+        trigger: previous.trigger, scheduleId: previous.scheduleId ?? undefined, retryOf: previousId, files: this.filesForInput(first.id), afterEntry }, now);
       for (const input of inputs.slice(1)) this.#createRun({ threadId: item.threadId, prompt: input.prompt,
         requestKey: `${requestKey}:input:${input.id}`, trigger: 'manual', files: this.filesForInput(input.id), afterEntry }, now);
       if (delegation && item.id !== previousId) this.#db.prepare('UPDATE subagents SET childRunId = ?, result = NULL, deliveredEntry = NULL WHERE id = ? AND childRunId = ?')

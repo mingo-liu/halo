@@ -82,7 +82,7 @@ Halo can delegate independent work to subagents. Foreground subagent results con
 
 ### Scheduled delivery
 
-Create a schedule under **Schedules** and enter the task instructions, daily or weekly frequency, execution time, and an IANA time zone such as `Asia/Singapore`. Use **Run now** first to check the sources, permissions, and results before leaving the schedule enabled. Results are delivered to **Halo's built-in inbox**.
+Create a schedule under **Schedules** and enter the task instructions, daily or weekly frequency, execution time, and an IANA time zone such as `Asia/Singapore`. Use **Run now** first to check the sources, permissions, and results before leaving the schedule enabled. Results are delivered to **Halo's built-in inbox**. Retrying a failed or cancelled scheduled task or trial keeps its scheduled context and delivers the new result to the inbox. The retry has no access to long-term memory or email drafting tools.
 
 ### Read approvals
 
