@@ -13,6 +13,9 @@ import { encodeFile, FilePicker } from './file-picker.tsx';
 import { MESSAGE_LIMIT, useSpeechInput } from '../speech/use-speech-input.ts';
 import { SpeechInputButton, SpeechInputSession } from '../speech/speech-input-button.tsx';
 import { ComposerModelInfo } from './model-info.tsx';
+import { threadSyncKey } from './thread-sync.ts';
+
+export { threadSyncKey };
 
 const activeStatus = (run: Run) => !isTerminal(run.status);
 
@@ -72,6 +75,8 @@ export function Chat({ selected, runs, refresh, showApprovals, mail }: {
     return () => abort.abort();
   }, [selected?.id, view?.run.status]);
 
+  const syncKey = threadSyncKey(selected, runs);
+
   useEffect(() => {
     if (!selected) return;
     const abort = new AbortController();
@@ -88,7 +93,7 @@ export function Chat({ selected, runs, refresh, showApprovals, mail }: {
       setState((previous) => ({ items: mergeTimeline(previous.items, incoming.items), cursor: previous.cursor ?? incoming.cursor }));
     }).catch((cause: unknown) => { if (!abort.signal.aborted) setError(errorMessage(cause)); });
     return () => abort.abort();
-  }, [selected?.id, runs]);
+  }, [selected?.id, syncKey]);
 
   async function loadEarlier() {
     if (!selected || !state.cursor) return;
