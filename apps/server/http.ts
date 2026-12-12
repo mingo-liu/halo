@@ -33,6 +33,7 @@ const clientDirectory = fileURLToPath(new URL('../../dist/web', import.meta.url)
 const routeId = z.object({ id });
 const manualInput = z.object({ prompt, key: id, files: uploadFile.array().max(MAX_FILES).default([]) });
 const keyed = z.object({ key: id });
+const historyQuery = z.object({ before: z.coerce.number().int().positive().optional() });
 const scheduleParams = z.object({ scheduleId: id });
 const empty = { ok: true };
 
@@ -228,7 +229,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   server.get('/api/threads/:id/messages', async (request) => {
     const { id: threadId } = routeId.parse(request.params);
     required(store.getThread(threadId));
-    const { before } = z.object({ before: z.coerce.number().int().positive().optional() }).parse(request.query);
+    const { before } = historyQuery.parse(request.query);
     return runtime.history(threadId, before);
   });
   server.get('/api/runs', async () => store.listRuns().map((item) => run.parse(item)));
@@ -241,7 +242,8 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   });
   server.get('/api/runs/:id', async (request) => {
     const { id: runId } = routeId.parse(request.params);
-    return runtime.view(required(store.getRun(runId)));
+    const { before } = historyQuery.parse(request.query);
+    return runtime.view(required(store.getRun(runId)), { before });
   });
   server.post('/api/runs/:id/cancel', async (request, reply) => {
     const { id: runId } = routeId.parse(request.params);
@@ -307,7 +309,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
             });
           }
         }
-        const view = await runtime.view(current, live);
+        const view = await runtime.view(current, { live });
         if (closed) return;
         const payload = JSON.stringify(view);
         if (payload !== previous) {

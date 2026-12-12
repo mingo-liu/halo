@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { readConfig } from '../apps/server/config.ts';
 import { createServer } from '../apps/server/http.ts';
+import { Store } from '../apps/server/storage/store.ts';
 import { isTerminal, run, runView, thread } from '../packages/contracts/index.ts';
 
 test('the main conversation delivers partial text before the model finishes, then commits one complete answer', { timeout: 15_000 }, async (t) => {
@@ -158,4 +159,44 @@ test('run SSE delivers cancellation promptly via runtime notifications and clean
   assert.ok(sawCancelRequested, 'Must deliver cancelRequested snapshot');
   assert.ok(sawCancelled, 'Must deliver terminal cancelled snapshot');
   assert.ok(elapsedMs < 1_500, `Expected event-driven cancellation update well under 2500ms fallback, got ${elapsedMs}ms`);
+});
+
+test('long runs show the final answer in SSE and GET and page back through every input once', { timeout: 20_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'halo-long-run-'));
+  const store = new Store(join(directory, 'app.sqlite'));
+  const prompts = Array.from({ length: 241 }, (_, index) => `Input ${index}`);
+  const threadId = store.getMainThread().id;
+  try {
+    for (const prompt of prompts) store.createRun({ threadId, trigger: 'manual', requestKey: randomUUID(), prompt });
+  } finally { store.close(); }
+
+  const server = await createServer(readConfig({ HALO_DATA_DIR: directory, HALO_WORKSPACE_DIR: join(directory, 'workspace'), HALO_DEMO: '1' }));
+  t.after(async () => { await server.close(); await rm(directory, { recursive: true, force: true }); });
+  const base = await server.listen({ host: '127.0.0.1', port: 0 });
+  const [item] = run.array().parse((await server.inject('/api/runs')).json());
+  assert.ok(item);
+  const url = `/api/runs/${item.id}`;
+  const response = await fetch(`${base}${url}/events`, { signal: AbortSignal.timeout(15_000) });
+  const final = (await response.text()).split('\n').findLast((line) => line.startsWith('data: '));
+  assert.ok(final);
+  const snapshot = runView.parse(JSON.parse(final.slice(6)));
+  assert.equal(snapshot.run.status, 'succeeded');
+  let page = runView.parse((await server.inject(url)).json());
+  assert.deepEqual(snapshot.items, page.items);
+  assert.equal(snapshot.cursor, page.cursor);
+  assert.ok(page.cursor);
+  const answer = page.items.at(-1);
+  assert.ok(answer?.kind === 'message' && answer.role === 'assistant' && answer.text);
+
+  const items = [...page.items];
+  while (page.cursor) {
+    const before = Number(page.cursor);
+    page = runView.parse((await server.inject(`${url}?before=${before}`)).json());
+    assert.ok(page.items.every((entry) => entry.id < before));
+    assert.ok(page.cursor === null || Number(page.cursor) < before);
+    items.unshift(...page.items);
+  }
+  assert.deepEqual(items.filter((entry) => entry.kind === 'message' && entry.role === 'user').map((entry) => entry.text), prompts);
+  assert.deepEqual(runView.parse((await server.inject(`${url}?before=1`)).json()).items, []);
+  assert.equal((await server.inject(`${url}?before=0`)).statusCode, 400);
 });

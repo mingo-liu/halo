@@ -70,7 +70,7 @@ For Docker deployment, backups, and recovery, see the [deployment and backup gui
 
 ## Getting started
 
-The left navigation contains conversations, tasks, the inbox, schedules, and settings. Use conversations to give instructions, the tasks page to inspect execution records, and the inbox to review results and pending approvals.
+The left navigation contains conversations, tasks, the inbox, schedules, and settings. Use conversations to give instructions, the tasks page to inspect execution records, and the inbox to review results and pending approvals. For long tasks, the task details show the latest messages. Once the task ends, choose **Load earlier messages** to review older steps.
 
 ### Research and background tasks
 
