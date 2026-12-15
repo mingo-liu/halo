@@ -326,13 +326,14 @@ function AutoDistillPanel({ hidden, refreshSignal, onChanged }: {
     finally { setBusy(false); }
   }
 
-  async function resolveUncertain(batchId: string, decision: 'accept_current' | 'restore_before') {
+  async function resolveUncertain(batch: UncertainBatchSummary, decision: 'accept_current' | 'restore_before') {
     if (busy) return;
     setBusy(true); setError('');
     try {
-      await api(`/memory/uncertain/${batchId}/resolve`, z.object({ batchId: z.string(), resolved: z.boolean() }), {
+      await api(`/memory/uncertain/${batch.id}/resolve`, z.object({ batchId: z.string(), resolved: z.boolean() }), {
         method: 'POST',
-        body: { decision },
+        body: { decision, expectedFiles: batch.files.map(({ filePath, currentExists, currentHash }) =>
+          ({ filePath, currentExists, currentHash })) },
       });
       onChanged();
     } catch (cause) { setError(errorMessage(cause)); }
@@ -368,8 +369,8 @@ function AutoDistillPanel({ hidden, refreshSignal, onChanged }: {
           <small className="muted">{dateText(batch.createdAt)}</small>
         </div>
         <div className="memory-toast-actions">
-          <button type="button" className="button subtle" disabled={busy} onClick={() => void resolveUncertain(batch.id, 'accept_current')}>{t('保留当前文件')}</button>
-          <button type="button" className="button subtle" disabled={busy} onClick={() => void resolveUncertain(batch.id, 'restore_before')}>{t('恢复写入前')}</button>
+          <button type="button" className="button subtle" disabled={busy} onClick={() => void resolveUncertain(batch, 'accept_current')}>{t('保留当前文件')}</button>
+          <button type="button" className="button subtle" disabled={busy} onClick={() => void resolveUncertain(batch, 'restore_before')}>{t('恢复写入前')}</button>
         </div>
       </li>)}</ul>
     </div>}

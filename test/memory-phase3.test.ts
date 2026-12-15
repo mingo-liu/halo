@@ -244,12 +244,25 @@ test('interrupted multi-file batch recovers as uncertain, isolates paths, and re
   });
   assert.equal(blocked.statusCode, 409);
 
+  const expectedFiles = uncertain[0]!.files.map(({ filePath, currentExists, currentHash }) =>
+    ({ filePath, currentExists, currentHash }));
+  const deletion = await app.inject({ method: 'DELETE', url: '/api/memory/topics/archive', headers,
+    payload: { version: contentHash(afterArchive) } });
+  assert.equal(deletion.statusCode, 409);
+  writeFileSync(join(workspaceDir, 'MEMORY.md'), 'external edit');
+  const stale = await app.inject({ method: 'POST', url: `/api/memory/uncertain/${batchId}/resolve`, headers,
+    payload: { decision: 'restore_before', expectedFiles } });
+  assert.equal(stale.statusCode, 409);
+  assert.equal(readWorkspaceFile(workspaceDir, 'MEMORY.md'), 'external edit');
+  assert.equal(readWorkspaceFile(workspaceDir, 'memories/archive.md'), afterArchive);
+  writeFileSync(join(workspaceDir, 'MEMORY.md'), beforeHot);
+
   // Explicitly resolve by restoring before state
   const resolved = await app.inject({
     method: 'POST',
     url: `/api/memory/uncertain/${batchId}/resolve`,
     headers,
-    payload: { decision: 'restore_before' },
+    payload: { decision: 'restore_before', expectedFiles },
   });
   assert.equal(resolved.statusCode, 200, resolved.body);
   assert.deepEqual(uncertainBatchSummary.array().parse((await app.inject({ url: '/api/memory/uncertain' })).json()), []);
