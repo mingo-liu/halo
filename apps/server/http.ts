@@ -246,8 +246,8 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   server.get('/api/memory/uncertain', async () => memoryService().listUncertainBatches());
   server.post('/api/memory/uncertain/:id/resolve', async (request) => {
     const { id: batchId } = routeId.parse(request.params);
-    const { decision } = uncertainBatchResolution.parse(request.body);
-    return memoryService().resolveUncertainBatch(batchId, decision);
+    const { decision, expectedFiles } = uncertainBatchResolution.parse(request.body);
+    return memoryService().resolveUncertainBatch(batchId, decision, expectedFiles);
   });
   server.post('/api/memory/entries/:id/pin', async (request) => {
     const { id: entryId } = z.object({ id: z.string().min(1).max(120) }).parse(request.params);

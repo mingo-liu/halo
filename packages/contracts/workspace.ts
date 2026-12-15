@@ -112,6 +112,7 @@ export type UncertainBatchSummary = z.infer<typeof uncertainBatchSummary>;
 
 export const uncertainBatchResolution = z.object({
   decision: z.enum(['accept_current', 'restore_before']),
+  expectedFiles: z.array(uncertainBatchFile.pick({ filePath: true, currentExists: true, currentHash: true })).min(1),
 }).strict();
 
 export const consolidationResult = z.object({
@@ -129,5 +130,3 @@ export const consolidationResult = z.object({
   })),
 });
 export type ConsolidationResult = z.infer<typeof consolidationResult>;
-
-

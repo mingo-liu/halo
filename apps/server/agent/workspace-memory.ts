@@ -1114,7 +1114,8 @@ export class MemoryMutationService {
     });
   }
 
-  resolveUncertainBatch(batchId: string, decision: 'accept_current' | 'restore_before'): { batchId: string; resolved: boolean } {
+  resolveUncertainBatch(batchId: string, decision: 'accept_current' | 'restore_before',
+    expectedFiles: Pick<UncertainBatchSummary['files'][number], 'filePath' | 'currentHash' | 'currentExists'>[]): { batchId: string; resolved: boolean } {
     this.recover();
     const batch = required(this.store.memory.getBatch(batchId), '找不到这个不确定记忆批次。');
     if (batch.state !== 'uncertain') {
@@ -1122,12 +1123,18 @@ export class MemoryMutationService {
     }
     const files = this.store.memory.getBatchFiles(batchId);
     const now = Date.now();
+    // Check every path against the snapshot the user reviewed before writing any file.
+    const states = files.map((file) => {
+      const path = memoryFilePath.parse(file.filePath);
+      const current = readMemoryFileState(this.directory, path);
+      const expected = expectedFiles.find((item) => item.filePath === path);
+      if (files.length !== expectedFiles.length || !expected || expected.currentExists !== current.exists
+        || expected.currentHash !== current.hash) {
+        throw new HttpError(409, '记忆文件已变化，请刷新并重新核对后再处理。');
+      }
+      return { file, path, current };
+    });
     if (decision === 'restore_before') {
-      // Preflight every file can be read safely before restoring.
-      const states = files.map((file) => {
-        const path = memoryFilePath.parse(file.filePath);
-        return { file, path, current: readMemoryFileState(this.directory, path) };
-      });
       for (const { file, path, current } of states) {
         if (current.exists !== file.beforeExists || current.hash !== file.beforeHash) {
           writeFileAtomically(this.directory, path, file.beforeContent, current.hash, file.beforeExists);
@@ -1150,7 +1157,7 @@ export class MemoryMutationService {
     const afterExists = input.afterExists ?? true;
     const filePath = memoryFilePath.parse(input.filePath);
     const { quarantined } = this.syncIndex();
-    if (quarantined.has(filePath) && afterExists) {
+    if (quarantined.has(filePath)) {
       // Allow UI save to repair malformed markers, but block if there is an unresolved uncertain batch.
       if (this.store.memory.uncertainFilePaths().has(filePath)) {
         throw new HttpError(409, `${filePath} 存在未解决的不确定写入，请先人工核查。`);
