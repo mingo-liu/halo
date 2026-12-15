@@ -108,6 +108,8 @@ export class AgentRuntime {
   readonly #registry: ReturnType<typeof createRegistry>;
   readonly #distiller: MemoryDistiller;
   readonly #runListeners = new Map<string, Set<() => void>>();
+  #nextExtractionCheck = 0;
+  #nextConsolidationCheck = 0;
   #timer: ReturnType<typeof setInterval> | undefined;
   #cycle: Promise<void> | undefined;
   #mailCycle: Promise<void> | undefined;
@@ -320,11 +322,19 @@ export class AgentRuntime {
     if (this.#config.google && !this.#config.demo) {
       this.#mailCycle ??= dispatchMail(this.#store.mail, this.#google).catch(this.#report).finally(() => { this.#mailCycle = undefined; });
     }
-    void this.#distiller.tick();
-    try {
-      if (!this.#store.activeRuns().length && this.#distiller.shouldConsolidate()) this.#distiller.consolidate();
-    } catch (error) {
-      this.#report(error);
+    // Keep memory maintenance off the 350 ms task scheduling path.
+    const now = Date.now();
+    if (now >= this.#nextExtractionCheck) {
+      this.#nextExtractionCheck = now + 5_000;
+      void this.#distiller.tick(now);
+    }
+    if (now >= this.#nextConsolidationCheck) {
+      this.#nextConsolidationCheck = now + 60_000;
+      try {
+        if (!this.#store.activeRuns().length && this.#distiller.shouldConsolidate(now)) this.#distiller.consolidate({ now });
+      } catch (error) {
+        this.#report(error);
+      }
     }
     if (this.#cycle) return this.#cycle;
     this.#cycle = this.#pump().catch(this.#report).finally(() => { this.#cycle = undefined; });
