@@ -731,7 +731,6 @@ html:has(.workspace), .sidebar-history, .main-content { scrollbar-width: none; }
   .settings-row > .memory-switch, .settings-row > .memory-switch::before { transition: none; }
 }
 .memory-parked-jobs { display: grid; gap: .45rem; }
-.memory-toast { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; margin: .5rem 1rem 0; padding: .5rem .8rem; border: 1px solid var(--line); border-radius: .65rem; background: var(--surface); font-size: .84rem; }
 .memory-toast-actions { display: flex; align-items: center; gap: .35rem; }
 @media (pointer: coarse) { .settings-dialog .workspace-file-editor .button { min-block-size: 3rem; } }
 @media (max-width: 700px) {
