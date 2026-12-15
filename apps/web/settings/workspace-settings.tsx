@@ -3,7 +3,6 @@ import { Maximize2, Minimize2, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import type { Ref } from 'react';
 import { z } from 'zod';
 import {
-  consolidationResult,
   MEMORY_FILE_LIMIT,
   memoryDistillJobSummary,
   memoryRevision,
@@ -15,7 +14,7 @@ import {
   workspaceFile,
   workspaceFileLimits,
 } from '../../../packages/contracts/workspace.ts';
-import type { ConsolidationResult, MemoryDistillJobSummary, MemoryRevision, MemorySettings, MemoryTopicFile, TopicSlug, TopicSummary, UncertainBatchSummary, WorkspaceFile, WorkspaceFileName } from '../../../packages/contracts/workspace.ts';
+import type { MemoryDistillJobSummary, MemoryRevision, MemorySettings, MemoryTopicFile, TopicSlug, TopicSummary, UncertainBatchSummary, WorkspaceFile, WorkspaceFileName } from '../../../packages/contracts/workspace.ts';
 import { api, ApiError, errorMessage } from '../shared/api.ts';
 import { t } from '../i18n/index.ts';
 import { dateText, Notice } from '../shared/ui.tsx';
@@ -286,7 +285,6 @@ function AutoDistillPanel({ hidden, refreshSignal, onChanged }: {
   const [settings, setSettings] = useState<MemorySettings>();
   const [jobs, setJobs] = useState<MemoryDistillJobSummary[]>([]);
   const [uncertain, setUncertain] = useState<UncertainBatchSummary[]>([]);
-  const [consolidateInfo, setConsolidateInfo] = useState<ConsolidationResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -328,17 +326,6 @@ function AutoDistillPanel({ hidden, refreshSignal, onChanged }: {
     finally { setBusy(false); }
   }
 
-  async function runConsolidation() {
-    if (busy) return;
-    setBusy(true); setError('');
-    try {
-      const res = await api('/memory/consolidate', consolidationResult, { method: 'POST' });
-      setConsolidateInfo(res);
-      onChanged();
-    } catch (cause) { setError(errorMessage(cause)); }
-    finally { setBusy(false); }
-  }
-
   async function resolveUncertain(batchId: string, decision: 'accept_current' | 'restore_before') {
     if (busy) return;
     setBusy(true); setError('');
@@ -359,27 +346,20 @@ function AutoDistillPanel({ hidden, refreshSignal, onChanged }: {
       <label className="settings-row memory-switch-row" htmlFor={`${id}-switch`}>
         <span>
           <strong id={`${id}-heading`}>{t('自动从对话提炼长期记忆')}</strong>
-          <small className="muted">{t('开启后，Halo 会在对话空闲时增量提炼明确的个人偏好与决定并自动保存，支持一键撤销。不会修改 SOUL.md，也不会覆盖你手动编辑的内容。')}</small>
+          <small id={`${id}-help`} className="muted">{t('对话空闲时自动提取偏好与决定，不修改 SOUL.md，支持撤销。')}</small>
         </span>
         <input
           id={`${id}-switch`}
           type="checkbox"
+          role="switch"
           className="memory-switch"
-          {...({ switch: '' } as Record<string, string>)}
           checked={settings?.autoDistillEnabled ?? false}
           disabled={!settings || busy}
+          aria-describedby={`${id}-help`}
           onChange={(event) => void toggle(event.target.checked)}
         />
       </label>
     </div>
-    <div className="settings-actions">
-      <button type="button" className="button subtle" disabled={busy} onClick={() => void runConsolidation()}>{t('立即整理记忆')}</button>
-    </div>
-    {consolidateInfo && <p className="muted" role="status">
-      {consolidateInfo.movedCount > 0 || consolidateInfo.mergedCount > 0
-        ? t('整理完成：下沉 {moved} 条细节，合并 {merged} 条重复。', { moved: consolidateInfo.movedCount, merged: consolidateInfo.mergedCount })
-        : t('当前无需自动整理。')}
-    </p>}
     {uncertain.length > 0 && <div className="memory-parked-jobs">
       <p className="muted">{t('检测到未确认的记忆写入批次，请核对后选择处理方式：')}</p>
       <ul className="memory-revisions-list">{uncertain.map((batch) => <li key={batch.id} className="memory-revision-item">
@@ -422,11 +402,11 @@ export function WorkspaceSettings({ ref, onUnsavedChange, expandedFile, onExpand
     return null;
   } }));
   return <section className="settings-section" aria-label={t('人格与记忆')}>
-    <p className="settings-stats" hidden={expandedFile !== null}>{t('关闭设置时自动保存，下一项适用任务生效。正在执行的任务继续使用原快照。')}</p>
     <AutoDistillPanel hidden={expandedFile !== null} refreshSignal={refreshSignal} onChanged={() => {
       memory.current?.reload();
       notifyChanged();
     }} />
+    <p className="settings-stats" hidden={expandedFile !== null}>{t('关闭设置时自动保存，下一项适用任务生效。正在执行的任务继续使用原快照。')}</p>
     {(['SOUL.md', 'MEMORY.md'] satisfies WorkspaceFileName[]).map((name) => <FileEditor key={name} ref={name === 'SOUL.md' ? soul : memory} name={name} onUnsavedChange={onUnsavedChange}
       expanded={expandedFile === name} hidden={expandedFile !== null && expandedFile !== name}
       onToggleExpanded={() => onExpandedChange(expandedFile === name ? null : name)}
