@@ -354,7 +354,7 @@ export class MemoryDistiller {
       if (!hasSubstantiveUserInput) {
         frozenActions = [];
       } else {
-        const referenceTurns = await this.#loadReferenceTurns(job.threadId, events.map((event) => event.runId));
+        const referenceTurns = await this.#loadReferenceTurns(job.threadId, job.fromSeq);
         if (!this.#isStillEligible(job.threadId, job.generation, job.id)) return;
         const rawOutput = await this.#invokeExtractor(job.threadId, turns, referenceTurns, signal);
         if (signal.aborted || !this.#isStillEligible(job.threadId, job.generation, job.id)) return;
@@ -427,14 +427,12 @@ export class MemoryDistiller {
     });
   }
 
-  async #loadReferenceTurns(threadId: string, pinnedRunIds: readonly string[]): Promise<DistillTurn[]> {
-    const pinnedSet = new Set(pinnedRunIds);
-    const priorRuns = this.#store.listRuns()
-      .filter((run) => run.threadId === threadId && run.status === 'succeeded' && run.trigger === 'manual' && run.scheduleId === null && !pinnedSet.has(run.id))
-      .slice(0, 2)
-      .reverse();
+  async #loadReferenceTurns(threadId: string, throughSeq: number): Promise<DistillTurn[]> {
     const references: DistillTurn[] = [];
-    for (const run of priorRuns) {
+    // Only completed events from this opt-in period may be sent as context.
+    for (const event of this.#store.memory.referenceEvents(threadId, throughSeq)) {
+      const run = this.#store.getRun(event.runId);
+      if (!run || run.status !== 'succeeded') continue;
       const inputs = this.#store.inputsForRun(run.id);
       const assistantReply = await this.#options.readAssistantReply?.(threadId, run.id);
       references.push({

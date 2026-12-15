@@ -97,6 +97,33 @@ test('opt-in default off, no historical backfill, concurrent arrivals never lost
   assert.ok(runA.run.id);
 });
 
+test('references exclude pre-consent and later batches and reset across opt-ins', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'halo-reference-'));
+  initializeWorkspace(dir);
+  const store = new Store(join(dir, 'app.sqlite'));
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const thread = store.getMainThread().id;
+  finishManualRun(store, thread, 'old');
+  store.memory.setAutoDistillEnabled(true);
+  const seen: string[][] = [];
+  const worker = new MemoryDistiller(dir, store, undefined, false, {
+    maxRunsPerBatch: 1,
+    extractor: async ({ referenceTurns }) => {
+      seen.push(referenceTurns.flatMap((turn) => turn.inputs.map((input) => input.prompt)));
+      return '{"actions":[]}';
+    },
+  });
+  for (const prompt of ['first', 'second']) finishManualRun(store, thread, prompt);
+  await worker.tick(Date.now() + 600_000);
+  store.memory.pruneRetention();
+  await worker.tick(Date.now() + 600_000);
+  store.memory.setAutoDistillEnabled(false);
+  store.memory.setAutoDistillEnabled(true);
+  finishManualRun(store, thread, 'third');
+  await worker.tick(Date.now() + 600_000);
+  assert.deepEqual(seen, [[], ['first'], []]);
+});
+
 test('mid-plan restart resumes without re-calling model and prevents duplicate writes', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'halo-mem-p2-resume-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
