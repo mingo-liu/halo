@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { defineExtension, defineSignal, defineTool, hook, ToolTask } from '@earendil-works/pi-durable';
-import { arr, bool, int, obj, oneOf, str } from '@earendil-works/pi-schema';
+import { arr, bool, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { z } from 'zod';
 import { accessRequest, shellDetails } from '../../../packages/contracts/index.ts';
 import type { AccessRequest } from '../../../packages/contracts/index.ts';
@@ -16,7 +16,8 @@ import { GmailConnector } from '../connectors/google/gmail.ts';
 import { GoogleCalendarConnector } from '../connectors/google/google-calendar.ts';
 import { childToolNames, subagentTool } from './subagents.ts';
 import { hasSideEffect, replayPolicy } from './execution-policy.ts';
-import { WorkspaceMemory, workspaceDirectory } from './workspace-memory.ts';
+import { isPrivateConversationRun, MEMORY_TOOL_NAMES, WorkspaceMemory, workspaceDirectory } from './workspace-memory.ts';
+import { topicSlug } from '../../../packages/contracts/workspace.ts';
 import type { ModelService } from '../models/service.ts';
 import { mailContent } from '../../../packages/contracts/mail.ts';
 import type { SandboxPolicy } from './sandbox-policy.ts';
@@ -198,29 +199,52 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
 
   const remember = defineTool({
     name: 'remember', replay: 'safe', executionMode: 'sequential',
-    description: 'Save one concise durable fact or decision to MEMORY.md only when the user explicitly requested it or confirmed your exact suggestion. Never save assumptions, credentials or temporary progress. Pass the version from the workspace context or latest memory result. Report the saved text after success.',
-    parameters: obj({ text: str({ minLength: 1, maxLength: 2000 }), version: str({ minLength: 64, maxLength: 64 }) }),
-    async execute({ text, version }, api) {
+    description: 'Save one concise durable fact or decision to MEMORY.md or a topic file (memories/<topic>.md via optional topic slug) only when the user explicitly requested it or confirmed your exact suggestion. Never save assumptions, credentials or temporary progress. Pass the current file version from the workspace context, read_memory, search_memory, or latest memory result (use SHA-256 of empty string for a new topic file). Report the saved text after success.',
+    parameters: obj({ text: str({ minLength: 1, maxLength: 2000 }), version: str({ minLength: 64, maxLength: 64 }), topic: opt(str({ minLength: 1, maxLength: 64 })) }),
+    async execute({ text, version, topic }, api) {
       const run = currentRun(api.conversationId);
-      return result(store.toolReceipt(api.taskId) ?? memory.change({ taskId: api.taskId, runId: run.id, version, change: { action: 'remember', text } }));
+      const parsedTopic = topic ? topicSlug.parse(topic) : undefined;
+      return result(store.toolReceipt(api.taskId) ?? memory.change({ taskId: api.taskId, runId: run.id, version, change: { action: 'remember', text, topic: parsedTopic } }));
     },
   });
   const updateMemory = defineTool({
     name: 'update_memory', replay: 'safe', executionMode: 'sequential',
-    description: 'Update one existing MEMORY.md entry by exact ID, only at the user’s request or after confirmation. Pass the current version. Preserve other entries and report the saved text. A conflict returns current entries and version for review before retrying.',
-    parameters: obj({ id: str({ minLength: 1, maxLength: 100 }), text: str({ minLength: 1, maxLength: 2000 }), version: str({ minLength: 64, maxLength: 64 }) }),
-    async execute({ id, text, version }, api) {
+    description: 'Update one existing memory entry by exact ID in MEMORY.md or an optional topic file, only at the user’s request or after confirmation. Pass the current file version. Preserve other entries and report the saved text. A conflict returns current entries and version for review before retrying.',
+    parameters: obj({ id: str({ minLength: 1, maxLength: 100 }), text: str({ minLength: 1, maxLength: 2000 }), version: str({ minLength: 64, maxLength: 64 }), topic: opt(str({ minLength: 1, maxLength: 64 })) }),
+    async execute({ id, text, version, topic }, api) {
       const run = currentRun(api.conversationId);
-      return result(store.toolReceipt(api.taskId) ?? memory.change({ taskId: api.taskId, runId: run.id, version, change: { action: 'update_memory', id, text } }));
+      const parsedTopic = topic ? topicSlug.parse(topic) : undefined;
+      return result(store.toolReceipt(api.taskId) ?? memory.change({ taskId: api.taskId, runId: run.id, version, change: { action: 'update_memory', id, text, topic: parsedTopic } }));
     },
   });
   const forgetMemory = defineTool({
     name: 'forget_memory', replay: 'safe', executionMode: 'sequential',
-    description: 'Remove one MEMORY.md entry by exact ID only at the user’s request. Pass the current version. Confirm removal after success. Never automatically recreate a forgotten entry from conversation history.',
-    parameters: obj({ id: str({ minLength: 1, maxLength: 100 }), version: str({ minLength: 64, maxLength: 64 }) }),
-    async execute({ id, version }, api) {
+    description: 'Remove one memory entry by exact ID from MEMORY.md or an optional topic file only at the user’s request. Pass the current file version. Confirm removal after success. Never automatically recreate a forgotten entry from conversation history.',
+    parameters: obj({ id: str({ minLength: 1, maxLength: 100 }), version: str({ minLength: 64, maxLength: 64 }), topic: opt(str({ minLength: 1, maxLength: 64 })) }),
+    async execute({ id, version, topic }, api) {
       const run = currentRun(api.conversationId);
-      return result(store.toolReceipt(api.taskId) ?? memory.change({ taskId: api.taskId, runId: run.id, version, change: { action: 'forget_memory', id } }));
+      const parsedTopic = topic ? topicSlug.parse(topic) : undefined;
+      return result(store.toolReceipt(api.taskId) ?? memory.change({ taskId: api.taskId, runId: run.id, version, change: { action: 'forget_memory', id, topic: parsedTopic } }));
+    },
+  });
+  const searchMemory = defineTool({
+    name: 'search_memory', replay: 'safe',
+    description: 'Search across MEMORY.md and topic memory files (memories/*.md) for relevant long-term facts. Returns matching entries and their current file versions for follow-up reads or updates.',
+    parameters: obj({ query: str({ minLength: 1, maxLength: 500 }), topic: opt(str({ minLength: 1, maxLength: 64 })), limit: opt(int({ minimum: 1, maximum: 10 })) }),
+    async execute({ query, topic, limit }, api) {
+      const run = currentRun(api.conversationId);
+      const parsedTopic = topic ? topicSlug.parse(topic) : undefined;
+      return result(JSON.stringify({ results: memory.search(run.id, { query, topic: parsedTopic, limit }) }));
+    },
+  });
+  const readMemory = defineTool({
+    name: 'read_memory', replay: 'safe',
+    description: 'Read all entries and current version of a topic memory file (memories/<topic>.md).',
+    parameters: obj({ topic: str({ minLength: 1, maxLength: 64 }) }),
+    async execute({ topic }, api) {
+      const run = currentRun(api.conversationId);
+      const data = memory.readTopic(run.id, topicSlug.parse(topic));
+      return result(JSON.stringify({ topic: data.topic, filePath: data.filePath, version: data.version, entries: data.entries }));
     },
   });
 
@@ -239,7 +263,7 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
 
   return defineExtension({
     name: 'halo',
-    tools: [subagentTool(store, currentRun), search, read, readAttachment, analyzePdf, report, githubRead, gmailRead, calendarRead, reuse, remember, updateMemory, forgetMemory, proposeMail],
+    tools: [subagentTool(store, currentRun), search, read, readAttachment, analyzePdf, report, githubRead, gmailRead, calendarRead, reuse, remember, updateMemory, forgetMemory, searchMemory, readMemory, proposeMail],
     hooks: [hook(ToolTask, {
       async beforeTool(call, api) {
         if (store.toolReceipt(api.taskId) !== undefined) return undefined;
@@ -251,7 +275,7 @@ export function haloTools(store: Store, config: Config, github = new GitHubConne
         }
         const run = currentRun(api.conversationId);
         if (store.subagentForRun(run.id) && !childToolNames.has(call.name)) return { block: '子代理无权执行此工具。' };
-        if (['remember', 'update_memory', 'forget_memory'].includes(call.name) && (run.trigger !== 'manual' || run.scheduleId !== null)) return { block: '计划任务无权修改长期记忆。' };
+        if ((MEMORY_TOOL_NAMES as readonly string[]).includes(call.name) && !isPrivateConversationRun(store, run)) return { block: '计划任务无权访问或修改长期记忆。' };
         if (!store.reserveTool(run.id, api.taskId)) return { block: '本任务的工具调用预算已用完。' };
         if (store.operationsForRun(run.id).some((entry) => entry.replay === 'unsafe' && entry.status === 'uncertain')) {
           return { block: '先前操作的结果不确定，请核实后手动重新发起任务。' };

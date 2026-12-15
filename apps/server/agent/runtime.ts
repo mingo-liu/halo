@@ -28,7 +28,7 @@ import { dispatchMail } from '../connectors/google/gmail-send.ts';
 import { hasSideEffect, replayPolicy, transientFailure } from './execution-policy.ts';
 import { SrtExecutionEnv } from './srt-execution-env.ts';
 import { defaultSandboxSettings, SandboxPolicy } from './sandbox-policy.ts';
-import { initializeWorkspace, loadWorkspaceContext, memoryEntries, WorkspaceMemory, workspaceDirectory } from './workspace-memory.ts';
+import { initializeWorkspace, isPrivateConversationRun, loadWorkspaceContext, MEMORY_TOOL_NAMES, memoryEntries, WorkspaceMemory, workspaceDirectory } from './workspace-memory.ts';
 
 const context = BACKGROUND_CONTEXT;
 const receipt = defineDoc<{ attemptId: number; entries: { inputId: number; entryId: number }[]; submissionId: number | null }>({
@@ -144,7 +144,7 @@ export class AgentRuntime {
     }
     sandboxForMode(store.getExecutionMode());
     const sandboxPolicy = (run: StoredRun) => sandboxForMode(run.executionMode ?? settings.mode);
-    new WorkspaceMemory(workspace, store).recover();
+    new WorkspaceMemory(workspace, store).syncIndex();
     const modelService = new ModelService(store, config);
     await modelService.restoreCatalogs();
     const registry = createRegistry();
@@ -556,14 +556,15 @@ export class AgentRuntime {
     const selected = this.modelService.info(model).reasoning;
     const thinkingLevel = item.appliedRevision > 0 ? agent.thinkingLevel
       : selected === 'default' || selected === 'unavailable' ? 'off' : selected;
-    const privateTask = !child && item.trigger === 'manual' && item.scheduleId === null;
-    const workspace = child ? { soul: '', memory: '', version: '', warnings: [] } : this.#store.workspaceSnapshot(item.id, () => loadWorkspaceContext(cwd, privateTask));
+    const privateTask = isPrivateConversationRun(this.#store, item);
+    const workspace = child ? { soul: '', memory: '', version: '', warnings: [], topics: [] } : this.#store.workspaceSnapshot(item.id, () => loadWorkspaceContext(cwd, privateTask));
     let entries: ReturnType<typeof memoryEntries> = [];
-    try { entries = memoryEntries(workspace.memory); }
+    try { entries = memoryEntries(workspace.memory, 'MEMORY.md', workspace.version); }
     catch { workspace.warnings.push('MEMORY.md: duplicate or invalid entry metadata; repair the file before editing.'); }
     const available = this.#registry.snapshot().tools().map(({ tool }) => tool);
+    const restrictedTools = new Set<string>([...MEMORY_TOOL_NAMES, 'propose_email']);
     const tools = child ? available.filter((tool) => childToolNames.has(tool.name)) : { remove: available.filter((tool) =>
-      !privateTask && ['remember', 'update_memory', 'forget_memory', 'propose_email'].includes(tool.name)) };
+      !privateTask && restrictedTools.has(tool.name)) };
     const taskContext = {
       cwd,
       ...(child ? {
@@ -582,7 +583,7 @@ export class AgentRuntime {
         memory: {
           version: workspace.version,
           entries: entries.map(({ id, text }) => ({ id, text })),
-          forgotten: this.#store.forgottenMemories(),
+          topics: workspace.topics,
         },
       } : {}),
       completedOperations: this.#store.operationsForRun(item.id)

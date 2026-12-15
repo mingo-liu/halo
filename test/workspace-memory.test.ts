@@ -147,7 +147,7 @@ test('model requests use durable snapshots, memory tools and private context bou
       memory: z.object({
         version: z.string(),
         entries: z.array(z.object({ id: z.string(), text: z.string() })),
-        forgotten: z.array(z.object({ id: z.string() })),
+        topics: z.array(z.object({ topic: z.string(), filePath: z.string(), entryCount: z.number(), summary: z.string(), bytes: z.number() })),
       }).optional(),
       completedOperations: z.array(z.object({ tool: z.string(), result: z.string().nullable() })),
     }).parse(JSON.parse(system.match(/\n## Task context\n([^\n]+)/)?.[1] ?? '{}'));
@@ -176,7 +176,7 @@ test('model requests use durable snapshots, memory tools and private context bou
         assert.doesNotMatch(system, /PRIVATE_NEW|SOUL_NEW|Deploy on/);
         assert.ok(!offered.includes('remember'));
       } else if (step++ === 0) {
-        assert.equal(metadata?.forgotten.length, 1);
+        assert.ok(metadata);
         tool = { name: 'subagent', arguments: { title: 'research', task: 'Only research public facts.', mode: 'foreground' } };
       }
     } else if (phase === 'schedule') {
@@ -184,7 +184,7 @@ test('model requests use durable snapshots, memory tools and private context bou
       assert.equal(taskContext.soul, 'SOUL_NEW');
       assert.equal(metadata, undefined);
       assert.doesNotMatch(system, /PRIVATE_NEW|Deploy on/);
-      for (const name of ['remember', 'update_memory', 'forget_memory', 'propose_email']) assert.ok(!offered.includes(name));
+      for (const name of ['remember', 'update_memory', 'forget_memory', 'search_memory', 'read_memory', 'propose_email']) assert.ok(!offered.includes(name));
     } else if (phase === 'retry') {
       const receipt = taskContext.completedOperations.find((entry) => entry.tool === 'remember');
       assert.match(receipt?.result ?? '', /Deploy on NAS/);

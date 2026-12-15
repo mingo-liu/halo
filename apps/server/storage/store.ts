@@ -19,6 +19,7 @@ import { modelUpdate } from '../../../packages/contracts/model.ts';
 import { executionModel } from '../../../packages/contracts/providers.ts';
 import { MailDrafts } from './mail-drafts.ts';
 import type { MailSender } from './mail-drafts.ts';
+import { MemoryStore, migrateMemoryPhase1, normalizedMemoryHash } from './memory-store.ts';
 import { ConnectorStore } from './connectors-store.ts';
 import type { StoredGitHubConnection, StoredGoogleConnection } from './connectors-store.ts';
 import type { MailContent } from '../../../packages/contracts/mail.ts';
@@ -275,12 +276,16 @@ const migrations: readonly ((db: DatabaseSync) => void)[] = [
     db.prepare(`INSERT INTO threads (id, title, createdAt, updatedAt, kind)
       VALUES (?, '主会话', ?, ?, 'main') ON CONFLICT DO NOTHING`).run(randomUUID(), now, now);
   },
+  (db) => {
+    migrateMemoryPhase1(db);
+  },
 ];
 
 export class Store {
   readonly #db: DatabaseSync;
   readonly #defaultExecutionMode: ExecutionMode;
   readonly mail: MailDrafts;
+  readonly memory: MemoryStore;
   readonly #connectors: ConnectorStore;
 
   constructor(path: string, defaultExecutionMode: ExecutionMode = 'full') {
@@ -290,6 +295,7 @@ export class Store {
       this.#db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
       this.#migrate();
       this.mail = new MailDrafts(this.#db);
+      this.memory = new MemoryStore(this.#db, (change) => this.#transaction(change));
       this.#connectors = new ConnectorStore(this.#db, this.mail, (change) => this.#transaction(change));
     } catch (error) {
       this.#db.close();
@@ -359,7 +365,7 @@ export class Store {
     return this.#all(z.object({ data: z.string() }), "SELECT data FROM memory_writes WHERE json_extract(data, '$.state') = 'pending'")
       .map(({ data }) => memoryWrite.parse(JSON.parse(data)));
   }
-  prepareMemoryWrite(input: z.infer<typeof memoryWrite>) {
+  prepareMemoryWrite(input: z.input<typeof memoryWrite>) {
     this.#db.prepare('INSERT INTO memory_writes VALUES (?, ?, ?)').run(input.taskId, input.runId, JSON.stringify(memoryWrite.parse(input)));
   }
   markMemoryUncertain(taskId: number) {
@@ -369,22 +375,43 @@ export class Store {
       this.#db.prepare("UPDATE tool_operations SET status = 'uncertain', replay = 'unsafe' WHERE taskId = ?").run(taskId);
     });
   }
-  completeMemoryWrite(taskId: number) {
+  completeMemoryWrite(taskId: number, entryText?: string) {
     return this.#transaction(() => {
       const item = required(this.getMemoryWrite(taskId));
       const previous = this.toolReceipt(taskId);
       if (previous !== undefined) return previous;
       this.#db.prepare('UPDATE memory_writes SET data = ? WHERE taskId = ?').run(JSON.stringify({ ...item, state: 'completed' }), taskId);
-      this.#db.prepare(`INSERT INTO memory_records VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET sourceRunId = excluded.sourceRunId, contentHash = excluded.contentHash,
-        forgotten = excluded.forgotten, updatedAt = excluded.updatedAt`)
-        .run(item.entryId, item.runId, item.contentHash, Number(item.action === 'forget_memory'), Date.now());
+      const run = this.getRun(item.runId);
+      const existing = this.memory.getEntryMeta(item.entryId);
+      const now = Date.now();
+      this.memory.upsertEntryMeta({
+        entryId: item.entryId,
+        filePath: item.filePath,
+        origin: 'explicit_tool',
+        normalizedHash: entryText !== undefined ? normalizedMemoryHash(entryText) : existing?.normalizedHash ?? null,
+        rawHash: item.contentHash,
+        pinned: existing?.pinned ?? false,
+        category: existing?.category ?? 'detail',
+        explicitCorrection: item.action === 'update_memory' ? true : existing?.explicitCorrection ?? false,
+        sourceThreadId: run?.threadId ?? existing?.sourceThreadId ?? null,
+        sourceRunId: item.runId,
+        sourceInputId: existing?.sourceInputId ?? null,
+        forgotten: item.action === 'forget_memory',
+        accessCount: existing?.accessCount ?? 0,
+        lastAccessedAt: existing?.lastAccessedAt ?? null,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      });
       return this.#recordToolReceipt(taskId, item.result);
     });
   }
   recordMemoryNoop(taskId: number, result: string) { return this.#transaction(() => this.#recordToolReceipt(taskId, result)); }
   forgottenMemories() {
-    return this.#all(z.object({ id: z.string(), sourceRunId: z.string(), contentHash: z.string() }), 'SELECT id, sourceRunId, contentHash FROM memory_records WHERE forgotten = 1');
+    return this.memory.forgottenEntries().map((entry) => ({
+      id: entry.id,
+      sourceRunId: entry.sourceRunId ?? '',
+      contentHash: entry.contentHash,
+    }));
   }
 
   getGitHubConnection() { return this.#connectors.getGitHubConnection(); }
@@ -524,15 +551,36 @@ export class Store {
     return parser.array().parse(this.#db.prepare(sql).all(...bindings));
   }
 
+  #txDepth = 0;
+
   #transaction<T>(change: () => T): T {
-    this.#db.exec('BEGIN IMMEDIATE');
+    if (this.#txDepth === 0) {
+      this.#db.exec('BEGIN IMMEDIATE');
+      this.#txDepth = 1;
+      try {
+        const result = change();
+        this.#db.exec('COMMIT');
+        return result;
+      } catch (error) {
+        this.#db.exec('ROLLBACK');
+        throw error;
+      } finally {
+        this.#txDepth = 0;
+      }
+    }
+    const name = `sp_${this.#txDepth}`;
+    this.#db.exec(`SAVEPOINT ${name}`);
+    this.#txDepth += 1;
     try {
       const result = change();
-      this.#db.exec('COMMIT');
+      this.#db.exec(`RELEASE SAVEPOINT ${name}`);
       return result;
     } catch (error) {
-      this.#db.exec('ROLLBACK');
+      this.#db.exec(`ROLLBACK TO SAVEPOINT ${name}`);
+      this.#db.exec(`RELEASE SAVEPOINT ${name}`);
       throw error;
+    } finally {
+      this.#txDepth -= 1;
     }
   }
 
