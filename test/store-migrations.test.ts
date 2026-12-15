@@ -28,7 +28,7 @@ test('fresh Store sets PRAGMA user_version to latest schema version', async (t) 
   } finally {
     store.close();
   }
-  assert.equal(getUserVersion(path), 1);
+  assert.equal(getUserVersion(path), 4);
 });
 
 test('reopening an already-migrated DB skips v1 migrations and preserves data', async (t) => {
@@ -58,7 +58,7 @@ test('reopening an already-migrated DB skips v1 migrations and preserves data', 
     store.close();
   }
 
-  assert.equal(getUserVersion(path), 1);
+  assert.equal(getUserVersion(path), 4);
   const check = new DatabaseSync(path, { readOnly: true });
   try {
     const index = z.object({ sql: z.string() }).parse(
@@ -97,7 +97,40 @@ test('legacy user_version = 0 database upgrades to version 1 and preserves data'
   } finally {
     store.close();
   }
-  assert.equal(getUserVersion(path), 1);
+  assert.equal(getUserVersion(path), 4);
+});
+
+test('v1 database migrates memory_records into memory_entries_meta and preserves tombstones', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'halo-store-v1-mem-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'app.sqlite');
+  const db = new DatabaseSync(path);
+  try {
+    db.exec(`
+      CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT NOT NULL, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, piId INTEGER UNIQUE, pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT 'chat') STRICT;
+      CREATE TABLE runs (id TEXT PRIMARY KEY, threadId TEXT NOT NULL, prompt TEXT NOT NULL, requestKey TEXT NOT NULL UNIQUE, status TEXT NOT NULL, trigger TEXT NOT NULL, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL) STRICT;
+      CREATE TABLE memory_records (id TEXT PRIMARY KEY, sourceRunId TEXT NOT NULL, contentHash TEXT NOT NULL, forgotten INTEGER NOT NULL, updatedAt INTEGER NOT NULL) STRICT;
+      PRAGMA user_version = 1;
+    `);
+    const threadId = randomUUID();
+    const runId = randomUUID();
+    db.prepare('INSERT INTO threads (id, title, createdAt, updatedAt, piId, pinned, archived, kind) VALUES (?, ?, 1, 1, NULL, 0, 0, ?)').run(threadId, '主会话', 'main');
+    db.prepare('INSERT INTO runs (id, threadId, prompt, requestKey, status, trigger, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, 1, 1)').run(runId, threadId, 'hello', randomUUID(), 'succeeded', 'manual');
+    db.prepare('INSERT INTO memory_records (id, sourceRunId, contentHash, forgotten, updatedAt) VALUES (?, ?, ?, 1, 12345)').run('entry-1', runId, 'a'.repeat(64));
+  } finally {
+    db.close();
+  }
+  const store = new Store(path);
+  try {
+    const forgotten = store.forgottenMemories();
+    assert.equal(forgotten.length, 1);
+    assert.equal(forgotten[0]?.id, 'entry-1');
+    assert.equal(forgotten[0]?.contentHash, 'a'.repeat(64));
+    assert.equal(store.memory.getEntryMeta('entry-1')?.normalizedHash, null);
+  } finally {
+    store.close();
+  }
+  assert.equal(getUserVersion(path), 4);
 });
 
 test('opening a DB with a newer PRAGMA user_version throws without mutating the database', async (t) => {

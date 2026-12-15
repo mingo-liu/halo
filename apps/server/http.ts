@@ -23,8 +23,8 @@ import { googleCallbackPath } from './connectors/google/google-oauth.ts';
 import { mailDecision, mailDraft, mailEdit } from '../../packages/contracts/mail.ts';
 import { recoverWorkspace } from './storage/data-files.ts';
 import { registerDataRoutes } from './storage/data-routes.ts';
-import { workspaceFileName, workspaceFileUpdate } from '../../packages/contracts/workspace.ts';
-import { contentHash, memoryEntries, readWorkspaceFile, replaceWorkspaceFile, workspaceDirectory } from './agent/workspace-memory.ts';
+import { memorySettingsUpdate, topicSlug, uncertainBatchResolution, workspaceFileName, workspaceFileUpdate } from '../../packages/contracts/workspace.ts';
+import { contentHash, MemoryMutationService, readMemoryFileState, readWorkspaceFile, replaceWorkspaceFile, topicFilePath, workspaceDirectory } from './agent/workspace-memory.ts';
 import { modelUpdate } from '../../packages/contracts/model.ts';
 import { githubCallbackPath } from './connectors/github/github-oauth.ts';
 import { githubInstalledPath, githubRegistrationPath } from './connectors/github/github-registration.ts';
@@ -176,6 +176,9 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     return runtime.modelService.info(selection, input.reasoning);
   });
 
+  function memoryService() {
+    return new MemoryMutationService(workspaceDirectory(config.workspaceDir), store);
+  }
   server.get('/api/workspace-files/:name', async (request) => {
     const { name } = z.object({ name: workspaceFileName }).parse(request.params);
     const content = readWorkspaceFile(workspaceDirectory(config.workspaceDir), name);
@@ -185,11 +188,72 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     const { name } = z.object({ name: workspaceFileName }).parse(request.params);
     const input = workspaceFileUpdate.parse(request.body);
     if (name === 'MEMORY.md') {
-      try { memoryEntries(input.content); }
-      catch { throw new HttpError(400, '记忆条目标记无效或编号重复，请保留完整的条目注释。'); }
+      const saved = memoryService().replaceMemoryFileFromUi({ filePath: 'MEMORY.md', content: input.content, version: input.version });
+      return { name, content: saved.content, version: saved.version };
     }
     replaceWorkspaceFile(workspaceDirectory(config.workspaceDir), name, input.content, input.version);
     return { name, content: input.content, version: contentHash(input.content) };
+  });
+  server.get('/api/memory/topics', async () => memoryService().listTopics());
+  server.get('/api/memory/topics/:topic', async (request) => {
+    const { topic } = z.object({ topic: topicSlug }).parse(request.params);
+    const filePath = topicFilePath(topic);
+    const state = readMemoryFileState(workspaceDirectory(config.workspaceDir), filePath);
+    if (!state.exists) throw new HttpError(404, '找不到这个主题记忆文件。');
+    return { topic, filePath, content: state.content, version: state.hash, bytes: Buffer.byteLength(state.content) };
+  });
+  server.put('/api/memory/topics/:topic', { bodyLimit: 200 * 1024 }, async (request) => {
+    const { topic } = z.object({ topic: topicSlug }).parse(request.params);
+    const input = workspaceFileUpdate.parse(request.body);
+    const saved = memoryService().replaceMemoryFileFromUi({ filePath: topicFilePath(topic), content: input.content, version: input.version });
+    return { topic, filePath: saved.filePath, content: saved.content, version: saved.version, bytes: saved.bytes };
+  });
+  server.delete('/api/memory/topics/:topic', async (request) => {
+    const { topic } = z.object({ topic: topicSlug }).parse(request.params);
+    const { version } = z.object({ version: workspaceFileUpdate.shape.version }).strict().parse(request.body);
+    memoryService().replaceMemoryFileFromUi({ filePath: topicFilePath(topic), content: '', version, afterExists: false });
+    return empty;
+  });
+  server.get('/api/memory/revisions', async () => {
+    memoryService().syncIndex();
+    return store.memory.listRevisions(50);
+  });
+  server.post('/api/memory/revisions/:id/undo', async (request) => {
+    const { id: revisionId } = routeId.parse(request.params);
+    return memoryService().revertRevision(revisionId);
+  });
+  server.get('/api/memory/settings', async () => runtime.getMemorySettings());
+  server.put('/api/memory/settings', async (request) => {
+    const { autoDistillEnabled } = memorySettingsUpdate.parse(request.body);
+    return runtime.setAutoDistillEnabled(autoDistillEnabled);
+  });
+  server.post('/api/memory/threads/:id/accelerate', async (request) => {
+    const { id: threadId } = routeId.parse(request.params);
+    required(store.getThread(threadId));
+    runtime.accelerateMemoryThread(threadId);
+    return empty;
+  });
+  server.get('/api/memory/distill/jobs', async () => runtime.listDistillJobs());
+  server.post('/api/memory/distill/jobs/:id/retry', async (request) => {
+    const { id: jobId } = routeId.parse(request.params);
+    try { return runtime.retryParkedDistillJob(jobId); }
+    catch (error) {
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(409, error instanceof Error ? error.message : '无法重试该提炼任务。');
+    }
+  });
+  server.post('/api/memory/consolidate', async () => runtime.consolidateMemory(true));
+  server.get('/api/memory/uncertain', async () => memoryService().listUncertainBatches());
+  server.post('/api/memory/uncertain/:id/resolve', async (request) => {
+    const { id: batchId } = routeId.parse(request.params);
+    const { decision } = uncertainBatchResolution.parse(request.body);
+    return memoryService().resolveUncertainBatch(batchId, decision);
+  });
+  server.post('/api/memory/entries/:id/pin', async (request) => {
+    const { id: entryId } = z.object({ id: z.string().min(1).max(120) }).parse(request.params);
+    const { pinned } = z.object({ pinned: z.boolean() }).strict().parse(request.body);
+    if (!store.memory.setEntryPinned(entryId, pinned)) throw new HttpError(404, '找不到这条记忆元数据。');
+    return empty;
   });
 
   server.get('/api/threads', async () => store.listThreads());

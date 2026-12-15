@@ -49,7 +49,7 @@ export class SandboxPolicy {
     this.#workspacePath = resolve(workspace);
     this.workspace = realpathSync(workspace);
     this.#protected = [realpathSync(dataDir), realpathSync(appRoot), join(this.workspace, 'SOUL.md'),
-      join(this.workspace, 'MEMORY.md'), ...(policyFile ? [realpathSync(policyFile)] : [])];
+      join(this.workspace, 'MEMORY.md'), join(this.workspace, 'memories'), ...(policyFile ? [realpathSync(policyFile)] : [])];
     const paths = settings[settings.mode].writePaths;
     this.#configuredFiles = new Map(paths.map((path) => [resolve(path), this.#externalFile(path)]));
     this.#version = hash([settings, this.workspace, [...this.#configuredFiles]]);

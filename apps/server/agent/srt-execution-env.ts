@@ -113,7 +113,7 @@ export class SrtExecutionEnv implements ExecutionEnv {
       const scratch = join(session, 'tmp');
       await mkdir(scratch);
       const settings = join(session, 'policy.json');
-      const protectedFiles = [join(root, '.env'), join(workspace, 'SOUL.md'), join(workspace, 'MEMORY.md'),
+      const protectedFiles = [join(root, '.env'), join(workspace, 'SOUL.md'), join(workspace, 'MEMORY.md'), join(workspace, 'memories'),
         ...(this.#policyFile ? [await realpath(this.#policyFile)] : [])];
       const exactPaths = this.#grant.writePaths.map((path) => ({ path, literal: true }));
       const runtime = [

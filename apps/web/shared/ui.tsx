@@ -21,6 +21,8 @@ export const toolNames: Record<string, string> = {
   analyze_pdf: '分析 PDF 页面与图表',
   reuse_operation: '读取已完成操作的结果',
   search_web: '搜索公开资料', read_source: '阅读来源', create_report: '生成 Markdown 报告',
+  search_memory: '检索长期记忆', read_memory: '读取主题记忆',
+  remember: '保存长期记忆', update_memory: '更新长期记忆', forget_memory: '移除长期记忆',
 };
 export function Mark({ size = 38 }: { size?: number }) {
   return <span className={size > 38 ? "brand-mark large" : "brand-mark"}><Orbit aria-hidden size={size * 0.62} /></span>;

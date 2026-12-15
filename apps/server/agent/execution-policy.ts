@@ -33,7 +33,9 @@ export function replayPolicy(tool: string): 'safe' | 'unsafe' {
     case 'propose_email':
     case 'remember':
     case 'update_memory':
-    case 'forget_memory': return 'safe';
+    case 'forget_memory':
+    case 'search_memory':
+    case 'read_memory': return 'safe';
     default: return 'unsafe';
   }
 }
