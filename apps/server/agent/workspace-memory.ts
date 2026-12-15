@@ -322,15 +322,17 @@ export function listTopicSummaries(directory: string, warnings: string[] = [], e
   return summaries.slice(0, MAX_TOPIC_SUMMARIES);
 }
 
-export function loadWorkspaceContext(directory: string, includeMemory: boolean): z.infer<typeof contextSnapshot> {
+export function loadWorkspaceContext(directory: string, includeMemory: boolean, service?: MemoryMutationService): z.infer<typeof contextSnapshot> {
   const warnings: string[] = [];
   function read(name: 'SOUL.md' | 'MEMORY.md') {
     try { return readWorkspaceFile(directory, name); }
     catch (error) { warnings.push(error instanceof Error ? error.message : `${name}: unable to read.`); return ''; }
   }
   const soul = read('SOUL.md');
-  const memory = includeMemory ? read('MEMORY.md') : '';
-  const topics = includeMemory ? listTopicSummaries(directory, warnings) : [];
+  const scan = includeMemory ? service?.syncIndex() : undefined;
+  if (scan) warnings.push(...scan.warnings);
+  const memory = includeMemory && !scan?.quarantined.has('MEMORY.md') ? read('MEMORY.md') : '';
+  const topics = includeMemory ? listTopicSummaries(directory, warnings, scan?.quarantined) : [];
   return { soul, memory, version: contentHash(memory), warnings, topics };
 }
 

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   authorityRank,
+  loadWorkspaceContext,
   contentHash,
   initializeWorkspace,
   MemoryMutationService,
@@ -211,6 +212,14 @@ test('interrupted multi-file batch recovers as uncertain, isolates paths, and re
   const uncertain = uncertainBatchSummary.array().parse((await app.inject({ url: '/api/memory/uncertain' })).json());
   assert.equal(uncertain.length, 1);
   assert.equal(uncertain[0]?.id, batchId);
+
+  const observer = new Store(join(dataDir, 'app.sqlite'));
+  try {
+    const context = loadWorkspaceContext(workspaceDir, true, new MemoryMutationService(workspaceDir, observer));
+    assert.equal(context.memory, '');
+    assert.deepEqual(context.topics, []);
+    assert.match(context.warnings.join(), /quarantined/);
+  } finally { observer.close(); }
 
   // Writes to quarantined MEMORY.md must be rejected with 409 until resolved
   const blocked = await app.inject({

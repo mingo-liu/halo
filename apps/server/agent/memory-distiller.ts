@@ -13,6 +13,7 @@ import {
 import type { MemoryDistillJob, MemoryEntryMeta } from '../storage/memory-store.ts';
 import {
   authorityRank,
+  loadWorkspaceContext,
   contentHash,
   memoryEntries,
   MemoryMutationService,
@@ -447,8 +448,9 @@ export class MemoryDistiller {
   }
 
   async #invokeExtractor(threadId: string, turns: DistillTurn[], referenceTurns: DistillTurn[], signal: AbortSignal): Promise<string> {
-    const hotMemory = readMemoryFileState(this.#mutation.directory, 'MEMORY.md').content;
-    const topics = this.#mutation.listTopics().map(({ topic, summary }) => ({ topic, summary }));
+    const context = loadWorkspaceContext(this.#mutation.directory, true, this.#mutation);
+    const hotMemory = context.memory;
+    const topics = context.topics.map(({ topic, summary }) => ({ topic, summary }));
     if (this.#options.extractor) {
       return this.#options.extractor({ threadId, turns, referenceTurns, hotMemory, topics, signal });
     }
