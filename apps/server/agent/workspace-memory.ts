@@ -37,10 +37,10 @@ Be clear, candid, and concise. Explain uncertainty and give reasons for disagree
 
 export const MEMORY_TEMPLATE = `# MEMORY
 
-This file stores user-confirmed facts, decisions, and agreements that remain useful across conversations.
-Halo summarizes, saves, updates, or removes memories at the user's request. Memories suggested by Halo require user confirmation before saving.
-The user can review and edit this file at any time. Changes take effect at the start of the next applicable task.
-Keep entries concise and specific. Avoid temporary progress, unconfirmed assumptions, and credentials.
+This file stores durable core facts, strong preferences, and standing decisions that remain useful across conversations.
+Halo saves, updates, or removes memories at the user's request, and can also extract clear preferences in the background when enabled in Settings.
+Detailed project or domain notes can live in topic files under memories/*.md and are retrieved on demand.
+The user can review, edit, or undo changes at any time. Keep entries concise and specific, and avoid temporary progress, assumptions, and credentials.
 
 ## Memories
 `;
@@ -509,6 +509,17 @@ export class MemoryMutationService {
       }
       if (plan.revertedRevisionId) this.store.memory.markRevisionReverted(plan.revertedRevisionId, now);
       if (plan.revertedBatchId) this.store.memory.markBatchReverted(plan.revertedBatchId, now);
+      for (const rev of plan.revisions) {
+        if (rev.action === 'forget_memory' && rev.entryId && rev.beforeEntryText) {
+          this.store.memory.suppressEntryEvidence(rev.entryId, normalizedMemoryHash(rev.beforeEntryText), 'forgotten', now);
+        }
+        if (rev.action === 'revert' && plan.revertedRevisionId) {
+          const original = this.store.memory.getRevision(plan.revertedRevisionId);
+          if (original && original.source === 'auto_distill' && original.action === 'remember' && original.entryId && original.afterEntryText) {
+            this.store.memory.suppressEntryEvidence(original.entryId, normalizedMemoryHash(original.afterEntryText), 'reverted', now);
+          }
+        }
+      }
       if (plan.taskId !== undefined && this.store.getMemoryWrite(plan.taskId)) {
         const rev = plan.revisions[0];
         this.store.completeMemoryWrite(plan.taskId, rev?.afterEntryText ?? rev?.beforeEntryText ?? undefined);
@@ -610,6 +621,7 @@ export class MemoryMutationService {
             }
           } else {
             // Externally modified or newly added managed entry upgrades to manual authority.
+            this.store.memory.clearEvidenceForEntry(entry.id);
             this.store.memory.upsertEntryMeta({
               entryId: entry.id,
               filePath,
@@ -652,6 +664,7 @@ export class MemoryMutationService {
           if (stillPresent) {
             this.store.memory.deleteEntryMeta(meta.entryId);
           } else {
+            if (meta.normalizedHash) this.store.memory.suppressEntryEvidence(meta.entryId, meta.normalizedHash, 'external_removal', now);
             this.store.memory.upsertEntryMeta({ ...meta, forgotten: true, updatedAt: now });
           }
         }
@@ -976,6 +989,7 @@ export class MemoryMutationService {
       if (prev && prev.rawHash === rawHash) {
         afterMeta.push({ ...prev, normalizedHash: normHash });
       } else {
+        this.store.memory.clearEvidenceForEntry(entry.id);
         afterMeta.push({
           entryId: entry.id,
           filePath,

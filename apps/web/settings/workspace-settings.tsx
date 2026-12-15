@@ -4,14 +4,16 @@ import type { Ref } from 'react';
 import { z } from 'zod';
 import {
   MEMORY_FILE_LIMIT,
+  memoryDistillJobSummary,
   memoryRevision,
+  memorySettings,
   memoryTopicFile,
   topicSlug,
   topicSummary,
   workspaceFile,
   workspaceFileLimits,
 } from '../../../packages/contracts/workspace.ts';
-import type { MemoryRevision, MemoryTopicFile, TopicSlug, TopicSummary, WorkspaceFile, WorkspaceFileName } from '../../../packages/contracts/workspace.ts';
+import type { MemoryDistillJobSummary, MemoryRevision, MemorySettings, MemoryTopicFile, TopicSlug, TopicSummary, WorkspaceFile, WorkspaceFileName } from '../../../packages/contracts/workspace.ts';
 import { api, ApiError, errorMessage } from '../shared/api.ts';
 import { t } from '../i18n/index.ts';
 import { dateText, Notice } from '../shared/ui.tsx';
@@ -273,6 +275,87 @@ function MemoryRevisionsPanel({ hidden, refreshSignal, onReverted }: {
   </section>;
 }
 
+function AutoDistillPanel({ hidden, refreshSignal, onChanged }: {
+  hidden: boolean;
+  refreshSignal: number;
+  onChanged: () => void;
+}) {
+  const id = useId();
+  const [settings, setSettings] = useState<MemorySettings>();
+  const [jobs, setJobs] = useState<MemoryDistillJobSummary[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void Promise.all([
+      api('/memory/settings', memorySettings, { signal: controller.signal }),
+      api('/memory/distill/jobs', memoryDistillJobSummary.array(), { signal: controller.signal }),
+    ]).then(([nextSettings, nextJobs]) => {
+      setSettings(nextSettings);
+      setJobs(nextJobs);
+      setError('');
+    }).catch((cause: unknown) => {
+      if (!controller.signal.aborted) setError(errorMessage(cause));
+    });
+    return () => controller.abort();
+  }, [refreshSignal]);
+
+  async function toggle(enabled: boolean) {
+    if (busy) return;
+    setBusy(true); setError('');
+    try {
+      const updated = await api('/memory/settings', memorySettings, { method: 'PUT', body: { autoDistillEnabled: enabled } });
+      setSettings(updated);
+      onChanged();
+    } catch (cause) { setError(errorMessage(cause)); }
+    finally { setBusy(false); }
+  }
+
+  async function retryJob(jobId: string) {
+    if (busy) return;
+    setBusy(true); setError('');
+    try {
+      await api(`/memory/distill/jobs/${jobId}/retry`, z.object({ id: z.string() }), { method: 'POST' });
+      onChanged();
+    } catch (cause) { setError(errorMessage(cause)); }
+    finally { setBusy(false); }
+  }
+
+  const parked = jobs.filter((job) => job.state === 'parked');
+
+  return <section className="memory-distill-panel" hidden={hidden} aria-labelledby={`${id}-heading`}>
+    <div className="settings-card">
+      <label className="settings-row memory-switch-row" htmlFor={`${id}-switch`}>
+        <span>
+          <strong id={`${id}-heading`}>{t('自动从对话提炼长期记忆')}</strong>
+          <small className="muted">{t('开启后，Halo 会在对话空闲时增量提炼明确的个人偏好与决定并自动保存，支持一键撤销。不会修改 SOUL.md，也不会覆盖你手动编辑的内容。')}</small>
+        </span>
+        <input
+          id={`${id}-switch`}
+          type="checkbox"
+          className="memory-switch"
+          {...({ switch: '' } as Record<string, string>)}
+          checked={settings?.autoDistillEnabled ?? false}
+          disabled={!settings || busy}
+          onChange={(event) => void toggle(event.target.checked)}
+        />
+      </label>
+    </div>
+    {parked.length > 0 && <div className="memory-parked-jobs">
+      <p className="muted">{t('以下后台记忆提炼任务已暂停，可核查后重试：')}</p>
+      <ul className="memory-revisions-list">{parked.map((job) => <li key={job.id} className="memory-revision-item">
+        <div>
+          <strong>{job.lastError ?? t('后台记忆提炼失败')}</strong>
+          <small className="muted">{t('已重试 {count} 次', { count: job.attempts })} · {dateText(job.updatedAt)}</small>
+        </div>
+        <button type="button" className="button subtle" disabled={busy} onClick={() => void retryJob(job.id)}>{t('重试')}</button>
+      </li>)}</ul>
+    </div>}
+    <Notice error={error} />
+  </section>;
+}
+
 export function WorkspaceSettings({ ref, onUnsavedChange, expandedFile, onExpandedChange }: {
   ref: Ref<WorkspaceSettingsHandle>;
   onUnsavedChange: (name: WorkspaceFileName, unsaved: boolean) => void;
@@ -289,6 +372,7 @@ export function WorkspaceSettings({ ref, onUnsavedChange, expandedFile, onExpand
   } }));
   return <section className="settings-section" aria-label={t('人格与记忆')}>
     <p className="settings-stats" hidden={expandedFile !== null}>{t('关闭设置时自动保存，下一项适用任务生效。正在执行的任务继续使用原快照。')}</p>
+    <AutoDistillPanel hidden={expandedFile !== null} refreshSignal={refreshSignal} onChanged={notifyChanged} />
     {(['SOUL.md', 'MEMORY.md'] satisfies WorkspaceFileName[]).map((name) => <FileEditor key={name} ref={name === 'SOUL.md' ? soul : memory} name={name} onUnsavedChange={onUnsavedChange}
       expanded={expandedFile === name} hidden={expandedFile !== null && expandedFile !== name}
       onToggleExpanded={() => onExpandedChange(expandedFile === name ? null : name)}

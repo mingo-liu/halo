@@ -689,6 +689,17 @@ html:has(.workspace), .sidebar-history, .main-content { scrollbar-width: none; }
 .memory-revision-item > div { display: grid; gap: .2rem; min-inline-size: 0; }
 .memory-revision-item strong { font-size: .88rem; font-weight: 500; overflow-wrap: anywhere; }
 .memory-revision-item small { font-size: .78rem; }
+.memory-distill-panel { display: grid; gap: .6rem; padding-block-end: 1rem; border-block-end: 1px solid var(--line); }
+.memory-distill-panel[hidden] { display: none; }
+.memory-switch-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; cursor: pointer; }
+.memory-switch-row > span { display: grid; gap: .2rem; }
+.memory-switch-row strong { font-size: .92rem; font-weight: 600; }
+.memory-switch-row small { font-size: .8rem; line-height: 1.5; }
+.memory-switch { accent-color: var(--accent, #1769e0); margin: 0; cursor: pointer; flex: none; inline-size: 1.25rem; block-size: 1.25rem; }
+.memory-switch:focus-visible { outline: 3px solid var(--accent, #1769e0); outline-offset: 4px; }
+.memory-parked-jobs { display: grid; gap: .45rem; }
+.memory-toast { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; margin: .5rem 1rem 0; padding: .5rem .8rem; border: 1px solid var(--line); border-radius: .65rem; background: var(--surface); font-size: .84rem; }
+.memory-toast-actions { display: flex; align-items: center; gap: .35rem; }
 @media (pointer: coarse) { .settings-dialog .workspace-file-editor .button { min-block-size: 3rem; } }
 @media (max-width: 700px) {
   .settings-dialog { width: calc(100dvw - 1rem); height: min(36rem, calc(100dvh - 2rem)); border-radius: 1.25rem; }

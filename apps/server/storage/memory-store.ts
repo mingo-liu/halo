@@ -1,8 +1,25 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { z } from 'zod';
-import { memoryCategory, memoryFilePath, memoryOrigin, memoryRevision, memoryRevisionAction, memoryRevisionSource } from '../../../packages/contracts/workspace.ts';
-import type { MemoryCategory, MemoryFilePath, MemoryOrigin, MemoryRevision } from '../../../packages/contracts/workspace.ts';
+import {
+  memoryCategory,
+  memoryDistillJobState,
+  memoryDistillJobSummary,
+  memoryFilePath,
+  memoryOrigin,
+  memoryRevision,
+  memoryRevisionAction,
+  memoryRevisionSource,
+  memorySettings,
+} from '../../../packages/contracts/workspace.ts';
+import type {
+  MemoryCategory,
+  MemoryDistillJobSummary,
+  MemoryFilePath,
+  MemoryOrigin,
+  MemoryRevision,
+  MemorySettings,
+} from '../../../packages/contracts/workspace.ts';
 import { required } from '../errors.ts';
 
 const sqlBoolean = z.union([z.literal(0), z.literal(1)]).transform(Boolean);
@@ -71,6 +88,61 @@ const ftsHitRow = z.object({
   content: z.string(),
   score: z.number(),
 });
+
+export const memoryEvidenceRow = z.object({
+  entryId: z.string(),
+  sourceThreadId: z.string(),
+  sourceRunId: z.string(),
+  sourceInputId: z.number().int().positive(),
+  spanStart: z.number().int().nonnegative(),
+  spanEnd: z.number().int().positive(),
+  spanHash: z.string(),
+});
+export type MemoryEvidence = z.infer<typeof memoryEvidenceRow>;
+
+export const memoryDistillEventRow = z.object({
+  seq: z.number().int().positive(),
+  threadId: z.string(),
+  runId: z.string(),
+  createdAt: z.number(),
+});
+export type MemoryDistillEvent = z.infer<typeof memoryDistillEventRow>;
+
+export const memoryDistillQueueRow = z.object({
+  threadId: z.string(),
+  targetSeq: z.number().int().positive(),
+  firstQueuedAt: z.number(),
+  generation: z.number().int().positive(),
+  runAfter: z.number(),
+  reason: z.enum(['idle', 'thread_switch', 'retry', 'parked']),
+  attempts: z.number().int().nonnegative(),
+  lastError: z.string().nullable(),
+  updatedAt: z.number(),
+});
+export type MemoryDistillQueueItem = z.infer<typeof memoryDistillQueueRow>;
+
+export const memoryDistillCursorRow = z.object({
+  threadId: z.string(),
+  processedSeq: z.number().int().nonnegative(),
+  updatedAt: z.number(),
+});
+
+export const memoryDistillJobRow = z.object({
+  id: z.string(),
+  threadId: z.string(),
+  generation: z.number().int().positive(),
+  fromSeq: z.number().int().nonnegative(),
+  targetSeq: z.number().int().positive(),
+  actions: z.string().nullable(),
+  state: memoryDistillJobState,
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type MemoryDistillJob = z.infer<typeof memoryDistillJobRow>;
+
+export const MEMORY_IDLE_DEBOUNCE_MS = 5 * 60_000;
+export const MEMORY_MAX_WAIT_MS = 30 * 60_000;
+export const MEMORY_SWITCH_ACCELERATE_MS = 30_000;
 
 export function normalizeMemoryText(text: string): string {
   return text.normalize('NFC').trim().replaceAll(/\s+/g, ' ');
@@ -199,6 +271,86 @@ export function migrateMemoryPhase1(db: DatabaseSync): void {
     }
     db.exec('DROP TABLE memory_records;');
   }
+}
+
+export function migrateMemoryPhase2(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS memory_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      autoDistillEnabled INTEGER NOT NULL DEFAULT 0,
+      generation INTEGER NOT NULL DEFAULT 1,
+      updatedAt INTEGER NOT NULL
+    ) STRICT;
+    INSERT OR IGNORE INTO memory_settings (id, autoDistillEnabled, generation, updatedAt) VALUES (1, 0, 1, 0);
+
+    CREATE TABLE IF NOT EXISTS memory_evidence (
+      entryId TEXT NOT NULL,
+      sourceThreadId TEXT NOT NULL,
+      sourceRunId TEXT NOT NULL,
+      sourceInputId INTEGER NOT NULL,
+      spanStart INTEGER NOT NULL,
+      spanEnd INTEGER NOT NULL CHECK (spanStart >= 0 AND spanEnd > spanStart),
+      spanHash TEXT NOT NULL,
+      PRIMARY KEY (entryId, sourceThreadId, sourceRunId, sourceInputId, spanStart, spanEnd)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS memory_evidence_entry ON memory_evidence(entryId);
+
+    CREATE TABLE IF NOT EXISTS memory_suppressed_sources (
+      sourceThreadId TEXT NOT NULL,
+      sourceRunId TEXT NOT NULL,
+      sourceInputId INTEGER NOT NULL,
+      spanStart INTEGER NOT NULL,
+      spanEnd INTEGER NOT NULL,
+      normalizedHash TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      createdAt INTEGER NOT NULL,
+      PRIMARY KEY (sourceThreadId, sourceRunId, sourceInputId, spanStart, spanEnd, normalizedHash)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS memory_suppressed_input ON memory_suppressed_sources(sourceThreadId, sourceRunId, sourceInputId);
+
+    CREATE TABLE IF NOT EXISTS memory_distill_events (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      threadId TEXT NOT NULL,
+      runId TEXT NOT NULL UNIQUE,
+      createdAt INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS memory_distill_events_thread ON memory_distill_events(threadId, seq);
+
+    CREATE TABLE IF NOT EXISTS memory_distill_queue (
+      threadId TEXT PRIMARY KEY,
+      targetSeq INTEGER NOT NULL,
+      firstQueuedAt INTEGER NOT NULL,
+      generation INTEGER NOT NULL,
+      runAfter INTEGER NOT NULL,
+      reason TEXT NOT NULL CHECK (reason IN ('idle', 'thread_switch', 'retry', 'parked')),
+      attempts INTEGER NOT NULL DEFAULT 0,
+      lastError TEXT,
+      updatedAt INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS memory_distill_queue_due ON memory_distill_queue(runAfter);
+
+    CREATE TABLE IF NOT EXISTS memory_distill_cursors (
+      threadId TEXT PRIMARY KEY,
+      processedSeq INTEGER NOT NULL,
+      updatedAt INTEGER NOT NULL
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS memory_distill_jobs (
+      id TEXT PRIMARY KEY,
+      threadId TEXT NOT NULL,
+      generation INTEGER NOT NULL,
+      fromSeq INTEGER NOT NULL,
+      targetSeq INTEGER NOT NULL CHECK (targetSeq > fromSeq),
+      actions TEXT,
+      state TEXT NOT NULL CHECK (state IN ('extracting','planned','completed','cancelled','parked')),
+      createdAt INTEGER NOT NULL,
+      updatedAt INTEGER NOT NULL
+    ) STRICT;
+    CREATE UNIQUE INDEX IF NOT EXISTS memory_distill_interval
+      ON memory_distill_jobs(threadId, generation, fromSeq, targetSeq) WHERE state != 'cancelled';
+    CREATE UNIQUE INDEX IF NOT EXISTS memory_distill_active
+      ON memory_distill_jobs(threadId) WHERE state IN ('extracting','planned','parked');
+  `);
 }
 
 export class MemoryStore {
@@ -536,11 +688,302 @@ export class MemoryStore {
         SELECT id FROM memory_batches WHERE state IN ('completed', 'failed') AND updatedAt < ?
       )`).run(cutoff);
       this.#db.prepare(`DELETE FROM memory_batches WHERE state IN ('completed', 'failed') AND updatedAt < ?`).run(cutoff);
+      // Prune completed/cancelled distill jobs older than 7 days and consumed events through each thread's cursor.
+      this.#db.prepare(`DELETE FROM memory_distill_jobs WHERE state IN ('completed', 'cancelled') AND updatedAt < ?`).run(cutoff);
+      this.#db.prepare(`DELETE FROM memory_distill_events WHERE EXISTS (
+        SELECT 1 FROM memory_distill_cursors c
+        WHERE c.threadId = memory_distill_events.threadId AND memory_distill_events.seq <= c.processedSeq
+      )`).run();
     });
   }
 
+  getSettings(): MemorySettings {
+    const row = this.#one(
+      z.object({ autoDistillEnabled: sqlBoolean, generation: z.number().int().positive() }),
+      'SELECT autoDistillEnabled, generation FROM memory_settings WHERE id = 1',
+    );
+    return memorySettings.parse(row ?? { autoDistillEnabled: false, generation: 1 });
+  }
+
+  setAutoDistillEnabled(enabled: boolean, now = Date.now()): MemorySettings {
+    return this.#tx(() => {
+      const current = this.getSettings();
+      if (current.autoDistillEnabled === enabled) return current;
+      const nextGeneration = current.generation + 1;
+      this.#db.prepare('UPDATE memory_settings SET autoDistillEnabled = ?, generation = ?, updatedAt = ? WHERE id = 1')
+        .run(Number(enabled), nextGeneration, now);
+      if (!enabled) {
+        // Invalidate outstanding jobs, redact cancelled payloads, clear queue and unconsumed events.
+        this.#db.prepare("UPDATE memory_distill_jobs SET state = 'cancelled', actions = NULL, updatedAt = ? WHERE state IN ('extracting', 'planned', 'parked')")
+          .run(now);
+        this.#db.prepare('DELETE FROM memory_distill_queue').run();
+        this.#db.prepare('DELETE FROM memory_distill_events').run();
+      }
+      return memorySettings.parse({ autoDistillEnabled: enabled, generation: nextGeneration });
+    });
+  }
+
+  enqueueCompletedRun(
+    threadId: string,
+    runId: string,
+    now = Date.now(),
+    options: { debounceMs?: number; maxWaitMs?: number } = {},
+  ): number | null {
+    const debounceMs = options.debounceMs ?? MEMORY_IDLE_DEBOUNCE_MS;
+    const maxWaitMs = options.maxWaitMs ?? MEMORY_MAX_WAIT_MS;
+    return this.#tx(() => {
+      const settings = this.getSettings();
+      if (!settings.autoDistillEnabled) return null;
+      const inserted = this.#db.prepare('INSERT OR IGNORE INTO memory_distill_events (threadId, runId, createdAt) VALUES (?, ?, ?)')
+        .run(threadId, runId, now);
+      if (!inserted.changes) {
+        const existing = this.#one(z.object({ seq: z.number().int().positive() }), 'SELECT seq FROM memory_distill_events WHERE runId = ?', runId);
+        return existing?.seq ?? null;
+      }
+      const seq = Number(inserted.lastInsertRowid);
+      const existingQueue = this.getDistillQueueItem(threadId);
+      if (!existingQueue) {
+        this.#db.prepare(`INSERT INTO memory_distill_queue (
+          threadId, targetSeq, firstQueuedAt, generation, runAfter, reason, attempts, lastError, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, 'idle', 0, NULL, ?)`)
+          .run(threadId, seq, now, settings.generation, now + debounceMs, now);
+      } else {
+        const nextTarget = Math.max(existingQueue.targetSeq, seq);
+        if (existingQueue.reason === 'parked') {
+          // Never reset a parked job's retry count or unpark it on new arrivals.
+          this.#db.prepare('UPDATE memory_distill_queue SET targetSeq = ?, updatedAt = ? WHERE threadId = ?')
+            .run(nextTarget, now, threadId);
+        } else {
+          const nextRunAfter = Math.min(now + debounceMs, existingQueue.firstQueuedAt + maxWaitMs);
+          this.#db.prepare(`UPDATE memory_distill_queue
+            SET targetSeq = ?, generation = ?, runAfter = ?, reason = CASE WHEN reason = 'retry' THEN 'retry' ELSE 'idle' END, updatedAt = ?
+            WHERE threadId = ?`)
+            .run(nextTarget, settings.generation, nextRunAfter, now, threadId);
+        }
+      }
+      return seq;
+    });
+  }
+
+  accelerateThread(threadId: string, now = Date.now(), accelerateMs = MEMORY_SWITCH_ACCELERATE_MS): void {
+    this.#tx(() => {
+      const row = this.getDistillQueueItem(threadId);
+      if (!row || row.reason !== 'idle') return;
+      const target = Math.min(row.runAfter, now + accelerateMs);
+      if (target < row.runAfter) {
+        this.#db.prepare("UPDATE memory_distill_queue SET runAfter = ?, reason = 'thread_switch', updatedAt = ? WHERE threadId = ? AND reason = 'idle'")
+          .run(target, now, threadId);
+      }
+    });
+  }
+
+  invalidateThreadDistillation(threadId: string, now = Date.now()): void {
+    this.#tx(() => {
+      this.#db.prepare("UPDATE memory_distill_jobs SET state = 'cancelled', actions = NULL, updatedAt = ? WHERE threadId = ? AND state IN ('extracting', 'planned', 'parked')")
+        .run(now, threadId);
+      this.#db.prepare('DELETE FROM memory_distill_queue WHERE threadId = ?').run(threadId);
+      this.#db.prepare('DELETE FROM memory_distill_events WHERE threadId = ?').run(threadId);
+      this.#db.prepare('DELETE FROM memory_distill_cursors WHERE threadId = ?').run(threadId);
+    });
+  }
+
+  getDistillQueueItem(threadId: string): MemoryDistillQueueItem | undefined {
+    return this.#one(memoryDistillQueueRow, 'SELECT * FROM memory_distill_queue WHERE threadId = ?', threadId);
+  }
+
+  nextDueDistillQueueItem(now = Date.now()): MemoryDistillQueueItem | undefined {
+    return this.#one(
+      memoryDistillQueueRow,
+      "SELECT * FROM memory_distill_queue WHERE reason != 'parked' AND runAfter <= ? ORDER BY runAfter ASC, firstQueuedAt ASC LIMIT 1",
+      now,
+    );
+  }
+
+  getDistillCursor(threadId: string): number {
+    return this.#one(memoryDistillCursorRow, 'SELECT * FROM memory_distill_cursors WHERE threadId = ?', threadId)?.processedSeq ?? 0;
+  }
+
+  listDistillEvents(threadId: string, afterSeq: number, throughSeq: number): MemoryDistillEvent[] {
+    return this.#all(
+      memoryDistillEventRow,
+      'SELECT * FROM memory_distill_events WHERE threadId = ? AND seq > ? AND seq <= ? ORDER BY seq ASC',
+      threadId, afterSeq, throughSeq,
+    );
+  }
+
+  oldestUnprocessedEventTime(threadId: string, afterSeq: number): number | undefined {
+    return this.#one(
+      z.object({ createdAt: z.number() }),
+      'SELECT createdAt FROM memory_distill_events WHERE threadId = ? AND seq > ? ORDER BY seq ASC LIMIT 1',
+      threadId, afterSeq,
+    )?.createdAt;
+  }
+
+  getActiveDistillJob(threadId: string): MemoryDistillJob | undefined {
+    return this.#one(
+      memoryDistillJobRow,
+      "SELECT * FROM memory_distill_jobs WHERE threadId = ? AND state IN ('extracting', 'planned', 'parked') LIMIT 1",
+      threadId,
+    );
+  }
+
+  getDistillJob(id: string): MemoryDistillJob | undefined {
+    return this.#one(memoryDistillJobRow, 'SELECT * FROM memory_distill_jobs WHERE id = ?', id);
+  }
+
+  listDistillJobs(limit = 30): MemoryDistillJobSummary[] {
+    return this.#all(
+      memoryDistillJobSummary,
+      `SELECT j.id, j.threadId, j.generation, j.fromSeq, j.targetSeq, j.state,
+        COALESCE(q.attempts, 0) AS attempts, q.lastError, j.createdAt, j.updatedAt
+       FROM memory_distill_jobs j
+       LEFT JOIN memory_distill_queue q ON q.threadId = j.threadId
+       WHERE j.state IN ('extracting', 'planned', 'parked') OR j.rowid IN (
+         SELECT rowid FROM memory_distill_jobs ORDER BY updatedAt DESC LIMIT ?
+       )
+       ORDER BY CASE WHEN j.state = 'parked' THEN 0 WHEN j.state IN ('extracting', 'planned') THEN 1 ELSE 2 END, j.updatedAt DESC
+       LIMIT ?`,
+      limit, limit,
+    );
+  }
+
+  createDistillJob(input: { id: string; threadId: string; generation: number; fromSeq: number; targetSeq: number; now?: number }): MemoryDistillJob {
+    const now = input.now ?? Date.now();
+    this.#db.prepare(`INSERT INTO memory_distill_jobs (id, threadId, generation, fromSeq, targetSeq, actions, state, createdAt, updatedAt)
+      VALUES (?, ?, ?, ?, ?, NULL, 'extracting', ?, ?)`)
+      .run(input.id, input.threadId, input.generation, input.fromSeq, input.targetSeq, now, now);
+    return required(this.getDistillJob(input.id));
+  }
+
+  saveDistillJobPlan(id: string, actionsJson: string, now = Date.now()): void {
+    this.#db.prepare("UPDATE memory_distill_jobs SET actions = ?, state = 'planned', updatedAt = ? WHERE id = ? AND state = 'extracting'")
+      .run(actionsJson, now, id);
+  }
+
+  scheduleDistillRetry(threadId: string, attempts: number, nextRunAfter: number, lastError: string, now = Date.now()): void {
+    this.#db.prepare("UPDATE memory_distill_queue SET attempts = ?, runAfter = ?, reason = 'retry', lastError = ?, updatedAt = ? WHERE threadId = ?")
+      .run(attempts, nextRunAfter, lastError.slice(0, 400), now, threadId);
+  }
+
+  parkDistillJob(jobId: string, threadId: string, attempts: number, lastError: string, now = Date.now()): void {
+    this.#tx(() => {
+      this.#db.prepare("UPDATE memory_distill_jobs SET state = 'parked', updatedAt = ? WHERE id = ? AND state IN ('extracting', 'planned')")
+        .run(now, jobId);
+      this.#db.prepare("UPDATE memory_distill_queue SET attempts = ?, reason = 'parked', lastError = ?, updatedAt = ? WHERE threadId = ?")
+        .run(attempts, lastError.slice(0, 400), now, threadId);
+    });
+  }
+
+  retryParkedDistillJob(jobId: string, now = Date.now()): MemoryDistillJob {
+    return this.#tx(() => {
+      const job = required(this.getDistillJob(jobId), '找不到这个记忆提炼任务。');
+      if (job.state !== 'parked') throw new Error('只能重试已暂停的记忆提炼任务。');
+      const settings = this.getSettings();
+      if (!settings.autoDistillEnabled || settings.generation !== job.generation) {
+        throw new Error('自动提炼设置已变更，此任务已失效。');
+      }
+      const nextState = job.actions !== null ? 'planned' : 'extracting';
+      this.#db.prepare('UPDATE memory_distill_jobs SET state = ?, updatedAt = ? WHERE id = ?')
+        .run(nextState, now, job.id);
+      const existingQueue = this.getDistillQueueItem(job.threadId);
+      if (existingQueue) {
+        this.#db.prepare("UPDATE memory_distill_queue SET attempts = 0, runAfter = ?, reason = 'retry', lastError = NULL, updatedAt = ? WHERE threadId = ?")
+          .run(now, now, job.threadId);
+      } else {
+        this.#db.prepare(`INSERT INTO memory_distill_queue (
+          threadId, targetSeq, firstQueuedAt, generation, runAfter, reason, attempts, lastError, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, 'retry', 0, NULL, ?)`)
+          .run(job.threadId, job.targetSeq, now, job.generation, now, now);
+      }
+      return required(this.getDistillJob(job.id));
+    });
+  }
+
+  completeDistillJob(input: {
+    jobId: string;
+    threadId: string;
+    generation: number;
+    fromSeq: number;
+    targetSeq: number;
+    hasBudgetRemainder: boolean;
+    debounceMs?: number;
+    maxWaitMs?: number;
+    now?: number;
+  }): boolean {
+    const now = input.now ?? Date.now();
+    const debounceMs = input.debounceMs ?? MEMORY_IDLE_DEBOUNCE_MS;
+    const maxWaitMs = input.maxWaitMs ?? MEMORY_MAX_WAIT_MS;
+    return this.#tx(() => {
+      const settings = this.getSettings();
+      if (!settings.autoDistillEnabled || settings.generation !== input.generation) return false;
+      const job = this.getDistillJob(input.jobId);
+      if (!job || (job.state !== 'planned' && job.state !== 'extracting')) return false;
+      const currentCursor = this.getDistillCursor(input.threadId);
+      if (currentCursor !== input.fromSeq) return false;
+
+      this.#db.prepare("UPDATE memory_distill_jobs SET state = 'completed', updatedAt = ? WHERE id = ?").run(now, input.jobId);
+      this.#db.prepare(`INSERT INTO memory_distill_cursors (threadId, processedSeq, updatedAt) VALUES (?, ?, ?)
+        ON CONFLICT(threadId) DO UPDATE SET processedSeq = excluded.processedSeq, updatedAt = excluded.updatedAt`)
+        .run(input.threadId, input.targetSeq, now);
+
+      const deleted = this.#db.prepare('DELETE FROM memory_distill_queue WHERE threadId = ? AND generation = ? AND targetSeq <= ?')
+        .run(input.threadId, input.generation, input.targetSeq);
+      if (!deleted.changes) {
+        const remaining = this.getDistillQueueItem(input.threadId);
+        if (remaining && remaining.generation === input.generation && remaining.targetSeq > input.targetSeq) {
+          const oldest = this.oldestUnprocessedEventTime(input.threadId, input.targetSeq) ?? now;
+          const nextRunAfter = input.hasBudgetRemainder ? now : Math.min(now + debounceMs, oldest + maxWaitMs);
+          this.#db.prepare(`UPDATE memory_distill_queue
+            SET firstQueuedAt = ?, runAfter = ?, reason = 'idle', attempts = 0, lastError = NULL, updatedAt = ?
+            WHERE threadId = ?`)
+            .run(oldest, nextRunAfter, now, input.threadId);
+        }
+      }
+      return true;
+    });
+  }
+
+  addEvidence(input: MemoryEvidence): void {
+    this.#db.prepare(`INSERT OR IGNORE INTO memory_evidence (
+      entryId, sourceThreadId, sourceRunId, sourceInputId, spanStart, spanEnd, spanHash
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run(input.entryId, input.sourceThreadId, input.sourceRunId, input.sourceInputId, input.spanStart, input.spanEnd, input.spanHash);
+  }
+
+  listEvidence(entryId: string): MemoryEvidence[] {
+    return this.#all(memoryEvidenceRow, 'SELECT * FROM memory_evidence WHERE entryId = ? ORDER BY sourceInputId ASC, spanStart ASC', entryId);
+  }
+
+  countDistinctEvidenceRuns(entryId: string): number {
+    return z.object({ value: z.number() }).parse(
+      this.#db.prepare('SELECT count(DISTINCT sourceRunId) AS value FROM memory_evidence WHERE entryId = ?').get(entryId),
+    ).value;
+  }
+
+  clearEvidenceForEntry(entryId: string): void {
+    this.#db.prepare('DELETE FROM memory_evidence WHERE entryId = ?').run(entryId);
+  }
+
+  suppressEntryEvidence(entryId: string, normalizedHash: string, reason: string, now = Date.now()): void {
+    this.#tx(() => {
+      const rows = this.listEvidence(entryId);
+      const insert = this.#db.prepare(`INSERT OR IGNORE INTO memory_suppressed_sources (
+        sourceThreadId, sourceRunId, sourceInputId, spanStart, spanEnd, normalizedHash, reason, createdAt
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+      for (const row of rows) {
+        insert.run(row.sourceThreadId, row.sourceRunId, row.sourceInputId, row.spanStart, row.spanEnd, normalizedHash, reason, now);
+      }
+    });
+  }
+
+  isSpanSuppressed(sourceThreadId: string, sourceRunId: string, sourceInputId: number, spanStart: number, spanEnd: number): boolean {
+    return Boolean(this.#db.prepare(`SELECT 1 FROM memory_suppressed_sources
+      WHERE sourceThreadId = ? AND sourceRunId = ? AND sourceInputId = ?
+        AND spanStart < ? AND spanEnd > ? LIMIT 1`)
+      .get(sourceThreadId, sourceRunId, sourceInputId, spanEnd, spanStart));
+  }
+
   clearThreadFromRevisions(threadId: string) {
-    // Keep committed memories and minimal provenance; do not delete tombstones.
     void required;
     void threadId;
   }

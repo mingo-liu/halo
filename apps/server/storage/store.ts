@@ -19,7 +19,7 @@ import { modelUpdate } from '../../../packages/contracts/model.ts';
 import { executionModel } from '../../../packages/contracts/providers.ts';
 import { MailDrafts } from './mail-drafts.ts';
 import type { MailSender } from './mail-drafts.ts';
-import { MemoryStore, migrateMemoryPhase1, normalizedMemoryHash } from './memory-store.ts';
+import { MemoryStore, migrateMemoryPhase1, migrateMemoryPhase2, normalizedMemoryHash } from './memory-store.ts';
 import { ConnectorStore } from './connectors-store.ts';
 import type { StoredGitHubConnection, StoredGoogleConnection } from './connectors-store.ts';
 import type { MailContent } from '../../../packages/contracts/mail.ts';
@@ -278,6 +278,9 @@ const migrations: readonly ((db: DatabaseSync) => void)[] = [
   },
   (db) => {
     migrateMemoryPhase1(db);
+  },
+  (db) => {
+    migrateMemoryPhase2(db);
   },
 ];
 
@@ -602,6 +605,7 @@ export class Store {
     if (previous.kind === 'main' && input.archived === true) throw new HttpError(409, '主会话不能归档。');
     this.#db.prepare('UPDATE threads SET title = ?, pinned = ?, archived = ? WHERE id = ?')
       .run(input.title ?? previous.title, +(input.pinned ?? previous.pinned), +(input.archived ?? previous.archived), id);
+    if (input.archived === true && !previous.archived) this.memory.accelerateThread(id);
     return thread.parse(required(this.getThread(id)));
   }
 
@@ -647,6 +651,7 @@ export class Store {
     this.#db.prepare(`DELETE FROM workspace_snapshots WHERE runId IN (${runs})`).run(id);
     this.#db.prepare(`DELETE FROM run_models WHERE runId IN (${runs})`).run(id);
     this.#db.prepare(`DELETE FROM memory_writes WHERE runId IN (${runs})`).run(id);
+    this.memory.invalidateThreadDistillation(id);
     this.#db.prepare(`DELETE FROM tool_operations WHERE runId IN (${runs})`).run(id);
     this.#db.prepare(`DELETE FROM attachments WHERE runId IN (${runs})`).run(id);
     this.#db.prepare(`DELETE FROM run_inputs WHERE runId IN (${runs})`).run(id);
@@ -925,6 +930,9 @@ export class Store {
         .run(state, now, lastEntry, errorCode, error, item.attemptId);
       this.cancelPendingApprovals(item.id);
       this.#db.prepare('UPDATE threads SET updatedAt = ? WHERE id = ?').run(now, item.threadId);
+      if (state === 'succeeded' && item.trigger === 'manual' && item.scheduleId === null && !this.subagentForRun(item.id)) {
+        this.memory.enqueueCompletedRun(item.threadId, item.id, now);
+      }
       if (item.trigger !== 'manual') this.#notify(item.id, state === 'succeeded' ? 'result' : 'failure', now);
       return true;
     });

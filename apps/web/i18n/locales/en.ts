@@ -718,4 +718,12 @@ export const english: Readonly<Record<string, string>> = {
   "暂无记忆变更记录。": "No memory changes yet.",
   "已撤销": "Reverted",
   "撤销": "Undo",
+  "自动从对话提炼长期记忆": "Automatically extract long-term memories",
+  "开启后，Halo 会在对话空闲时增量提炼明确的个人偏好与决定并自动保存，支持一键撤销。不会修改 SOUL.md，也不会覆盖你手动编辑的内容。": "When enabled, Halo incrementally extracts clear preferences and confirmed decisions while conversations are idle, with one-click undo. It never edits SOUL.md or overwrites manual entries.",
+  "以下后台记忆提炼任务已暂停，可核查后重试：": "These background distillation jobs are paused. Review and retry when ready:",
+  "后台记忆提炼失败": "Background memory distillation failed",
+  "已重试 {count} 次": "Retried {count} times",
+  "已更新记忆": "Memory updated",
+  "查看": "View",
+  "关闭提示": "Dismiss notice",
 };

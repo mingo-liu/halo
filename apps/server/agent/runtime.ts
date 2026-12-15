@@ -29,6 +29,7 @@ import { hasSideEffect, replayPolicy, transientFailure } from './execution-polic
 import { SrtExecutionEnv } from './srt-execution-env.ts';
 import { defaultSandboxSettings, SandboxPolicy } from './sandbox-policy.ts';
 import { initializeWorkspace, isPrivateConversationRun, loadWorkspaceContext, MEMORY_TOOL_NAMES, memoryEntries, WorkspaceMemory, workspaceDirectory } from './workspace-memory.ts';
+import { MemoryDistiller } from './memory-distiller.ts';
 
 const context = BACKGROUND_CONTEXT;
 const receipt = defineDoc<{ attemptId: number; entries: { inputId: number; entryId: number }[]; submissionId: number | null }>({
@@ -105,6 +106,7 @@ export class AgentRuntime {
   readonly #onCompletion: (completion: Completion) => void;
   readonly #google: GoogleConnector;
   readonly #registry: ReturnType<typeof createRegistry>;
+  readonly #distiller: MemoryDistiller;
   readonly #runListeners = new Map<string, Set<() => void>>();
   #timer: ReturnType<typeof setInterval> | undefined;
   #cycle: Promise<void> | undefined;
@@ -124,6 +126,10 @@ export class AgentRuntime {
     this.#registry = registry;
     this.#sandboxForMode = sandboxForMode;
     this.#sandboxAvailable = sandboxAvailable;
+    this.#distiller = new MemoryDistiller(workspaceDirectory(config.workspaceDir), store, modelService, config.demo, {
+      readAssistantReply: (threadId, runId) => this.#readAssistantReplyForRun(threadId, runId),
+      onReport: (error) => report(error),
+    });
   }
 
   static async open(store: Store, config: Config, log: {
@@ -254,11 +260,45 @@ export class AgentRuntime {
   async close(): Promise<void> {
     this.#stopping = true;
     clearInterval(this.#timer);
-    try { await Promise.all([this.#cycle, this.#historyCleanup]); }
+    try { await Promise.all([this.#cycle, this.#historyCleanup, this.#distiller.stop()]); }
     finally {
       try { await this.#mailCycle; }
       finally { try { await this.#harness.close(context); } finally { await this.modelService.close(); } }
     }
+  }
+
+  getMemorySettings() { return this.#store.memory.getSettings(); }
+
+  setAutoDistillEnabled(enabled: boolean) {
+    if (!enabled) this.#distiller.abortAll();
+    const updated = this.#store.memory.setAutoDistillEnabled(enabled);
+    if (enabled) void this.#distiller.tick();
+    return updated;
+  }
+
+  accelerateMemoryThread(threadId: string) {
+    this.#store.memory.accelerateThread(threadId);
+    void this.#distiller.tick();
+  }
+
+  listDistillJobs() { return this.#store.memory.listDistillJobs(); }
+
+  retryParkedDistillJob(jobId: string) {
+    const job = this.#store.memory.retryParkedDistillJob(jobId);
+    void this.#distiller.tick();
+    return job;
+  }
+
+  async #readAssistantReplyForRun(threadId: string, runId: string): Promise<string | undefined> {
+    const run = this.#store.getRun(runId);
+    if (!run || run.status !== 'succeeded') return undefined;
+    const conversation = await this.#conversation(threadId);
+    if (!conversation) return undefined;
+    const attempt = this.#store.currentAttempt(runId);
+    const after = attempt?.afterEntry ?? (run.firstEntry ? run.firstEntry - 1 : 0);
+    const entries = await this.#entries(conversation, after, run.lastEntry ?? undefined);
+    const message = entries.flatMap((entry) => entry.model ?? []).findLast((item) => item.role === 'assistant' && textOf(item.content).trim());
+    return message?.role === 'assistant' ? textOf(message.content).slice(0, 2000) : undefined;
   }
 
   async pauseAdmission(): Promise<void> {
@@ -276,12 +316,14 @@ export class AgentRuntime {
     if (this.#config.google && !this.#config.demo) {
       this.#mailCycle ??= dispatchMail(this.#store.mail, this.#google).catch(this.#report).finally(() => { this.#mailCycle = undefined; });
     }
+    void this.#distiller.tick();
     if (this.#cycle) return this.#cycle;
     this.#cycle = this.#pump().catch(this.#report).finally(() => { this.#cycle = undefined; });
     return this.#cycle;
   }
 
   async deleteThread(id: string): Promise<void> {
+    this.#distiller.abortThread(id);
     this.#store.deleteThread(id);
     try { await this.#cleanDeletedHistory(); }
     catch (error) {

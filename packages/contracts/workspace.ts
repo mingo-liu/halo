@@ -67,3 +67,26 @@ export const memoryRevision = z.object({
   revertedAt: z.number().nullable(),
 });
 export type MemoryRevision = z.infer<typeof memoryRevision>;
+
+export const memorySettings = z.object({
+  autoDistillEnabled: z.boolean(),
+  generation: z.number().int().positive(),
+});
+export type MemorySettings = z.infer<typeof memorySettings>;
+export const memorySettingsUpdate = z.object({ autoDistillEnabled: z.boolean() }).strict();
+
+export const memoryDistillJobState = z.enum(['extracting', 'planned', 'completed', 'cancelled', 'parked']);
+export const memoryDistillJobSummary = z.object({
+  id: z.string(),
+  threadId: z.string(),
+  generation: z.number().int().positive(),
+  fromSeq: z.number().int().nonnegative(),
+  targetSeq: z.number().int().positive(),
+  state: memoryDistillJobState,
+  attempts: z.number().int().nonnegative(),
+  lastError: z.string().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type MemoryDistillJobSummary = z.infer<typeof memoryDistillJobSummary>;
+

@@ -23,7 +23,7 @@ import { googleCallbackPath } from './connectors/google/google-oauth.ts';
 import { mailDecision, mailDraft, mailEdit } from '../../packages/contracts/mail.ts';
 import { recoverWorkspace } from './storage/data-files.ts';
 import { registerDataRoutes } from './storage/data-routes.ts';
-import { topicSlug, workspaceFileName, workspaceFileUpdate } from '../../packages/contracts/workspace.ts';
+import { memorySettingsUpdate, topicSlug, workspaceFileName, workspaceFileUpdate } from '../../packages/contracts/workspace.ts';
 import { contentHash, MemoryMutationService, readMemoryFileState, readWorkspaceFile, replaceWorkspaceFile, topicFilePath, workspaceDirectory } from './agent/workspace-memory.ts';
 import { modelUpdate } from '../../packages/contracts/model.ts';
 import { githubCallbackPath } from './connectors/github/github-oauth.ts';
@@ -221,6 +221,26 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   server.post('/api/memory/revisions/:id/undo', async (request) => {
     const { id: revisionId } = routeId.parse(request.params);
     return memoryService().revertRevision(revisionId);
+  });
+  server.get('/api/memory/settings', async () => runtime.getMemorySettings());
+  server.put('/api/memory/settings', async (request) => {
+    const { autoDistillEnabled } = memorySettingsUpdate.parse(request.body);
+    return runtime.setAutoDistillEnabled(autoDistillEnabled);
+  });
+  server.post('/api/memory/threads/:id/accelerate', async (request) => {
+    const { id: threadId } = routeId.parse(request.params);
+    required(store.getThread(threadId));
+    runtime.accelerateMemoryThread(threadId);
+    return empty;
+  });
+  server.get('/api/memory/distill/jobs', async () => runtime.listDistillJobs());
+  server.post('/api/memory/distill/jobs/:id/retry', async (request) => {
+    const { id: jobId } = routeId.parse(request.params);
+    try { return runtime.retryParkedDistillJob(jobId); }
+    catch (error) {
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(409, error instanceof Error ? error.message : '无法重试该提炼任务。');
+    }
   });
 
   server.get('/api/threads', async () => store.listThreads());
