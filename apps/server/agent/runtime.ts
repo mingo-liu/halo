@@ -321,8 +321,10 @@ export class AgentRuntime {
       this.#mailCycle ??= dispatchMail(this.#store.mail, this.#google).catch(this.#report).finally(() => { this.#mailCycle = undefined; });
     }
     void this.#distiller.tick();
-    if (!this.#store.activeRuns().length && this.#distiller.shouldConsolidate()) {
-      try { this.#distiller.consolidate(); } catch (error) { this.#report(error); }
+    try {
+      if (!this.#store.activeRuns().length && this.#distiller.shouldConsolidate()) this.#distiller.consolidate();
+    } catch (error) {
+      this.#report(error);
     }
     if (this.#cycle) return this.#cycle;
     this.#cycle = this.#pump().catch(this.#report).finally(() => { this.#cycle = undefined; });
