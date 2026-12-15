@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import type { Store, StoredRun } from '../storage/store.ts';
-import { normalizedMemoryHash, normalizeMemoryText } from '../storage/memory-store.ts';
+import { memoryEvidenceRow, normalizedMemoryHash, normalizeMemoryText } from '../storage/memory-store.ts';
 import type { MemoryEntryMeta, StoredMemoryRevision } from '../storage/memory-store.ts';
 import { HttpError, required } from '../errors.ts';
 import { isTerminal } from '../../../packages/contracts/index.ts';
@@ -107,6 +107,8 @@ const batchPlanSchema = z.object({
   runId: z.string().nullable().optional(),
   threadId: z.string().nullable().optional(),
   summary: z.string(),
+  evidence: memoryEvidenceRow.array().optional(),
+  clearEvidence: z.string().array().optional(),
   revertedRevisionId: z.string().optional(),
   revertedBatchId: z.string().optional(),
   revisions: z.array(z.object({
@@ -527,6 +529,8 @@ export class MemoryMutationService {
           });
         }
       }
+      for (const id of plan.clearEvidence ?? []) this.store.memory.clearEvidenceForEntry(id);
+      for (const evidence of plan.evidence ?? []) this.store.memory.addEvidence(evidence);
       if (plan.revertedRevisionId) this.store.memory.markRevisionReverted(plan.revertedRevisionId, now);
       if (plan.revertedBatchId) this.store.memory.markBatchReverted(plan.revertedBatchId, now);
       for (const rev of plan.revisions) {
@@ -775,6 +779,7 @@ export class MemoryMutationService {
     pinned?: boolean;
     explicitCorrection?: boolean;
     sourceInputId?: number | null;
+    evidence?: Omit<z.infer<typeof memoryEvidenceRow>, 'entryId'>[];
   }): {
     result: string;
     entryId: string;
@@ -850,6 +855,9 @@ export class MemoryMutationService {
     }
     if (duplicate) {
       const payload = JSON.stringify({ message: 'Memory already exists.', id: duplicate.id, filePath, text: duplicate.text, version });
+      this.store.memory.transaction(() => {
+        for (const item of input.evidence ?? []) this.store.memory.addEvidence({ ...item, entryId: duplicate.id });
+      });
       if (input.taskId !== undefined) this.store.recordMemoryNoop(input.taskId, payload);
       return { result: payload, entryId: duplicate.id, filePath, version, batchId: null, noop: true };
     }
@@ -898,6 +906,7 @@ export class MemoryMutationService {
     const summary = summarizeMutation(parsedChange.action, entryText);
     const plan: z.infer<typeof batchPlanSchema> = {
       kind: 'entry_change',
+      evidence: input.evidence?.map((item) => ({ ...item, entryId: id })),
       taskId: input.taskId,
       runId: input.runId,
       threadId: input.threadId,
@@ -1190,6 +1199,7 @@ export class MemoryMutationService {
     const nextNormHashes = new Set(nextEntries.map((entry) => normalizedMemoryHash(entry.text)));
     const nextManagedIds = new Set<string>();
     const afterMeta: EntryMetaSnapshot[] = [];
+    const clearEvidence: string[] = [];
 
     for (const entry of nextEntries) {
       if (!entry.managed) continue;
@@ -1200,7 +1210,7 @@ export class MemoryMutationService {
       if (prev && prev.rawHash === rawHash) {
         afterMeta.push({ ...prev, normalizedHash: normHash });
       } else {
-        this.store.memory.clearEvidenceForEntry(entry.id);
+        clearEvidence.push(entry.id);
         afterMeta.push({
           entryId: entry.id,
           filePath,
@@ -1232,6 +1242,7 @@ export class MemoryMutationService {
     const batchId = randomUUID();
     const plan: z.infer<typeof batchPlanSchema> = {
       kind: 'replace_file',
+      clearEvidence,
       runId: null,
       threadId: null,
       summary: afterExists ? `手动编辑 ${filePath}` : `删除主题文件 ${filePath}`,

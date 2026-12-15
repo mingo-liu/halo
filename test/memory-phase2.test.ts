@@ -173,6 +173,7 @@ test('mid-plan restart resumes without re-calling model and prevents duplicate w
   const v0 = readWorkspaceFile(dir, 'MEMORY.md');
   const first = mutation.applyEntryChange({
     operationKey: frozen[0]!.operationKey,
+    evidence: frozen[0]!.spans.map((span) => ({ ...span, sourceThreadId: chat.id, sourceRunId: run.id, sourceInputId: input.id })),
     source: 'auto_distill',
     origin: 'auto_distill',
     runId: run.id,
@@ -181,6 +182,8 @@ test('mid-plan restart resumes without re-calling model and prevents duplicate w
     change: { action: 'remember', text: frozen[0]!.text },
   });
   assert.ok(first.entryId);
+  // A current journal includes its evidence in the same transaction as the entry.
+  assert.equal(store.memory.listEvidence(first.entryId).length, 1);
 
   let extractorCalls = 0;
   const distiller = new MemoryDistiller(dir, store, undefined, false, {
