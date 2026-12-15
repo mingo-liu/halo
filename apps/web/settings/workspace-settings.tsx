@@ -409,7 +409,6 @@ export function WorkspaceSettings({ ref, onUnsavedChange, expandedFile, onExpand
       memory.current?.reload();
       notifyChanged();
     }} />
-    <p className="settings-stats" hidden={expandedFile !== null}>{t('关闭设置时自动保存，下一项适用任务生效。正在执行的任务继续使用原快照。')}</p>
     {(['SOUL.md', 'MEMORY.md'] satisfies WorkspaceFileName[]).map((name) => <FileEditor key={name} ref={name === 'SOUL.md' ? soul : memory} name={name} onUnsavedChange={onUnsavedChange}
       expanded={expandedFile === name} hidden={expandedFile !== null && expandedFile !== name}
       onToggleExpanded={() => onExpandedChange(expandedFile === name ? null : name)}

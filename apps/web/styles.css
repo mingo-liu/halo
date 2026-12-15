@@ -690,7 +690,6 @@ html:has(.workspace), .sidebar-history, .main-content { scrollbar-width: none; }
 .memory-revision-item strong { font-size: .88rem; font-weight: 500; overflow-wrap: anywhere; }
 .memory-revision-item small { font-size: .78rem; }
 .memory-distill-panel { display: grid; gap: .6rem; margin-block-end: .85rem; padding-block-end: 1rem; border-block-end: 1px solid var(--line); }
-.memory-distill-panel + .settings-stats { margin-bottom: .25rem; }
 .memory-distill-panel[hidden] { display: none; }
 .memory-switch-row { align-items: center; gap: 1rem; padding: .75rem .95rem; cursor: pointer; }
 .memory-switch-row:has(> .memory-switch:disabled) { cursor: default; }
