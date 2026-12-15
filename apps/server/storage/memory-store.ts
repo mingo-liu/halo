@@ -706,6 +706,8 @@ export class MemoryStore {
       this.#db.prepare(`DELETE FROM memory_distill_events WHERE EXISTS (
         SELECT 1 FROM memory_distill_cursors c
         WHERE c.threadId = memory_distill_events.threadId AND memory_distill_events.seq <= c.processedSeq
+          AND memory_distill_events.seq NOT IN (SELECT seq FROM memory_distill_events e
+            WHERE e.threadId = c.threadId AND e.seq <= c.processedSeq ORDER BY seq DESC LIMIT 2)
       )`).run();
     });
   }
@@ -822,6 +824,12 @@ export class MemoryStore {
       'SELECT * FROM memory_distill_events WHERE threadId = ? AND seq > ? AND seq <= ? ORDER BY seq ASC',
       threadId, afterSeq, throughSeq,
     );
+  }
+
+  referenceEvents(threadId: string, throughSeq: number): MemoryDistillEvent[] {
+    return this.#all(memoryDistillEventRow,
+      'SELECT * FROM memory_distill_events WHERE threadId = ? AND seq <= ? ORDER BY seq DESC LIMIT 2',
+      threadId, throughSeq).reverse();
   }
 
   oldestUnprocessedEventTime(threadId: string, afterSeq: number): number | undefined {
