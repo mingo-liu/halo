@@ -340,6 +340,8 @@ export const english: Readonly<Record<string, string>> = {
   "等待你确认": "Awaiting your approval",
   "任务已完成": "Task completed",
   "任务未完成": "Task incomplete",
+  "跳过此批次": "Skip batch",
+  "跳过此批次剩余的记忆提炼？已写入的记忆会保留。": "Skip remaining extraction for this batch? Saved memories will be kept.",
   "已跳过": "Skipped",
   "处理确认事项，查看后台与定时任务交付。": "Review approvals and results from background and scheduled tasks.",
   "收件箱已清空": "Inbox is empty",

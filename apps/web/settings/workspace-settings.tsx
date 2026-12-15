@@ -316,11 +316,12 @@ function AutoDistillPanel({ hidden, refreshSignal, onChanged }: {
     finally { setBusy(false); }
   }
 
-  async function retryJob(jobId: string) {
+  async function handleJob(jobId: string, action: 'retry' | 'skip') {
+    if (action === 'skip' && !window.confirm(t('跳过此批次剩余的记忆提炼？已写入的记忆会保留。'))) return;
     if (busy) return;
     setBusy(true); setError('');
     try {
-      await api(`/memory/distill/jobs/${jobId}/retry`, z.object({ id: z.string() }), { method: 'POST' });
+      await api(`/memory/distill/jobs/${jobId}/${action}`, z.object({ id: z.string() }), { method: 'POST' });
       onChanged();
     } catch (cause) { setError(errorMessage(cause)); }
     finally { setBusy(false); }
@@ -381,7 +382,8 @@ function AutoDistillPanel({ hidden, refreshSignal, onChanged }: {
           <strong>{job.lastError ?? t('后台记忆提炼失败')}</strong>
           <small className="muted">{t('已重试 {count} 次', { count: job.attempts })} · {dateText(job.updatedAt)}</small>
         </div>
-        <button type="button" className="button subtle" disabled={busy} onClick={() => void retryJob(job.id)}>{t('重试')}</button>
+        <button type="button" className="button subtle" disabled={busy} onClick={() => void handleJob(job.id, 'retry')}>{t('重试')}</button>
+        <button type="button" className="button subtle" disabled={busy} onClick={() => void handleJob(job.id, 'skip')}>{t('跳过此批次')}</button>
       </li>)}</ul>
     </div>}
     <Notice error={error} />

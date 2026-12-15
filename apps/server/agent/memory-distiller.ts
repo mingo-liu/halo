@@ -105,6 +105,8 @@ export type MemoryDistillerOptions = {
   onReport?: (error: unknown) => void;
 };
 
+class ExtractionBudgetError extends Error {}
+
 function estimateTokens(text: string): number {
   return Math.ceil(text.length / 2);
 }
@@ -319,7 +321,7 @@ export class MemoryDistiller {
       }
       const nextAttempts = queueItem.attempts + 1;
       const message = sanitizeError(error);
-      if (nextAttempts >= this.#options.maxRetries) {
+      if (error instanceof ExtractionBudgetError || nextAttempts >= this.#options.maxRetries) {
         this.#store.memory.parkDistillJob(job.id, threadId, nextAttempts, message);
       } else {
         const delay = this.#options.retryBaseMs * (2 ** (nextAttempts - 1));
@@ -445,15 +447,6 @@ export class MemoryDistiller {
     const context = loadWorkspaceContext(this.#mutation.directory, true, this.#mutation);
     const hotMemory = context.memory;
     const topics = context.topics.map(({ topic, summary }) => ({ topic, summary }));
-    if (this.#options.extractor) {
-      return this.#options.extractor({ threadId, turns, referenceTurns, hotMemory, topics, signal });
-    }
-    if (this.#demo || !this.#models) {
-      return JSON.stringify({ actions: [] });
-    }
-    const selection = this.#models.defaults().chat;
-    if (!selection) return JSON.stringify({ actions: [] });
-    const model = this.#models.model(selection);
     const systemPrompt = [
       'You are Halo\'s background memory extractor.',
       'Extract ONLY durable, user-stated personal preferences, standing rules, or confirmed project decisions from the NEW turns.',
@@ -467,7 +460,21 @@ export class MemoryDistiller {
       '- quote MUST be copied verbatim from the user prompt for the cited (runId, inputId).',
       '- Omit anything already captured in hotMemory.',
     ].join('\n');
-    const userPayload = JSON.stringify({ hotMemory, topics, referenceTurns, newTurns: turns });
+    // Measure the serialized request on every attempt, including resumed jobs.
+    const payload = () => JSON.stringify({ hotMemory, topics, referenceTurns, newTurns: turns });
+    const overBudget = () => estimateTokens(systemPrompt + payload()) > this.#options.maxInputTokens;
+    if (overBudget()) referenceTurns = [];
+    if (overBudget()) turns = turns.map(({ runId, inputs }) => ({ runId, inputs }));
+    if (overBudget()) topics.length = 0;
+    if (overBudget()) throw new ExtractionBudgetError('提炼请求超过输入预算，请缩短热记忆后重试或跳过。');
+    if (this.#options.extractor) {
+      return this.#options.extractor({ threadId, turns, referenceTurns, hotMemory, topics, signal });
+    }
+    if (this.#demo || !this.#models) return JSON.stringify({ actions: [] });
+    const selection = this.#models.defaults().chat;
+    if (!selection) return JSON.stringify({ actions: [] });
+    const model = this.#models.model(selection);
+    const userPayload = payload();
     const completion = await this.#models.models.completeSimple(
       model,
       { systemPrompt, messages: [{ role: 'user', content: userPayload, timestamp: Date.now() }] },
