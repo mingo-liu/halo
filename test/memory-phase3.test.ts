@@ -173,6 +173,21 @@ test('authority ranking, hot-to-cold demotion protecting pinned/zero-search hot 
   assert.match(readWorkspaceFile(dir, 'MEMORY.md'), /Auto detail item #0/);
 });
 
+test('oversized hot memory does not prevent runtime startup', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'halo-hot-start-'));
+  const config = { dataDir: join(dir, 'data'), workspaceDir: join(dir, 'workspace'),
+    host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined };
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const first = await createServer(config);
+  await first.inject({ method: 'PUT', url: '/api/memory/settings', headers: { 'x-halo-request': '1' },
+    payload: { autoDistillEnabled: true } });
+  await first.close();
+  writeFileSync(join(config.workspaceDir, 'MEMORY.md'), 'x'.repeat(32769));
+  const app = await createServer(config);
+  try { assert.equal((await app.inject({ url: '/health' })).statusCode, 200); }
+  finally { await app.close(); }
+});
+
 test('interrupted multi-file batch recovers as uncertain, isolates paths, and resolves explicitly via HTTP API', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'halo-mem-p3-crash-'));
   const workspaceDir = join(dir, 'workspace');
