@@ -384,7 +384,13 @@ export class MemoryDistiller {
           continue;
         }
       }
-      const applied = this.#mutation.applyEntryChange({
+      this.#mutation.applyEntryChange({
+        evidence: action.spans.map((span) => ({
+          ...span,
+          sourceThreadId: action.sourceThreadId,
+          sourceRunId: action.sourceRunId,
+          sourceInputId: action.sourceInputId,
+        })),
         operationKey: action.operationKey,
         source: 'auto_distill',
         origin: 'auto_distill',
@@ -397,21 +403,6 @@ export class MemoryDistiller {
           ? { action: 'update_memory', id: action.targetEntryId!, text: action.text, topic: action.topic }
           : { action: 'remember', text: action.text, topic: action.topic },
       });
-
-      // Record independent supporting evidence even on exact duplicate (noop).
-      if (applied.entryId) {
-        for (const span of action.spans) {
-          this.#store.memory.addEvidence({
-            entryId: applied.entryId,
-            sourceThreadId: action.sourceThreadId,
-            sourceRunId: action.sourceRunId,
-            sourceInputId: action.sourceInputId,
-            spanStart: span.spanStart,
-            spanEnd: span.spanEnd,
-            spanHash: span.spanHash,
-          });
-        }
-      }
     }
 
     if (signal.aborted || !this.#isStillEligible(job.threadId, job.generation, job.id)) return;
