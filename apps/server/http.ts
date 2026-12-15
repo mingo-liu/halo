@@ -215,7 +215,6 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     return empty;
   });
   server.get('/api/memory/revisions', async () => {
-    memoryService().syncIndex();
     return store.memory.listRevisions(50);
   });
   server.post('/api/memory/revisions/:id/undo', async (request) => {
