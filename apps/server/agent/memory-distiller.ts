@@ -63,6 +63,7 @@ const frozenSpanSchema = z.object({
 const frozenActionSchema = z.object({
   action: z.enum(['remember', 'update_memory']),
   targetEntryId: z.string().optional(),
+  expectedEntryHash: z.string().optional(),
   operationKey: z.string(),
   text: z.string().trim().min(1).max(DEFAULT_MAX_AUTO_ENTRY_CHARS),
   topic: topicSlug.optional(),
@@ -356,9 +357,11 @@ export class MemoryDistiller {
       } else {
         const referenceTurns = await this.#loadReferenceTurns(job.threadId, events.map((event) => event.runId));
         if (!this.#isStillEligible(job.threadId, job.generation, job.id)) return;
+        const observedHashes = new Map(this.#store.memory.listEntriesMeta().filter((entry) =>
+          !entry.forgotten && entry.origin === 'auto_distill').map((entry) => [entry.entryId, entry.rawHash]));
         const rawOutput = await this.#invokeExtractor(job.threadId, turns, referenceTurns, signal);
         if (signal.aborted || !this.#isStillEligible(job.threadId, job.generation, job.id)) return;
-        frozenActions = this.#validateAndFreeze(job, rawOutput, inputsByKey);
+        frozenActions = this.#validateAndFreeze(job, rawOutput, inputsByKey, observedHashes);
       }
 
       if (!this.#isStillEligible(job.threadId, job.generation, job.id)) return;
@@ -379,7 +382,9 @@ export class MemoryDistiller {
       const currentState = readMemoryFileState(this.#mutation.directory, targetPath);
       if (action.action === 'update_memory') {
         if (!action.targetEntryId) continue;
+        // A resumed plan may predate a newer automatic correction. Legacy plans lack a safe baseline.
         const targetMeta = this.#store.memory.getEntryMeta(action.targetEntryId);
+        if (!action.expectedEntryHash || targetMeta?.rawHash !== action.expectedEntryHash) continue;
         if (!targetMeta || targetMeta.forgotten || targetMeta.origin !== 'auto_distill' || targetMeta.pinned || targetMeta.explicitCorrection) {
           continue;
         }
@@ -482,7 +487,7 @@ export class MemoryDistiller {
     return text;
   }
 
-  #validateAndFreeze(job: MemoryDistillJob, rawOutput: string, inputsByKey: Map<string, StoredInput>): FrozenDistillAction[] {
+  #validateAndFreeze(job: MemoryDistillJob, rawOutput: string, inputsByKey: Map<string, StoredInput>, observedHashes: Map<string, string>): FrozenDistillAction[] {
     const parsed = extractionResponseSchema.parse(extractJsonObject(rawOutput));
     const frozen: FrozenDistillAction[] = [];
     const seenNormalized = new Set<string>();
@@ -530,7 +535,7 @@ export class MemoryDistiller {
       const index = frozen.length;
       frozen.push({
         action: candidate.action,
-        ...(candidate.action === 'update_memory' ? { targetEntryId: candidate.id } : {}),
+        ...(candidate.action === 'update_memory' ? { targetEntryId: candidate.id, expectedEntryHash: observedHashes.get(candidate.id!) } : {}),
         operationKey: `distill:${job.id}:${index}`,
         text: candidate.text,
         topic: parsedTopic,
