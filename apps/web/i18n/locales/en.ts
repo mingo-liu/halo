@@ -242,7 +242,6 @@ export const english: Readonly<Record<string, string>> = {
   "有未保存的修改": "Unsaved changes",
   "已保存，下一项适用任务生效。": "Saved. Applies to the next eligible task.",
   "保存后在下一项适用任务生效，正在执行的任务继续使用原快照。": "Changes apply to the next eligible task. Running tasks keep their original snapshot.",
-  "关闭设置时自动保存，下一项适用任务生效。正在执行的任务继续使用原快照。": "Changes are saved automatically when settings close and apply to the next eligible task. Running tasks keep their original snapshot.",
   "{name} 自动保存失败，修改已保留。请检查文件内容后再次关闭设置。": "Could not save {name} automatically. Your changes were kept. Review the file contents and close settings again.",
   "工具权限自动保存失败，修改已保留。请检查后再次关闭设置。": "Could not save tool permissions automatically. Your changes were kept. Review them and close settings again.",
   "文件尚未保存或正在保存，请先保存，或放弃草稿并重新加载。": "A file has unsaved changes or is being saved. Save it or discard the draft before closing.",
