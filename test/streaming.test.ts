@@ -190,7 +190,7 @@ test('long runs show the final answer in SSE and GET and page back through every
 
   const items = [...page.items];
   while (page.cursor) {
-    const before = Number(page.cursor);
+    const before: number = Number(page.cursor);
     page = runView.parse((await server.inject(`${url}?before=${before}`)).json());
     assert.ok(page.items.every((entry) => entry.id < before));
     assert.ok(page.cursor === null || Number(page.cursor) < before);
