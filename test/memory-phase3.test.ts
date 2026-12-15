@@ -85,6 +85,19 @@ test('evidence-backed auto-update updates eligible auto_distill entries while pr
   assert.match(mem, /Confirmed rule: keep answers short/);
   assert.doesNotMatch(mem, /Prefers Python|Prefers long answers/);
   assert.equal(store.memory.countDistinctEvidenceRuns(autoEntry.entryId), 1);
+
+  const next = finishManualRun(store, main.id, 'Upgraded to Node 25');
+  const delayed = new MemoryDistiller(dir, store, undefined, false, {
+    extractor: async () => {
+      mutation.applyEntryChange({ operationKey: 'newer', source: 'auto_distill', origin: 'auto_distill',
+        runId: null, threadId: null, version: contentHash(mem),
+        change: { action: 'update_memory', id: autoEntry.entryId, text: 'Uses Node 26 locally.' } });
+      return JSON.stringify({ actions: [{ action: 'update_memory', id: autoEntry.entryId, text: 'Uses Node 25 locally.',
+        runId: next.run.id, inputId: next.input.id, quote: next.input.prompt }] });
+    },
+  });
+  await delayed.tick(Date.now() + 600_000);
+  assert.match(readWorkspaceFile(dir, 'MEMORY.md'), /Uses Node 26 locally/);
 });
 
 test('authority ranking, hot-to-cold demotion protecting pinned/zero-search hot entries, destination cap, and full batch undo', (t) => {
