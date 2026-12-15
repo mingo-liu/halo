@@ -486,11 +486,12 @@ export class MemoryMutationService {
       const current = this.store.memory.getBatch(batchId);
       if (!current || current.state === 'completed') return;
       this.store.memory.setBatchState(batchId, 'completed', now);
+      // Moving an ID removes it from one file but keeps it in the batch.
+      const retained = new Set(plan.revisions.flatMap((rev) => rev.afterMetadata.map((meta) => meta.entryId)));
       for (const rev of plan.revisions) {
         const beforeIds = new Set(rev.beforeMetadata.map((item) => item.entryId));
-        const afterIds = new Set(rev.afterMetadata.map((item) => item.entryId));
         for (const removedId of beforeIds) {
-          if (!afterIds.has(removedId)) this.store.memory.deleteEntryMeta(removedId);
+          if (!retained.has(removedId)) this.store.memory.deleteEntryMeta(removedId);
         }
         for (const meta of rev.afterMetadata) {
           const existing = this.store.memory.getEntryMeta(meta.entryId);
