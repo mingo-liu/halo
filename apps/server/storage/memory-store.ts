@@ -353,6 +353,19 @@ export function migrateMemoryPhase2(db: DatabaseSync): void {
   `);
 }
 
+export function migrateMemoryPhase3(db: DatabaseSync): void {
+  const columns = z.array(z.object({ name: z.string() })).parse(db.prepare('PRAGMA table_info(memory_settings)').all());
+  if (!columns.some((col) => col.name === 'lastConsolidatedAt')) {
+    db.exec('ALTER TABLE memory_settings ADD COLUMN lastConsolidatedAt INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!columns.some((col) => col.name === 'lastConsolidatedHash')) {
+    db.exec("ALTER TABLE memory_settings ADD COLUMN lastConsolidatedHash TEXT NOT NULL DEFAULT ''");
+  }
+  if (!columns.some((col) => col.name === 'autoWritesSinceConsolidation')) {
+    db.exec('ALTER TABLE memory_settings ADD COLUMN autoWritesSinceConsolidation INTEGER NOT NULL DEFAULT 0');
+  }
+}
+
 export class MemoryStore {
   readonly #db: DatabaseSync;
   readonly #tx: <T>(fn: () => T) => T;
@@ -986,5 +999,38 @@ export class MemoryStore {
   clearThreadFromRevisions(threadId: string) {
     void required;
     void threadId;
+  }
+
+  getConsolidationState(): { lastConsolidatedAt: number; lastConsolidatedHash: string; autoWritesSinceConsolidation: number } {
+    return this.#one(
+      z.object({
+        lastConsolidatedAt: z.number(),
+        lastConsolidatedHash: z.string(),
+        autoWritesSinceConsolidation: z.number().int().nonnegative(),
+      }),
+      'SELECT lastConsolidatedAt, lastConsolidatedHash, autoWritesSinceConsolidation FROM memory_settings WHERE id = 1',
+    ) ?? { lastConsolidatedAt: 0, lastConsolidatedHash: '', autoWritesSinceConsolidation: 0 };
+  }
+
+  incrementAutoWrites(count = 1): void {
+    this.#db.prepare('UPDATE memory_settings SET autoWritesSinceConsolidation = autoWritesSinceConsolidation + ? WHERE id = 1').run(count);
+  }
+
+  recordConsolidationPass(hotHash: string, now = Date.now()): void {
+    this.#db.prepare('UPDATE memory_settings SET lastConsolidatedAt = ?, lastConsolidatedHash = ?, autoWritesSinceConsolidation = 0 WHERE id = 1')
+      .run(now, hotHash);
+  }
+
+  setEntryPinned(entryId: string, pinned: boolean, now = Date.now()): boolean {
+    return this.#db.prepare('UPDATE memory_entries_meta SET pinned = ?, updatedAt = ? WHERE entryId = ? AND forgotten = 0')
+      .run(Number(pinned), now, entryId).changes === 1;
+  }
+
+  coldPromotionCandidates(minAccessCount = 3, limit = 5): MemoryEntryMeta[] {
+    return this.#all(
+      memoryEntryMetaRow,
+      "SELECT * FROM memory_entries_meta WHERE filePath != 'MEMORY.md' AND forgotten = 0 AND accessCount >= ? ORDER BY accessCount DESC, lastAccessedAt DESC LIMIT ?",
+      minAccessCount, limit,
+    );
   }
 }

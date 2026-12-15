@@ -90,3 +90,44 @@ export const memoryDistillJobSummary = z.object({
 });
 export type MemoryDistillJobSummary = z.infer<typeof memoryDistillJobSummary>;
 
+export const uncertainBatchFile = z.object({
+  filePath: memoryFilePath,
+  beforeExists: z.boolean(),
+  afterExists: z.boolean(),
+  beforeHash: version,
+  afterHash: version,
+  currentExists: z.boolean(),
+  currentHash: version.nullable(),
+  beforeContent: z.string(),
+  afterContent: z.string(),
+});
+
+export const uncertainBatchSummary = z.object({
+  id: z.string(),
+  source: memoryRevisionSource,
+  createdAt: z.number(),
+  files: z.array(uncertainBatchFile),
+});
+export type UncertainBatchSummary = z.infer<typeof uncertainBatchSummary>;
+
+export const uncertainBatchResolution = z.object({
+  decision: z.enum(['accept_current', 'restore_before']),
+}).strict();
+
+export const consolidationResult = z.object({
+  ran: z.boolean(),
+  batchId: z.string().nullable(),
+  movedCount: z.number().int().nonnegative(),
+  mergedCount: z.number().int().nonnegative(),
+  skippedFullDestination: z.boolean(),
+  manualReviewSuggested: z.boolean(),
+  promotionSuggestions: z.array(z.object({
+    entryId: z.string(),
+    filePath: memoryFilePath,
+    text: z.string(),
+    accessCount: z.number().int().nonnegative(),
+  })),
+});
+export type ConsolidationResult = z.infer<typeof consolidationResult>;
+
+

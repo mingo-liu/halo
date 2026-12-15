@@ -19,7 +19,7 @@ import { modelUpdate } from '../../../packages/contracts/model.ts';
 import { executionModel } from '../../../packages/contracts/providers.ts';
 import { MailDrafts } from './mail-drafts.ts';
 import type { MailSender } from './mail-drafts.ts';
-import { MemoryStore, migrateMemoryPhase1, migrateMemoryPhase2, normalizedMemoryHash } from './memory-store.ts';
+import { MemoryStore, migrateMemoryPhase1, migrateMemoryPhase2, migrateMemoryPhase3, normalizedMemoryHash } from './memory-store.ts';
 import { ConnectorStore } from './connectors-store.ts';
 import type { StoredGitHubConnection, StoredGoogleConnection } from './connectors-store.ts';
 import type { MailContent } from '../../../packages/contracts/mail.ts';
@@ -281,6 +281,9 @@ const migrations: readonly ((db: DatabaseSync) => void)[] = [
   },
   (db) => {
     migrateMemoryPhase2(db);
+  },
+  (db) => {
+    migrateMemoryPhase3(db);
   },
 ];
 

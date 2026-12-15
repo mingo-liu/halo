@@ -23,7 +23,7 @@ import { googleCallbackPath } from './connectors/google/google-oauth.ts';
 import { mailDecision, mailDraft, mailEdit } from '../../packages/contracts/mail.ts';
 import { recoverWorkspace } from './storage/data-files.ts';
 import { registerDataRoutes } from './storage/data-routes.ts';
-import { memorySettingsUpdate, topicSlug, workspaceFileName, workspaceFileUpdate } from '../../packages/contracts/workspace.ts';
+import { memorySettingsUpdate, topicSlug, uncertainBatchResolution, workspaceFileName, workspaceFileUpdate } from '../../packages/contracts/workspace.ts';
 import { contentHash, MemoryMutationService, readMemoryFileState, readWorkspaceFile, replaceWorkspaceFile, topicFilePath, workspaceDirectory } from './agent/workspace-memory.ts';
 import { modelUpdate } from '../../packages/contracts/model.ts';
 import { githubCallbackPath } from './connectors/github/github-oauth.ts';
@@ -241,6 +241,19 @@ export async function createServer(config: Config, options: { logger?: boolean; 
       if (error instanceof HttpError) throw error;
       throw new HttpError(409, error instanceof Error ? error.message : '无法重试该提炼任务。');
     }
+  });
+  server.post('/api/memory/consolidate', async () => runtime.consolidateMemory(true));
+  server.get('/api/memory/uncertain', async () => memoryService().listUncertainBatches());
+  server.post('/api/memory/uncertain/:id/resolve', async (request) => {
+    const { id: batchId } = routeId.parse(request.params);
+    const { decision } = uncertainBatchResolution.parse(request.body);
+    return memoryService().resolveUncertainBatch(batchId, decision);
+  });
+  server.post('/api/memory/entries/:id/pin', async (request) => {
+    const { id: entryId } = z.object({ id: z.string().min(1).max(120) }).parse(request.params);
+    const { pinned } = z.object({ pinned: z.boolean() }).strict().parse(request.body);
+    if (!store.memory.setEntryPinned(entryId, pinned)) throw new HttpError(404, '找不到这条记忆元数据。');
+    return empty;
   });
 
   server.get('/api/threads', async () => store.listThreads());

@@ -23,6 +23,7 @@ import type {
   MemorySearchResult,
   TopicSlug,
   TopicSummary,
+  UncertainBatchSummary,
   WorkspaceFileName,
 } from '../../../packages/contracts/workspace.ts';
 
@@ -369,6 +370,24 @@ function block(id: string, text: string): string {
     throw new HttpError(400, 'Memory text contains reserved Markdown markers.');
   }
   return `<!-- halo-memory:${id} updated:${new Date().toISOString()} -->\n${text}\n<!-- /halo-memory -->`;
+}
+
+export function renderManagedBlock(id: string, text: string): string {
+  return block(id, text);
+}
+
+/**
+ * Authority ranking used by consolidation:
+ * 5: Explicit user correction
+ * 4: Manual file edit or explicit confirmed tool write
+ * 3: Repeated stable expression across multiple independent runs (>= 2)
+ * 2: Single background auto_distill entry
+ */
+export function authorityRank(meta: Pick<MemoryEntryMeta, 'origin' | 'explicitCorrection'>, distinctEvidenceRuns: number): number {
+  if (meta.explicitCorrection) return 5;
+  if (meta.origin === 'manual' || meta.origin === 'explicit_tool') return 4;
+  if (distinctEvidenceRuns >= 2) return 3;
+  return 2;
 }
 
 function toMetaSnapshot(meta: MemoryEntryMeta): EntryMetaSnapshot {
@@ -817,8 +836,8 @@ export class MemoryMutationService {
       if (parsedChange.action === 'forget_memory') {
         throw new HttpError(403, 'Background distillation is not allowed to delete memory entries.');
       }
-      if (existing && (!existing.managed || !existingMeta || existingMeta.origin !== 'auto_distill')) {
-        throw new HttpError(403, 'Background distillation cannot overwrite manual or user-confirmed memories.');
+      if (existing && (!existing.managed || !existingMeta || existingMeta.origin !== 'auto_distill' || existingMeta.pinned || existingMeta.explicitCorrection)) {
+        throw new HttpError(403, 'Background distillation cannot overwrite manual, pinned, or user-confirmed memories.');
       }
     }
 
@@ -931,11 +950,195 @@ export class MemoryMutationService {
     try {
       writeFileAtomically(this.directory, filePath, after, version, true);
       this.#finalizeBatch(batchId, plan, input.source);
+      if (input.source === 'auto_distill') this.store.memory.incrementAutoWrites(1);
       return { result: resultPayload, entryId: id, filePath, version: afterHash, batchId, noop: false };
     } catch (error) {
       this.#recoverBatch(batchId);
       throw error;
     }
+  }
+
+  applyMultiFileBatch(input: {
+    operationKey: string;
+    source: 'consolidation' | 'revert';
+    summary: string;
+    /** Ordered list of file writes: for moves, put destination file BEFORE source file so an interruption never loses data. */
+    files: {
+      filePath: MemoryFilePath;
+      expectedVersion: string;
+      afterExists: boolean;
+      afterContent: string;
+      beforeMetadata: MemoryEntryMeta[];
+      afterMetadata: MemoryEntryMeta[];
+      action: 'consolidate' | 'revert';
+    }[];
+  }): { batchId: string; versions: Record<string, string> } {
+    if (!input.files.length) throw new HttpError(400, 'Multi-file batch requires at least one file.');
+    const { quarantined } = this.syncIndex();
+    const existingBatch = this.store.memory.getBatchByKey(input.operationKey);
+    if (existingBatch) {
+      if (existingBatch.state === 'completed') {
+        const rows = this.store.memory.getBatchFiles(existingBatch.id);
+        return {
+          batchId: existingBatch.id,
+          versions: Object.fromEntries(rows.map((row) => [row.filePath, row.afterHash])),
+        };
+      }
+      if (existingBatch.state === 'pending' && this.#recoverBatch(existingBatch.id)) {
+        return this.applyMultiFileBatch(input);
+      }
+      throw new HttpError(409, 'Previous multi-file memory batch has an uncertain outcome.');
+    }
+
+    // Preflight all files before persisting journal or performing any disk write.
+    const verifiedFiles: {
+      filePath: MemoryFilePath;
+      beforeExists: boolean;
+      afterExists: boolean;
+      beforeHash: string;
+      afterHash: string;
+      beforeContent: string;
+      afterContent: string;
+      beforeMetadata: EntryMetaSnapshot[];
+      afterMetadata: EntryMetaSnapshot[];
+      action: 'consolidate' | 'revert';
+    }[] = [];
+
+    for (const file of input.files) {
+      if (quarantined.has(file.filePath)) {
+        throw new HttpError(409, `${file.filePath} 处于隔离状态，无法参与跨文件整理。`);
+      }
+      if (file.afterExists && Buffer.byteLength(file.afterContent) > MEMORY_FILE_LIMIT) {
+        throw new HttpError(413, `${file.filePath} 超过 32 KiB 容量上限。`);
+      }
+      const state = readMemoryFileState(this.directory, file.filePath);
+      if (state.hash !== file.expectedVersion) {
+        throw new HttpError(409, `${file.filePath} 已发生变化，请重新读取后再整理。`);
+      }
+      if (file.afterExists) {
+        // Validate Markdown markers before writing.
+        memoryEntries(file.afterContent, file.filePath, contentHash(file.afterContent));
+      }
+      verifiedFiles.push({
+        filePath: file.filePath,
+        beforeExists: state.exists,
+        afterExists: file.afterExists,
+        beforeHash: state.hash,
+        afterHash: contentHash(file.afterExists ? file.afterContent : ''),
+        beforeContent: state.content,
+        afterContent: file.afterExists ? file.afterContent : '',
+        beforeMetadata: file.beforeMetadata.map(toMetaSnapshot),
+        afterMetadata: file.afterMetadata.map(toMetaSnapshot),
+        action: file.action,
+      });
+    }
+
+    const batchId = randomUUID();
+    const now = Date.now();
+    const plan: z.infer<typeof batchPlanSchema> = {
+      kind: input.source === 'consolidation' ? 'consolidate' : 'revert',
+      runId: null,
+      threadId: null,
+      summary: input.summary,
+      revisions: verifiedFiles.map((file) => ({
+        id: randomUUID(),
+        filePath: file.filePath,
+        entryId: null,
+        action: file.action,
+        beforeEntryText: null,
+        afterEntryText: null,
+        beforeMetadata: file.beforeMetadata,
+        afterMetadata: file.afterMetadata,
+      })),
+    };
+
+    this.store.memory.createPendingBatch({
+      id: batchId,
+      operationKey: input.operationKey,
+      plan: JSON.stringify(plan),
+      source: input.source,
+      files: verifiedFiles.map((file) => ({
+        filePath: file.filePath,
+        beforeExists: file.beforeExists,
+        afterExists: file.afterExists,
+        beforeHash: file.beforeHash,
+        afterHash: file.afterHash,
+        beforeContent: file.beforeContent,
+        afterContent: file.afterContent,
+      })),
+      now,
+    });
+
+    try {
+      for (const file of verifiedFiles) {
+        writeFileAtomically(this.directory, file.filePath, file.afterContent, file.beforeHash, file.afterExists);
+      }
+      this.#finalizeBatch(batchId, plan, input.source);
+      return {
+        batchId,
+        versions: Object.fromEntries(verifiedFiles.map((file) => [file.filePath, file.afterHash])),
+      };
+    } catch (error) {
+      this.#recoverBatch(batchId);
+      throw error;
+    }
+  }
+
+  listUncertainBatches(): UncertainBatchSummary[] {
+    this.recover();
+    return this.store.memory.uncertainBatches().map((batch) => {
+      const files = this.store.memory.getBatchFiles(batch.id).map((file) => {
+        const path = memoryFilePath.parse(file.filePath);
+        let currentExists = false;
+        let currentHash: string | null = null;
+        try {
+          const state = readMemoryFileState(this.directory, path);
+          currentExists = state.exists;
+          currentHash = state.hash;
+        } catch {
+          currentHash = null;
+        }
+        return {
+          filePath: path,
+          beforeExists: file.beforeExists,
+          afterExists: file.afterExists,
+          beforeHash: file.beforeHash,
+          afterHash: file.afterHash,
+          currentExists,
+          currentHash,
+          beforeContent: file.beforeContent,
+          afterContent: file.afterContent,
+        };
+      });
+      return { id: batch.id, source: batch.source, createdAt: batch.createdAt, files };
+    });
+  }
+
+  resolveUncertainBatch(batchId: string, decision: 'accept_current' | 'restore_before'): { batchId: string; resolved: boolean } {
+    this.recover();
+    const batch = required(this.store.memory.getBatch(batchId), '找不到这个不确定记忆批次。');
+    if (batch.state !== 'uncertain') {
+      throw new HttpError(409, '该记忆批次已处理。');
+    }
+    const files = this.store.memory.getBatchFiles(batchId);
+    const now = Date.now();
+    if (decision === 'restore_before') {
+      // Preflight every file can be read safely before restoring.
+      const states = files.map((file) => {
+        const path = memoryFilePath.parse(file.filePath);
+        return { file, path, current: readMemoryFileState(this.directory, path) };
+      });
+      for (const { file, path, current } of states) {
+        if (current.exists !== file.beforeExists || current.hash !== file.beforeHash) {
+          writeFileAtomically(this.directory, path, file.beforeContent, current.hash, file.beforeExists);
+        }
+      }
+      this.store.memory.setBatchState(batchId, 'failed', now);
+    } else {
+      this.store.memory.setBatchState(batchId, 'completed', now);
+    }
+    this.syncIndex();
+    return { batchId, resolved: true };
   }
 
   replaceMemoryFileFromUi(input: { filePath: MemoryFilePath; content: string; version: string; afterExists?: boolean }): {

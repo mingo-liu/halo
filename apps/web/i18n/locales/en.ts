@@ -726,4 +726,10 @@ export const english: Readonly<Record<string, string>> = {
   "已更新记忆": "Memory updated",
   "查看": "View",
   "关闭提示": "Dismiss notice",
+  "立即整理记忆": "Consolidate memory now",
+  "整理完成：下沉 {moved} 条细节，合并 {merged} 条重复。": "Consolidation complete: archived {moved} detail entries and merged {merged} duplicates.",
+  "当前无需自动整理。": "No consolidation needed right now.",
+  "检测到未确认的记忆写入批次，请核对后选择处理方式：": "Uncertain memory write batches detected. Inspect and choose how to resolve:",
+  "保留当前文件": "Keep current files",
+  "恢复写入前": "Restore before write",
 };

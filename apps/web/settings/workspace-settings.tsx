@@ -3,6 +3,7 @@ import { Maximize2, Minimize2, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import type { Ref } from 'react';
 import { z } from 'zod';
 import {
+  consolidationResult,
   MEMORY_FILE_LIMIT,
   memoryDistillJobSummary,
   memoryRevision,
@@ -10,10 +11,11 @@ import {
   memoryTopicFile,
   topicSlug,
   topicSummary,
+  uncertainBatchSummary,
   workspaceFile,
   workspaceFileLimits,
 } from '../../../packages/contracts/workspace.ts';
-import type { MemoryDistillJobSummary, MemoryRevision, MemorySettings, MemoryTopicFile, TopicSlug, TopicSummary, WorkspaceFile, WorkspaceFileName } from '../../../packages/contracts/workspace.ts';
+import type { ConsolidationResult, MemoryDistillJobSummary, MemoryRevision, MemorySettings, MemoryTopicFile, TopicSlug, TopicSummary, UncertainBatchSummary, WorkspaceFile, WorkspaceFileName } from '../../../packages/contracts/workspace.ts';
 import { api, ApiError, errorMessage } from '../shared/api.ts';
 import { t } from '../i18n/index.ts';
 import { dateText, Notice } from '../shared/ui.tsx';
@@ -283,6 +285,8 @@ function AutoDistillPanel({ hidden, refreshSignal, onChanged }: {
   const id = useId();
   const [settings, setSettings] = useState<MemorySettings>();
   const [jobs, setJobs] = useState<MemoryDistillJobSummary[]>([]);
+  const [uncertain, setUncertain] = useState<UncertainBatchSummary[]>([]);
+  const [consolidateInfo, setConsolidateInfo] = useState<ConsolidationResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -291,9 +295,11 @@ function AutoDistillPanel({ hidden, refreshSignal, onChanged }: {
     void Promise.all([
       api('/memory/settings', memorySettings, { signal: controller.signal }),
       api('/memory/distill/jobs', memoryDistillJobSummary.array(), { signal: controller.signal }),
-    ]).then(([nextSettings, nextJobs]) => {
+      api('/memory/uncertain', uncertainBatchSummary.array(), { signal: controller.signal }),
+    ]).then(([nextSettings, nextJobs, nextUncertain]) => {
       setSettings(nextSettings);
       setJobs(nextJobs);
+      setUncertain(nextUncertain);
       setError('');
     }).catch((cause: unknown) => {
       if (!controller.signal.aborted) setError(errorMessage(cause));
@@ -322,6 +328,30 @@ function AutoDistillPanel({ hidden, refreshSignal, onChanged }: {
     finally { setBusy(false); }
   }
 
+  async function runConsolidation() {
+    if (busy) return;
+    setBusy(true); setError('');
+    try {
+      const res = await api('/memory/consolidate', consolidationResult, { method: 'POST' });
+      setConsolidateInfo(res);
+      onChanged();
+    } catch (cause) { setError(errorMessage(cause)); }
+    finally { setBusy(false); }
+  }
+
+  async function resolveUncertain(batchId: string, decision: 'accept_current' | 'restore_before') {
+    if (busy) return;
+    setBusy(true); setError('');
+    try {
+      await api(`/memory/uncertain/${batchId}/resolve`, z.object({ batchId: z.string(), resolved: z.boolean() }), {
+        method: 'POST',
+        body: { decision },
+      });
+      onChanged();
+    } catch (cause) { setError(errorMessage(cause)); }
+    finally { setBusy(false); }
+  }
+
   const parked = jobs.filter((job) => job.state === 'parked');
 
   return <section className="memory-distill-panel" hidden={hidden} aria-labelledby={`${id}-heading`}>
@@ -342,6 +372,27 @@ function AutoDistillPanel({ hidden, refreshSignal, onChanged }: {
         />
       </label>
     </div>
+    <div className="settings-actions">
+      <button type="button" className="button subtle" disabled={busy} onClick={() => void runConsolidation()}>{t('立即整理记忆')}</button>
+    </div>
+    {consolidateInfo && <p className="muted" role="status">
+      {consolidateInfo.movedCount > 0 || consolidateInfo.mergedCount > 0
+        ? t('整理完成：下沉 {moved} 条细节，合并 {merged} 条重复。', { moved: consolidateInfo.movedCount, merged: consolidateInfo.mergedCount })
+        : t('当前无需自动整理。')}
+    </p>}
+    {uncertain.length > 0 && <div className="memory-parked-jobs">
+      <p className="muted">{t('检测到未确认的记忆写入批次，请核对后选择处理方式：')}</p>
+      <ul className="memory-revisions-list">{uncertain.map((batch) => <li key={batch.id} className="memory-revision-item">
+        <div>
+          <strong>{batch.files.map((file) => file.filePath).join(', ')}</strong>
+          <small className="muted">{dateText(batch.createdAt)}</small>
+        </div>
+        <div className="memory-toast-actions">
+          <button type="button" className="button subtle" disabled={busy} onClick={() => void resolveUncertain(batch.id, 'accept_current')}>{t('保留当前文件')}</button>
+          <button type="button" className="button subtle" disabled={busy} onClick={() => void resolveUncertain(batch.id, 'restore_before')}>{t('恢复写入前')}</button>
+        </div>
+      </li>)}</ul>
+    </div>}
     {parked.length > 0 && <div className="memory-parked-jobs">
       <p className="muted">{t('以下后台记忆提炼任务已暂停，可核查后重试：')}</p>
       <ul className="memory-revisions-list">{parked.map((job) => <li key={job.id} className="memory-revision-item">
@@ -372,7 +423,10 @@ export function WorkspaceSettings({ ref, onUnsavedChange, expandedFile, onExpand
   } }));
   return <section className="settings-section" aria-label={t('人格与记忆')}>
     <p className="settings-stats" hidden={expandedFile !== null}>{t('关闭设置时自动保存，下一项适用任务生效。正在执行的任务继续使用原快照。')}</p>
-    <AutoDistillPanel hidden={expandedFile !== null} refreshSignal={refreshSignal} onChanged={notifyChanged} />
+    <AutoDistillPanel hidden={expandedFile !== null} refreshSignal={refreshSignal} onChanged={() => {
+      memory.current?.reload();
+      notifyChanged();
+    }} />
     {(['SOUL.md', 'MEMORY.md'] satisfies WorkspaceFileName[]).map((name) => <FileEditor key={name} ref={name === 'SOUL.md' ? soul : memory} name={name} onUnsavedChange={onUnsavedChange}
       expanded={expandedFile === name} hidden={expandedFile !== null && expandedFile !== name}
       onToggleExpanded={() => onExpandedChange(expandedFile === name ? null : name)}

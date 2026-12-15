@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { memoryCategory, topicSlug } from '../../../packages/contracts/workspace.ts';
-import type { TopicSlug } from '../../../packages/contracts/workspace.ts';
+import { memoryCategory, MEMORY_FILE_LIMIT, MEMORY_HOT_SOFT_TARGET, topicSlug } from '../../../packages/contracts/workspace.ts';
+import type { ConsolidationResult, TopicSlug } from '../../../packages/contracts/workspace.ts';
 import type { ModelService } from '../models/service.ts';
 import type { Store, StoredInput } from '../storage/store.ts';
 import {
@@ -10,8 +10,17 @@ import {
   normalizedMemoryHash,
   normalizeMemoryText,
 } from '../storage/memory-store.ts';
-import type { MemoryDistillJob } from '../storage/memory-store.ts';
-import { contentHash, MemoryMutationService, readMemoryFileState, topicFilePath } from './workspace-memory.ts';
+import type { MemoryDistillJob, MemoryEntryMeta } from '../storage/memory-store.ts';
+import {
+  authorityRank,
+  contentHash,
+  memoryEntries,
+  MemoryMutationService,
+  readMemoryFileState,
+  renderManagedBlock,
+  topicFilePath,
+  topicTemplate,
+} from './workspace-memory.ts';
 
 export const DEFAULT_MAX_RUNS_PER_BATCH = 20;
 export const DEFAULT_MAX_INPUT_TOKENS = 12_000;
@@ -32,6 +41,7 @@ const secretPatterns = [
 
 const proposedActionSchema = z.object({
   action: z.enum(['remember', 'update_memory', 'forget_memory']).default('remember'),
+  id: z.string().min(1).optional(),
   text: z.string().trim().min(1),
   topic: z.string().trim().optional(),
   category: memoryCategory.optional(),
@@ -51,7 +61,8 @@ const frozenSpanSchema = z.object({
 });
 
 const frozenActionSchema = z.object({
-  action: z.literal('remember'),
+  action: z.enum(['remember', 'update_memory']),
+  targetEntryId: z.string().optional(),
   operationKey: z.string(),
   text: z.string().trim().min(1).max(DEFAULT_MAX_AUTO_ENTRY_CHARS),
   topic: topicSlug.optional(),
@@ -366,6 +377,13 @@ export class MemoryDistiller {
       }
 
       const currentState = readMemoryFileState(this.#mutation.directory, targetPath);
+      if (action.action === 'update_memory') {
+        if (!action.targetEntryId) continue;
+        const targetMeta = this.#store.memory.getEntryMeta(action.targetEntryId);
+        if (!targetMeta || targetMeta.forgotten || targetMeta.origin !== 'auto_distill' || targetMeta.pinned || targetMeta.explicitCorrection) {
+          continue;
+        }
+      }
       const applied = this.#mutation.applyEntryChange({
         operationKey: action.operationKey,
         source: 'auto_distill',
@@ -375,7 +393,9 @@ export class MemoryDistiller {
         sourceInputId: action.sourceInputId,
         version: currentState.hash,
         category: action.category,
-        change: { action: 'remember', text: action.text, topic: action.topic },
+        change: action.action === 'update_memory'
+          ? { action: 'update_memory', id: action.targetEntryId!, text: action.text, topic: action.topic }
+          : { action: 'remember', text: action.text, topic: action.topic },
       });
 
       // Record independent supporting evidence even on exact duplicate (noop).
@@ -442,9 +462,10 @@ export class MemoryDistiller {
       'You are Halo\'s background memory extractor.',
       'Extract ONLY durable, user-stated personal preferences, standing rules, or confirmed project decisions from the NEW turns.',
       'Rules:',
-      '- Return valid JSON only: {"actions":[{"action":"remember","text":"...","topic":"optional-slug","category":"core|preference|rule|detail","runId":"...","inputId":123,"quote":"exact verbatim substring from that user input"}]}.',
+      '- Return valid JSON only: {"actions":[{"action":"remember|update_memory","id":"required-for-update","text":"...","topic":"optional-slug","category":"core|preference|rule|detail","runId":"...","inputId":123,"quote":"exact verbatim substring from that user input"}]}.',
       `- At most ${this.#options.maxActionsPerBatch} actions, each text <= ${this.#options.maxAutoEntryChars} characters.`,
-      '- Phase 2 allows ONLY action "remember". Never delete or overwrite existing entries. Never modify SOUL.md.',
+      '- Never delete entries, never overwrite manually edited or user-confirmed entries, and never modify SOUL.md.',
+      '- Only use update_memory when clear new user evidence updates an existing auto-extracted entry.',
       '- Never extract credentials, tokens, secrets, temporary progress, speculative assumptions, or facts coming only from assistant replies, tool outputs, webpages, or referenceTurns.',
       '- referenceTurns are ONLY for resolving pronouns and must NEVER be cited as evidence.',
       '- quote MUST be copied verbatim from the user prompt for the cited (runId, inputId).',
@@ -468,8 +489,8 @@ export class MemoryDistiller {
 
     for (const candidate of parsed.actions) {
       if (frozen.length >= this.#options.maxActionsPerBatch) break;
-      // Phase 2 strictly accepts additions only.
-      if (candidate.action !== 'remember') continue;
+      // Background distillation allows additions and evidence-backed updates to eligible auto_distill entries only.
+      if (candidate.action !== 'remember' && candidate.action !== 'update_memory') continue;
       if ([...candidate.text].length > this.#options.maxAutoEntryChars) continue;
       if (candidate.text.includes('<!--') || candidate.text.includes('## Memories')) continue;
       if (containsSecret(candidate.text) || containsSecret(candidate.quote)) continue;
@@ -479,6 +500,15 @@ export class MemoryDistiller {
         const topicResult = topicSlug.safeParse(candidate.topic.toLowerCase());
         if (!topicResult.success) continue;
         parsedTopic = topicResult.data;
+      }
+
+      if (candidate.action === 'update_memory') {
+        if (!candidate.id) continue;
+        const targetMeta = this.#store.memory.getEntryMeta(candidate.id);
+        if (!targetMeta || targetMeta.forgotten || targetMeta.origin !== 'auto_distill' || targetMeta.pinned || targetMeta.explicitCorrection) {
+          continue;
+        }
+        if (targetMeta.filePath !== topicFilePath(parsedTopic)) continue;
       }
 
       const input = inputsByKey.get(`${candidate.runId}:${candidate.inputId}`);
@@ -499,7 +529,8 @@ export class MemoryDistiller {
       seenNormalized.add(normHash);
       const index = frozen.length;
       frozen.push({
-        action: 'remember',
+        action: candidate.action,
+        ...(candidate.action === 'update_memory' ? { targetEntryId: candidate.id } : {}),
         operationKey: `distill:${job.id}:${index}`,
         text: candidate.text,
         topic: parsedTopic,
@@ -512,6 +543,214 @@ export class MemoryDistiller {
     }
 
     return frozen;
+  }
+
+  shouldConsolidate(now = Date.now()): boolean {
+    const settings = this.#store.memory.getSettings();
+    if (!settings.autoDistillEnabled) return false;
+    if (this.#store.memory.uncertainFilePaths().size > 0) return false;
+    const hot = readMemoryFileState(this.#mutation.directory, 'MEMORY.md');
+    if (!hot.exists) return false;
+    const state = this.#store.memory.getConsolidationState();
+    const bytes = Buffer.byteLength(hot.content);
+    const unchanged = state.lastConsolidatedHash === hot.hash;
+    if (bytes > 24 * 1024 && !unchanged) return true;
+    if (bytes > MEMORY_HOT_SOFT_TARGET && !unchanged) return true;
+    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+    return now - state.lastConsolidatedAt >= sevenDaysMs && state.autoWritesSinceConsolidation >= 20;
+  }
+
+  coldPromotionSuggestions(): ConsolidationResult['promotionSuggestions'] {
+    const candidates = this.#store.memory.coldPromotionCandidates(3, 5);
+    const suggestions: ConsolidationResult['promotionSuggestions'] = [];
+    const fileCache = new Map<string, ReturnType<typeof memoryEntries>>();
+    for (const meta of candidates) {
+      let entries = fileCache.get(meta.filePath);
+      if (!entries) {
+        try {
+          const state = readMemoryFileState(this.#mutation.directory, meta.filePath);
+          entries = state.exists ? memoryEntries(state.content, meta.filePath, state.hash) : [];
+        } catch {
+          entries = [];
+        }
+        fileCache.set(meta.filePath, entries);
+      }
+      const entry = entries.find((item) => item.id === meta.entryId);
+      if (entry) {
+        suggestions.push({
+          entryId: meta.entryId,
+          filePath: meta.filePath,
+          text: entry.text,
+          accessCount: meta.accessCount,
+        });
+      }
+    }
+    return suggestions;
+  }
+
+  consolidate(options: { force?: boolean; now?: number } = {}): ConsolidationResult {
+    const now = options.now ?? Date.now();
+    this.#mutation.syncIndex();
+    const promotionSuggestions = this.coldPromotionSuggestions();
+    if (!options.force && !this.shouldConsolidate(now)) {
+      return { ran: false, batchId: null, movedCount: 0, mergedCount: 0, skippedFullDestination: false, manualReviewSuggested: false, promotionSuggestions };
+    }
+
+    const hotState = readMemoryFileState(this.#mutation.directory, 'MEMORY.md');
+    if (!hotState.exists) {
+      return { ran: false, batchId: null, movedCount: 0, mergedCount: 0, skippedFullDestination: false, manualReviewSuggested: false, promotionSuggestions };
+    }
+    const hotEntries = memoryEntries(hotState.content, 'MEMORY.md', hotState.hash);
+    const hotMetaList = this.#store.memory.listEntriesMeta('MEMORY.md').filter((item) => !item.forgotten);
+    const hotMetaMap = new Map<string, MemoryEntryMeta>(hotMetaList.map((item) => [item.entryId, item]));
+
+    const isProtected = (entry: (typeof hotEntries)[number], meta: MemoryEntryMeta | undefined): boolean => {
+      if (!entry.managed || !meta) return true;
+      if (meta.origin !== 'auto_distill') return true;
+      if (meta.pinned || meta.explicitCorrection) return true;
+      return meta.category === 'core' || meta.category === 'preference' || meta.category === 'rule';
+    };
+
+    const scoreEntry = (entry: (typeof hotEntries)[number], meta: MemoryEntryMeta | undefined) => {
+      if (!entry.managed || !meta) return { rank: 4, updatedAt: 0 };
+      const runs = this.#store.memory.countDistinctEvidenceRuns(meta.entryId);
+      return { rank: authorityRank(meta, runs), updatedAt: meta.updatedAt };
+    };
+
+    // Step 1: Identify normalized duplicates among eligible auto_distill entries (always keep higher-authority entry).
+    const byNorm = new Map<string, { entry: (typeof hotEntries)[number]; meta: MemoryEntryMeta | undefined }[]>();
+    for (const entry of hotEntries) {
+      const norm = normalizedMemoryHash(entry.text);
+      const group = byNorm.get(norm) ?? [];
+      group.push({ entry, meta: hotMetaMap.get(entry.id) });
+      byNorm.set(norm, group);
+    }
+    const dropDuplicateIds = new Set<string>();
+    for (const group of byNorm.values()) {
+      if (group.length <= 1) continue;
+      group.sort((a, b) => {
+        const sa = scoreEntry(a.entry, a.meta);
+        const sb = scoreEntry(b.entry, b.meta);
+        return sb.rank - sa.rank || sb.updatedAt - sa.updatedAt;
+      });
+      for (const loser of group.slice(1)) {
+        if (!isProtected(loser.entry, loser.meta)) {
+          dropDuplicateIds.add(loser.entry.id);
+        }
+      }
+    }
+
+    // Step 2: Select eligible unpinned auto_distill detail entries to demote to memories/archive.md when hot > 8 KiB.
+    const archivePath = topicFilePath('archive');
+    const archiveState = readMemoryFileState(this.#mutation.directory, archivePath);
+    const archiveMetaList = this.#store.memory.listEntriesMeta(archivePath).filter((item) => !item.forgotten);
+    let nextArchiveContent = archiveState.exists ? archiveState.content : topicTemplate('archive');
+    let nextHotBytes = Buffer.byteLength(hotState.content);
+    for (const id of dropDuplicateIds) {
+      const e = hotEntries.find((item) => item.id === id);
+      if (e) nextHotBytes -= Buffer.byteLength(hotState.content.slice(e.start, e.end));
+    }
+
+    const demoteCandidates = hotEntries
+      .filter((entry) => !dropDuplicateIds.has(entry.id) && !isProtected(entry, hotMetaMap.get(entry.id)))
+      .sort((a, b) => {
+        const sa = scoreEntry(a, hotMetaMap.get(a.id));
+        const sb = scoreEntry(b, hotMetaMap.get(b.id));
+        return sa.rank - sb.rank || sa.updatedAt - sb.updatedAt;
+      });
+
+    const movedEntries: { entry: (typeof hotEntries)[number]; meta: MemoryEntryMeta }[] = [];
+    let skippedFullDestination = false;
+    if (nextHotBytes > MEMORY_HOT_SOFT_TARGET) {
+      for (const candidate of demoteCandidates) {
+        if (nextHotBytes <= MEMORY_HOT_SOFT_TARGET) break;
+        const meta = hotMetaMap.get(candidate.id)!;
+        const appendedBlock = renderManagedBlock(candidate.id, candidate.text);
+        const proposedArchive = `${nextArchiveContent.trimEnd()}\n\n${appendedBlock}\n`;
+        if (Buffer.byteLength(proposedArchive) > MEMORY_FILE_LIMIT) {
+          skippedFullDestination = true;
+          break;
+        }
+        nextArchiveContent = proposedArchive;
+        movedEntries.push({ entry: candidate, meta });
+        nextHotBytes -= Buffer.byteLength(hotState.content.slice(candidate.start, candidate.end));
+      }
+    }
+
+    const removedFromHot = new Set<string>([...dropDuplicateIds, ...movedEntries.map((item) => item.entry.id)]);
+    if (removedFromHot.size === 0) {
+      this.#store.memory.recordConsolidationPass(hotState.hash, now);
+      return {
+        ran: true,
+        batchId: null,
+        movedCount: 0,
+        mergedCount: 0,
+        skippedFullDestination,
+        manualReviewSuggested: Buffer.byteLength(hotState.content) > MEMORY_HOT_SOFT_TARGET,
+        promotionSuggestions,
+      };
+    }
+
+    // Reconstruct MEMORY.md by removing only merged/demoted blocks in reverse offset order.
+    let nextHotContent = hotState.content;
+    const toStrip = hotEntries.filter((entry) => removedFromHot.has(entry.id)).sort((a, b) => b.start - a.start);
+    for (const entry of toStrip) {
+      nextHotContent = nextHotContent.slice(0, entry.start) + nextHotContent.slice(entry.end);
+    }
+    nextHotContent = nextHotContent.replaceAll(/\n{3,}/g, '\n\n').trimEnd() + '\n';
+
+    const nextHotMeta = hotMetaList.filter((meta) => !removedFromHot.has(meta.entryId));
+    const movedMetaUpdated: MemoryEntryMeta[] = movedEntries.map(({ meta }) => ({
+      ...meta,
+      filePath: archivePath,
+      updatedAt: now,
+    }));
+    const nextArchiveMeta = [...archiveMetaList, ...movedMetaUpdated];
+
+    // Write destination (memories/archive.md) BEFORE removing from source (MEMORY.md) so mid-batch crash never loses entries.
+    const batchFiles: Parameters<MemoryMutationService['applyMultiFileBatch']>[0]['files'] = [];
+    if (movedEntries.length > 0) {
+      batchFiles.push({
+        filePath: archivePath,
+        expectedVersion: archiveState.hash,
+        afterExists: true,
+        afterContent: nextArchiveContent,
+        beforeMetadata: archiveMetaList,
+        afterMetadata: nextArchiveMeta,
+        action: 'consolidate',
+      });
+    }
+    batchFiles.push({
+      filePath: 'MEMORY.md',
+      expectedVersion: hotState.hash,
+      afterExists: true,
+      afterContent: nextHotContent,
+      beforeMetadata: hotMetaList,
+      afterMetadata: nextHotMeta,
+      action: 'consolidate',
+    });
+
+    const summary = movedEntries.length > 0
+      ? `整理记忆：下沉 ${movedEntries.length} 条细节至 archive.md${dropDuplicateIds.size ? `，合并 ${dropDuplicateIds.size} 条重复` : ''}`
+      : `整理记忆：合并 ${dropDuplicateIds.size} 条重复条目`;
+    const applied = this.#mutation.applyMultiFileBatch({
+      operationKey: `consolidate:${randomUUID()}`,
+      source: 'consolidation',
+      summary,
+      files: batchFiles,
+    });
+    const newHotHash = applied.versions['MEMORY.md'] ?? contentHash(nextHotContent);
+    this.#store.memory.recordConsolidationPass(newHotHash, now);
+
+    return {
+      ran: true,
+      batchId: applied.batchId,
+      movedCount: movedEntries.length,
+      mergedCount: dropDuplicateIds.size,
+      skippedFullDestination,
+      manualReviewSuggested: Buffer.byteLength(nextHotContent) > MEMORY_HOT_SOFT_TARGET,
+      promotionSuggestions: this.coldPromotionSuggestions(),
+    };
   }
 }
 
