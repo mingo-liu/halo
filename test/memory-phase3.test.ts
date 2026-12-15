@@ -159,8 +159,16 @@ test('authority ranking, hot-to-cold demotion protecting pinned/zero-search hot 
   assert.ok(Buffer.byteLength(hotAfter) <= 8 * 1024);
   assert.match(archiveAfter, /Auto detail item #0/);
 
+  mutation.syncIndex();
+  for (const id of demotableIds) {
+    const meta = store.memory.getEntryMeta(id);
+    assert.equal(meta?.origin, 'auto_distill');
+    assert.equal(meta?.filePath, archiveAfter.includes(id) ? 'memories/archive.md' : 'MEMORY.md');
+  }
+
   // Full batch undo reverts BOTH MEMORY.md and memories/archive.md atomically
   mutation.revertBatch(result.batchId!);
+  for (const id of demotableIds) assert.equal(store.memory.getEntryMeta(id)?.filePath, 'MEMORY.md');
   assert.match(readWorkspaceFile(dir, 'MEMORY.md'), /Auto detail item #0/);
   assert.equal(readWorkspaceFile(dir, 'memories/archive.md'), '');
 
