@@ -887,6 +887,23 @@ export class MemoryStore {
     });
   }
 
+  skipParkedDistillJob(jobId: string): boolean {
+    return this.#tx(() => {
+      const job = this.getDistillJob(jobId);
+      if (job?.state !== 'parked' || this.uncertainFilePaths().size ||
+        this.pendingBatches().length || this.getDistillQueueItem(job.threadId)?.generation !== job.generation) return false;
+      this.retryParkedDistillJob(jobId);
+      if (!this.completeDistillJob({ ...job, jobId, hasBudgetRemainder: true })) {
+        throw new Error('Cannot advance the memory extraction cursor.');
+      }
+      this.#db.prepare("UPDATE memory_distill_jobs SET state = 'cancelled', actions = NULL WHERE id = ?").run(jobId);
+      // Skipped content must not be used as reference context later.
+      this.#db.prepare('DELETE FROM memory_distill_events WHERE threadId = ? AND seq > ? AND seq <= ?')
+        .run(job.threadId, job.fromSeq, job.targetSeq);
+      return true;
+    });
+  }
+
   retryParkedDistillJob(jobId: string, now = Date.now()): MemoryDistillJob {
     return this.#tx(() => {
       const job = required(this.getDistillJob(jobId), '找不到这个记忆提炼任务。');

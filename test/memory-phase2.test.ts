@@ -238,6 +238,37 @@ test('disable or thread delete during inference prevents late writes; forged evi
   assert.equal(store.memory.isSpanSuppressed(chat2.id, run.id, input.id, 6, 18), false);
 });
 
+test('retry enforces the full request budget and skip preserves newer work', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'halo-budget-'));
+  initializeWorkspace(dir);
+  const store = new Store(join(dir, 'app.sqlite'));
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  store.memory.setAutoDistillEnabled(true);
+  const id = store.getMainThread().id;
+  finishManualRun(store, id, 'x'.repeat(5000));
+  let calls = 0;
+  const worker = new MemoryDistiller(dir, store, undefined, false, {
+    maxInputTokens: 2000,
+    readAssistantReply: async () => 'reply'.repeat(2000),
+    extractor: async ({ turns }) => {
+      calls++;
+      assert.equal(turns[0]?.assistantReply, undefined);
+      return '{"actions":[]}';
+    },
+  });
+  await worker.tick(Date.now() + 600_000);
+  const job = store.memory.getActiveDistillJob(id)!;
+  store.memory.retryParkedDistillJob(job.id);
+  await worker.tick(Date.now() + 600_000);
+  assert.equal(calls, 0);
+  assert.equal(store.memory.getDistillJob(job.id)?.state, 'parked');
+  finishManualRun(store, id, 'Use compact output.');
+  assert.ok(store.memory.skipParkedDistillJob(job.id));
+  await worker.tick(Date.now() + 600_000);
+  assert.equal(calls, 1);
+  assert.equal(store.memory.getDistillQueueItem(id), undefined);
+});
+
 test('bounded backlog, parked job retries, and HTTP settings/jobs endpoints', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'halo-mem-p2-http-'));
   const workspaceDir = join(dir, 'workspace');

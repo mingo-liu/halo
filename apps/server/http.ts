@@ -234,6 +234,11 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     return empty;
   });
   server.get('/api/memory/distill/jobs', async () => runtime.listDistillJobs());
+  server.post('/api/memory/distill/jobs/:id/skip', async (request) => {
+    const { id } = routeId.parse(request.params);
+    if (!store.memory.skipParkedDistillJob(id)) throw new HttpError(409, '任务状态已改变或有未处理的记忆写入。');
+    return { id };
+  });
   server.post('/api/memory/distill/jobs/:id/retry', async (request) => {
     const { id: jobId } = routeId.parse(request.params);
     try { return runtime.retryParkedDistillJob(jobId); }
