@@ -28,7 +28,7 @@ import { dispatchMail } from '../connectors/google/gmail-send.ts';
 import { hasSideEffect, replayPolicy, transientFailure } from './execution-policy.ts';
 import { SrtExecutionEnv } from './srt-execution-env.ts';
 import { defaultSandboxSettings, SandboxPolicy } from './sandbox-policy.ts';
-import { initializeWorkspace, isPrivateConversationRun, loadWorkspaceContext, MEMORY_TOOL_NAMES, memoryEntries, WorkspaceMemory, workspaceDirectory } from './workspace-memory.ts';
+import { initializeWorkspace, isPrivateConversationRun, loadWorkspaceContext, MEMORY_TOOL_NAMES, MemoryMutationService, memoryEntries, WorkspaceMemory, workspaceDirectory } from './workspace-memory.ts';
 import { MemoryDistiller } from './memory-distiller.ts';
 
 const context = BACKGROUND_CONTEXT;
@@ -321,8 +321,10 @@ export class AgentRuntime {
       this.#mailCycle ??= dispatchMail(this.#store.mail, this.#google).catch(this.#report).finally(() => { this.#mailCycle = undefined; });
     }
     void this.#distiller.tick();
-    if (!this.#store.activeRuns().length && this.#distiller.shouldConsolidate()) {
-      try { this.#distiller.consolidate(); } catch (error) { this.#report(error); }
+    try {
+      if (!this.#store.activeRuns().length && this.#distiller.shouldConsolidate()) this.#distiller.consolidate();
+    } catch (error) {
+      this.#report(error);
     }
     if (this.#cycle) return this.#cycle;
     this.#cycle = this.#pump().catch(this.#report).finally(() => { this.#cycle = undefined; });
@@ -606,7 +608,7 @@ export class AgentRuntime {
     const thinkingLevel = item.appliedRevision > 0 ? agent.thinkingLevel
       : selected === 'default' || selected === 'unavailable' ? 'off' : selected;
     const privateTask = isPrivateConversationRun(this.#store, item);
-    const workspace = child ? { soul: '', memory: '', version: '', warnings: [], topics: [] } : this.#store.workspaceSnapshot(item.id, () => loadWorkspaceContext(cwd, privateTask));
+    const workspace = child ? { soul: '', memory: '', version: '', warnings: [], topics: [] } : this.#store.workspaceSnapshot(item.id, () => loadWorkspaceContext(cwd, privateTask, new MemoryMutationService(cwd, this.#store)));
     let entries: ReturnType<typeof memoryEntries> = [];
     try { entries = memoryEntries(workspace.memory, 'MEMORY.md', workspace.version); }
     catch { workspace.warnings.push('MEMORY.md: duplicate or invalid entry metadata; repair the file before editing.'); }

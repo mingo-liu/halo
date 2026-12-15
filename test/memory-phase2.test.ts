@@ -97,6 +97,33 @@ test('opt-in default off, no historical backfill, concurrent arrivals never lost
   assert.ok(runA.run.id);
 });
 
+test('references exclude pre-consent and later batches and reset across opt-ins', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'halo-reference-'));
+  initializeWorkspace(dir);
+  const store = new Store(join(dir, 'app.sqlite'));
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const thread = store.getMainThread().id;
+  finishManualRun(store, thread, 'old');
+  store.memory.setAutoDistillEnabled(true);
+  const seen: string[][] = [];
+  const worker = new MemoryDistiller(dir, store, undefined, false, {
+    maxRunsPerBatch: 1,
+    extractor: async ({ referenceTurns }) => {
+      seen.push(referenceTurns.flatMap((turn) => turn.inputs.map((input) => input.prompt)));
+      return '{"actions":[]}';
+    },
+  });
+  for (const prompt of ['first', 'second']) finishManualRun(store, thread, prompt);
+  await worker.tick(Date.now() + 600_000);
+  store.memory.pruneRetention();
+  await worker.tick(Date.now() + 600_000);
+  store.memory.setAutoDistillEnabled(false);
+  store.memory.setAutoDistillEnabled(true);
+  finishManualRun(store, thread, 'third');
+  await worker.tick(Date.now() + 600_000);
+  assert.deepEqual(seen, [[], ['first'], []]);
+});
+
 test('mid-plan restart resumes without re-calling model and prevents duplicate writes', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'halo-mem-p2-resume-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -146,6 +173,7 @@ test('mid-plan restart resumes without re-calling model and prevents duplicate w
   const v0 = readWorkspaceFile(dir, 'MEMORY.md');
   const first = mutation.applyEntryChange({
     operationKey: frozen[0]!.operationKey,
+    evidence: frozen[0]!.spans.map((span) => ({ ...span, sourceThreadId: chat.id, sourceRunId: run.id, sourceInputId: input.id })),
     source: 'auto_distill',
     origin: 'auto_distill',
     runId: run.id,
@@ -154,6 +182,8 @@ test('mid-plan restart resumes without re-calling model and prevents duplicate w
     change: { action: 'remember', text: frozen[0]!.text },
   });
   assert.ok(first.entryId);
+  // A current journal includes its evidence in the same transaction as the entry.
+  assert.equal(store.memory.listEvidence(first.entryId).length, 1);
 
   let extractorCalls = 0;
   const distiller = new MemoryDistiller(dir, store, undefined, false, {

@@ -13,6 +13,7 @@ import {
 import type { MemoryDistillJob, MemoryEntryMeta } from '../storage/memory-store.ts';
 import {
   authorityRank,
+  loadWorkspaceContext,
   contentHash,
   memoryEntries,
   MemoryMutationService,
@@ -63,6 +64,7 @@ const frozenSpanSchema = z.object({
 const frozenActionSchema = z.object({
   action: z.enum(['remember', 'update_memory']),
   targetEntryId: z.string().optional(),
+  expectedEntryHash: z.string().optional(),
   operationKey: z.string(),
   text: z.string().trim().min(1).max(DEFAULT_MAX_AUTO_ENTRY_CHARS),
   topic: topicSlug.optional(),
@@ -356,11 +358,13 @@ export class MemoryDistiller {
       if (!hasSubstantiveUserInput) {
         frozenActions = [];
       } else {
-        const referenceTurns = await this.#loadReferenceTurns(job.threadId, events.map((event) => event.runId));
+        const referenceTurns = await this.#loadReferenceTurns(job.threadId, job.fromSeq);
         if (!this.#isStillEligible(job.threadId, job.generation, job.id)) return;
+        const observedHashes = new Map(this.#store.memory.listEntriesMeta().filter((entry) =>
+          !entry.forgotten && entry.origin === 'auto_distill').map((entry) => [entry.entryId, entry.rawHash]));
         const rawOutput = await this.#invokeExtractor(job.threadId, turns, referenceTurns, signal);
         if (signal.aborted || !this.#isStillEligible(job.threadId, job.generation, job.id)) return;
-        frozenActions = this.#validateAndFreeze(job, rawOutput, inputsByKey);
+        frozenActions = this.#validateAndFreeze(job, rawOutput, inputsByKey, observedHashes);
       }
 
       if (!this.#isStillEligible(job.threadId, job.generation, job.id)) return;
@@ -381,12 +385,20 @@ export class MemoryDistiller {
       const currentState = readMemoryFileState(this.#mutation.directory, targetPath);
       if (action.action === 'update_memory') {
         if (!action.targetEntryId) continue;
+        // A resumed plan may predate a newer automatic correction. Legacy plans lack a safe baseline.
         const targetMeta = this.#store.memory.getEntryMeta(action.targetEntryId);
+        if (!action.expectedEntryHash || targetMeta?.rawHash !== action.expectedEntryHash) continue;
         if (!targetMeta || targetMeta.forgotten || targetMeta.origin !== 'auto_distill' || targetMeta.pinned || targetMeta.explicitCorrection) {
           continue;
         }
       }
-      const applied = this.#mutation.applyEntryChange({
+      this.#mutation.applyEntryChange({
+        evidence: action.spans.map((span) => ({
+          ...span,
+          sourceThreadId: action.sourceThreadId,
+          sourceRunId: action.sourceRunId,
+          sourceInputId: action.sourceInputId,
+        })),
         operationKey: action.operationKey,
         source: 'auto_distill',
         origin: 'auto_distill',
@@ -399,21 +411,6 @@ export class MemoryDistiller {
           ? { action: 'update_memory', id: action.targetEntryId!, text: action.text, topic: action.topic }
           : { action: 'remember', text: action.text, topic: action.topic },
       });
-
-      // Record independent supporting evidence even on exact duplicate (noop).
-      if (applied.entryId) {
-        for (const span of action.spans) {
-          this.#store.memory.addEvidence({
-            entryId: applied.entryId,
-            sourceThreadId: action.sourceThreadId,
-            sourceRunId: action.sourceRunId,
-            sourceInputId: action.sourceInputId,
-            spanStart: span.spanStart,
-            spanEnd: span.spanEnd,
-            spanHash: span.spanHash,
-          });
-        }
-      }
     }
 
     if (signal.aborted || !this.#isStillEligible(job.threadId, job.generation, job.id)) return;
@@ -429,14 +426,12 @@ export class MemoryDistiller {
     });
   }
 
-  async #loadReferenceTurns(threadId: string, pinnedRunIds: readonly string[]): Promise<DistillTurn[]> {
-    const pinnedSet = new Set(pinnedRunIds);
-    const priorRuns = this.#store.listRuns()
-      .filter((run) => run.threadId === threadId && run.status === 'succeeded' && run.trigger === 'manual' && run.scheduleId === null && !pinnedSet.has(run.id))
-      .slice(0, 2)
-      .reverse();
+  async #loadReferenceTurns(threadId: string, throughSeq: number): Promise<DistillTurn[]> {
     const references: DistillTurn[] = [];
-    for (const run of priorRuns) {
+    // Only completed events from this opt-in period may be sent as context.
+    for (const event of this.#store.memory.referenceEvents(threadId, throughSeq)) {
+      const run = this.#store.getRun(event.runId);
+      if (!run || run.status !== 'succeeded') continue;
       const inputs = this.#store.inputsForRun(run.id);
       const assistantReply = await this.#options.readAssistantReply?.(threadId, run.id);
       references.push({
@@ -449,8 +444,9 @@ export class MemoryDistiller {
   }
 
   async #invokeExtractor(threadId: string, turns: DistillTurn[], referenceTurns: DistillTurn[], signal: AbortSignal): Promise<string> {
-    const hotMemory = readMemoryFileState(this.#mutation.directory, 'MEMORY.md').content;
-    const topics = this.#mutation.listTopics().map(({ topic, summary }) => ({ topic, summary }));
+    const context = loadWorkspaceContext(this.#mutation.directory, true, this.#mutation);
+    const hotMemory = context.memory;
+    const topics = context.topics.map(({ topic, summary }) => ({ topic, summary }));
     const systemPrompt = [
       'You are Halo\'s background memory extractor.',
       'Extract ONLY durable, user-stated personal preferences, standing rules, or confirmed project decisions from the NEW turns.',
@@ -489,7 +485,7 @@ export class MemoryDistiller {
     return text;
   }
 
-  #validateAndFreeze(job: MemoryDistillJob, rawOutput: string, inputsByKey: Map<string, StoredInput>): FrozenDistillAction[] {
+  #validateAndFreeze(job: MemoryDistillJob, rawOutput: string, inputsByKey: Map<string, StoredInput>, observedHashes: Map<string, string>): FrozenDistillAction[] {
     const parsed = extractionResponseSchema.parse(extractJsonObject(rawOutput));
     const frozen: FrozenDistillAction[] = [];
     const seenNormalized = new Set<string>();
@@ -537,7 +533,7 @@ export class MemoryDistiller {
       const index = frozen.length;
       frozen.push({
         action: candidate.action,
-        ...(candidate.action === 'update_memory' ? { targetEntryId: candidate.id } : {}),
+        ...(candidate.action === 'update_memory' ? { targetEntryId: candidate.id, expectedEntryHash: observedHashes.get(candidate.id!) } : {}),
         operationKey: `distill:${job.id}:${index}`,
         text: candidate.text,
         topic: parsedTopic,

@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import type { Store, StoredRun } from '../storage/store.ts';
-import { normalizedMemoryHash, normalizeMemoryText } from '../storage/memory-store.ts';
+import { memoryEvidenceRow, normalizedMemoryHash, normalizeMemoryText } from '../storage/memory-store.ts';
 import type { MemoryEntryMeta, StoredMemoryRevision } from '../storage/memory-store.ts';
 import { HttpError, required } from '../errors.ts';
 import { isTerminal } from '../../../packages/contracts/index.ts';
@@ -107,6 +107,8 @@ const batchPlanSchema = z.object({
   runId: z.string().nullable().optional(),
   threadId: z.string().nullable().optional(),
   summary: z.string(),
+  evidence: memoryEvidenceRow.array().optional(),
+  clearEvidence: z.string().array().optional(),
   revertedRevisionId: z.string().optional(),
   revertedBatchId: z.string().optional(),
   revisions: z.array(z.object({
@@ -322,15 +324,17 @@ export function listTopicSummaries(directory: string, warnings: string[] = [], e
   return summaries.slice(0, MAX_TOPIC_SUMMARIES);
 }
 
-export function loadWorkspaceContext(directory: string, includeMemory: boolean): z.infer<typeof contextSnapshot> {
+export function loadWorkspaceContext(directory: string, includeMemory: boolean, service?: MemoryMutationService): z.infer<typeof contextSnapshot> {
   const warnings: string[] = [];
   function read(name: 'SOUL.md' | 'MEMORY.md') {
     try { return readWorkspaceFile(directory, name); }
     catch (error) { warnings.push(error instanceof Error ? error.message : `${name}: unable to read.`); return ''; }
   }
   const soul = read('SOUL.md');
-  const memory = includeMemory ? read('MEMORY.md') : '';
-  const topics = includeMemory ? listTopicSummaries(directory, warnings) : [];
+  const scan = includeMemory ? service?.syncIndex() : undefined;
+  if (scan) warnings.push(...scan.warnings);
+  const memory = includeMemory && !scan?.quarantined.has('MEMORY.md') ? read('MEMORY.md') : '';
+  const topics = includeMemory ? listTopicSummaries(directory, warnings, scan?.quarantined) : [];
   return { soul, memory, version: contentHash(memory), warnings, topics };
 }
 
@@ -486,11 +490,12 @@ export class MemoryMutationService {
       const current = this.store.memory.getBatch(batchId);
       if (!current || current.state === 'completed') return;
       this.store.memory.setBatchState(batchId, 'completed', now);
+      // Moving an ID removes it from one file but keeps it in the batch.
+      const retained = new Set(plan.revisions.flatMap((rev) => rev.afterMetadata.map((meta) => meta.entryId)));
       for (const rev of plan.revisions) {
         const beforeIds = new Set(rev.beforeMetadata.map((item) => item.entryId));
-        const afterIds = new Set(rev.afterMetadata.map((item) => item.entryId));
         for (const removedId of beforeIds) {
-          if (!afterIds.has(removedId)) this.store.memory.deleteEntryMeta(removedId);
+          if (!retained.has(removedId)) this.store.memory.deleteEntryMeta(removedId);
         }
         for (const meta of rev.afterMetadata) {
           const existing = this.store.memory.getEntryMeta(meta.entryId);
@@ -526,6 +531,8 @@ export class MemoryMutationService {
           });
         }
       }
+      for (const id of plan.clearEvidence ?? []) this.store.memory.clearEvidenceForEntry(id);
+      for (const evidence of plan.evidence ?? []) this.store.memory.addEvidence(evidence);
       if (plan.revertedRevisionId) this.store.memory.markRevisionReverted(plan.revertedRevisionId, now);
       if (plan.revertedBatchId) this.store.memory.markBatchReverted(plan.revertedBatchId, now);
       for (const rev of plan.revisions) {
@@ -774,6 +781,7 @@ export class MemoryMutationService {
     pinned?: boolean;
     explicitCorrection?: boolean;
     sourceInputId?: number | null;
+    evidence?: Omit<z.infer<typeof memoryEvidenceRow>, 'entryId'>[];
   }): {
     result: string;
     entryId: string;
@@ -849,6 +857,9 @@ export class MemoryMutationService {
     }
     if (duplicate) {
       const payload = JSON.stringify({ message: 'Memory already exists.', id: duplicate.id, filePath, text: duplicate.text, version });
+      this.store.memory.transaction(() => {
+        for (const item of input.evidence ?? []) this.store.memory.addEvidence({ ...item, entryId: duplicate.id });
+      });
       if (input.taskId !== undefined) this.store.recordMemoryNoop(input.taskId, payload);
       return { result: payload, entryId: duplicate.id, filePath, version, batchId: null, noop: true };
     }
@@ -897,6 +908,7 @@ export class MemoryMutationService {
     const summary = summarizeMutation(parsedChange.action, entryText);
     const plan: z.infer<typeof batchPlanSchema> = {
       kind: 'entry_change',
+      evidence: input.evidence?.map((item) => ({ ...item, entryId: id })),
       taskId: input.taskId,
       runId: input.runId,
       threadId: input.threadId,
@@ -1114,7 +1126,8 @@ export class MemoryMutationService {
     });
   }
 
-  resolveUncertainBatch(batchId: string, decision: 'accept_current' | 'restore_before'): { batchId: string; resolved: boolean } {
+  resolveUncertainBatch(batchId: string, decision: 'accept_current' | 'restore_before',
+    expectedFiles: Pick<UncertainBatchSummary['files'][number], 'filePath' | 'currentHash' | 'currentExists'>[]): { batchId: string; resolved: boolean } {
     this.recover();
     const batch = required(this.store.memory.getBatch(batchId), '找不到这个不确定记忆批次。');
     if (batch.state !== 'uncertain') {
@@ -1122,12 +1135,18 @@ export class MemoryMutationService {
     }
     const files = this.store.memory.getBatchFiles(batchId);
     const now = Date.now();
+    // Check every path against the snapshot the user reviewed before writing any file.
+    const states = files.map((file) => {
+      const path = memoryFilePath.parse(file.filePath);
+      const current = readMemoryFileState(this.directory, path);
+      const expected = expectedFiles.find((item) => item.filePath === path);
+      if (files.length !== expectedFiles.length || !expected || expected.currentExists !== current.exists
+        || expected.currentHash !== current.hash) {
+        throw new HttpError(409, '记忆文件已变化，请刷新并重新核对后再处理。');
+      }
+      return { file, path, current };
+    });
     if (decision === 'restore_before') {
-      // Preflight every file can be read safely before restoring.
-      const states = files.map((file) => {
-        const path = memoryFilePath.parse(file.filePath);
-        return { file, path, current: readMemoryFileState(this.directory, path) };
-      });
       for (const { file, path, current } of states) {
         if (current.exists !== file.beforeExists || current.hash !== file.beforeHash) {
           writeFileAtomically(this.directory, path, file.beforeContent, current.hash, file.beforeExists);
@@ -1150,7 +1169,7 @@ export class MemoryMutationService {
     const afterExists = input.afterExists ?? true;
     const filePath = memoryFilePath.parse(input.filePath);
     const { quarantined } = this.syncIndex();
-    if (quarantined.has(filePath) && afterExists) {
+    if (quarantined.has(filePath)) {
       // Allow UI save to repair malformed markers, but block if there is an unresolved uncertain batch.
       if (this.store.memory.uncertainFilePaths().has(filePath)) {
         throw new HttpError(409, `${filePath} 存在未解决的不确定写入，请先人工核查。`);
@@ -1182,6 +1201,7 @@ export class MemoryMutationService {
     const nextNormHashes = new Set(nextEntries.map((entry) => normalizedMemoryHash(entry.text)));
     const nextManagedIds = new Set<string>();
     const afterMeta: EntryMetaSnapshot[] = [];
+    const clearEvidence: string[] = [];
 
     for (const entry of nextEntries) {
       if (!entry.managed) continue;
@@ -1192,7 +1212,7 @@ export class MemoryMutationService {
       if (prev && prev.rawHash === rawHash) {
         afterMeta.push({ ...prev, normalizedHash: normHash });
       } else {
-        this.store.memory.clearEvidenceForEntry(entry.id);
+        clearEvidence.push(entry.id);
         afterMeta.push({
           entryId: entry.id,
           filePath,
@@ -1224,6 +1244,7 @@ export class MemoryMutationService {
     const batchId = randomUUID();
     const plan: z.infer<typeof batchPlanSchema> = {
       kind: 'replace_file',
+      clearEvidence,
       runId: null,
       threadId: null,
       summary: afterExists ? `手动编辑 ${filePath}` : `删除主题文件 ${filePath}`,

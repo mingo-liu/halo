@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   authorityRank,
+  loadWorkspaceContext,
   contentHash,
   initializeWorkspace,
   MemoryMutationService,
@@ -85,6 +86,19 @@ test('evidence-backed auto-update updates eligible auto_distill entries while pr
   assert.match(mem, /Confirmed rule: keep answers short/);
   assert.doesNotMatch(mem, /Prefers Python|Prefers long answers/);
   assert.equal(store.memory.countDistinctEvidenceRuns(autoEntry.entryId), 1);
+
+  const next = finishManualRun(store, main.id, 'Upgraded to Node 25');
+  const delayed = new MemoryDistiller(dir, store, undefined, false, {
+    extractor: async () => {
+      mutation.applyEntryChange({ operationKey: 'newer', source: 'auto_distill', origin: 'auto_distill',
+        runId: null, threadId: null, version: contentHash(mem),
+        change: { action: 'update_memory', id: autoEntry.entryId, text: 'Uses Node 26 locally.' } });
+      return JSON.stringify({ actions: [{ action: 'update_memory', id: autoEntry.entryId, text: 'Uses Node 25 locally.',
+        runId: next.run.id, inputId: next.input.id, quote: next.input.prompt }] });
+    },
+  });
+  await delayed.tick(Date.now() + 600_000);
+  assert.match(readWorkspaceFile(dir, 'MEMORY.md'), /Uses Node 26 locally/);
 });
 
 test('authority ranking, hot-to-cold demotion protecting pinned/zero-search hot entries, destination cap, and full batch undo', (t) => {
@@ -159,8 +173,16 @@ test('authority ranking, hot-to-cold demotion protecting pinned/zero-search hot 
   assert.ok(Buffer.byteLength(hotAfter) <= 8 * 1024);
   assert.match(archiveAfter, /Auto detail item #0/);
 
+  mutation.syncIndex();
+  for (const id of demotableIds) {
+    const meta = store.memory.getEntryMeta(id);
+    assert.equal(meta?.origin, 'auto_distill');
+    assert.equal(meta?.filePath, archiveAfter.includes(id) ? 'memories/archive.md' : 'MEMORY.md');
+  }
+
   // Full batch undo reverts BOTH MEMORY.md and memories/archive.md atomically
   mutation.revertBatch(result.batchId!);
+  for (const id of demotableIds) assert.equal(store.memory.getEntryMeta(id)?.filePath, 'MEMORY.md');
   assert.match(readWorkspaceFile(dir, 'MEMORY.md'), /Auto detail item #0/);
   assert.equal(readWorkspaceFile(dir, 'memories/archive.md'), '');
 
@@ -171,6 +193,21 @@ test('authority ranking, hot-to-cold demotion protecting pinned/zero-search hot 
   assert.equal(fullResult.skippedFullDestination, true);
   assert.equal(fullResult.movedCount, 0);
   assert.match(readWorkspaceFile(dir, 'MEMORY.md'), /Auto detail item #0/);
+});
+
+test('oversized hot memory does not prevent runtime startup', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'halo-hot-start-'));
+  const config = { dataDir: join(dir, 'data'), workspaceDir: join(dir, 'workspace'),
+    host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined };
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const first = await createServer(config);
+  await first.inject({ method: 'PUT', url: '/api/memory/settings', headers: { 'x-halo-request': '1' },
+    payload: { autoDistillEnabled: true } });
+  await first.close();
+  writeFileSync(join(config.workspaceDir, 'MEMORY.md'), 'x'.repeat(32769));
+  const app = await createServer(config);
+  try { assert.equal((await app.inject({ url: '/health' })).statusCode, 200); }
+  finally { await app.close(); }
 });
 
 test('interrupted multi-file batch recovers as uncertain, isolates paths, and resolves explicitly via HTTP API', async (t) => {
@@ -212,6 +249,14 @@ test('interrupted multi-file batch recovers as uncertain, isolates paths, and re
   assert.equal(uncertain.length, 1);
   assert.equal(uncertain[0]?.id, batchId);
 
+  const observer = new Store(join(dataDir, 'app.sqlite'));
+  try {
+    const context = loadWorkspaceContext(workspaceDir, true, new MemoryMutationService(workspaceDir, observer));
+    assert.equal(context.memory, '');
+    assert.deepEqual(context.topics, []);
+    assert.match(context.warnings.join(), /quarantined/);
+  } finally { observer.close(); }
+
   // Writes to quarantined MEMORY.md must be rejected with 409 until resolved
   const blocked = await app.inject({
     method: 'PUT',
@@ -221,12 +266,25 @@ test('interrupted multi-file batch recovers as uncertain, isolates paths, and re
   });
   assert.equal(blocked.statusCode, 409);
 
+  const expectedFiles = uncertain[0]!.files.map(({ filePath, currentExists, currentHash }) =>
+    ({ filePath, currentExists, currentHash }));
+  const deletion = await app.inject({ method: 'DELETE', url: '/api/memory/topics/archive', headers,
+    payload: { version: contentHash(afterArchive) } });
+  assert.equal(deletion.statusCode, 409);
+  writeFileSync(join(workspaceDir, 'MEMORY.md'), 'external edit');
+  const stale = await app.inject({ method: 'POST', url: `/api/memory/uncertain/${batchId}/resolve`, headers,
+    payload: { decision: 'restore_before', expectedFiles } });
+  assert.equal(stale.statusCode, 409);
+  assert.equal(readWorkspaceFile(workspaceDir, 'MEMORY.md'), 'external edit');
+  assert.equal(readWorkspaceFile(workspaceDir, 'memories/archive.md'), afterArchive);
+  writeFileSync(join(workspaceDir, 'MEMORY.md'), beforeHot);
+
   // Explicitly resolve by restoring before state
   const resolved = await app.inject({
     method: 'POST',
     url: `/api/memory/uncertain/${batchId}/resolve`,
     headers,
-    payload: { decision: 'restore_before' },
+    payload: { decision: 'restore_before', expectedFiles },
   });
   assert.equal(resolved.statusCode, 200, resolved.body);
   assert.deepEqual(uncertainBatchSummary.array().parse((await app.inject({ url: '/api/memory/uncertain' })).json()), []);

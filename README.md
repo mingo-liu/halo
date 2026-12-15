@@ -177,7 +177,7 @@ Optional background memory extraction is off by default for all workspaces. Enab
 
 When extraction exceeds the estimated input budget, Halo drops optional context first. In settings, retry a paused batch or skip its remaining work. Skipping retains saved memories and lets later batches proceed.
 
-For manual edits, use regular UTF-8 files and retain the `## Memories` heading in `MEMORY.md`. If a conflict occurs, review the latest contents. If a tool write has an uncertain outcome, inspect the file before continuing in a new task.
+For manual edits, use regular UTF-8 files and retain the `## Memories` heading in `MEMORY.md`. If a conflict occurs, review the latest contents. When resolving an uncertain batch, refresh and review it again if any file has changed since opening settings. If a tool write has an uncertain outcome, inspect the file before continuing in a new task.
 
 Full backups include both files. Under **Settings → Data management**, `halo-memory.json` exports and imports response preferences; it does not contain the contents of `SOUL.md` or `MEMORY.md`. Download task reports as Markdown from task details. Resetting the workspace preserves workspace files. Editing or deleting memories does not remove existing conversations or task snapshots.
 
