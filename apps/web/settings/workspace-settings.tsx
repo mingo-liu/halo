@@ -224,7 +224,6 @@ function TopicMemoriesPanel({ hidden, refreshSignal, onChanged }: {
       <p className="muted">{t('{size} / {limit} KiB', { size: (bytes / 1024).toFixed(1), limit: MEMORY_FILE_LIMIT / 1024 })}</p>
       <div className="settings-actions">
         <button type="button" className="button primary" disabled={busy || !dirty} onClick={() => void saveTopic()}>{t('保存主题文件')}</button>
-        {dirty && <button type="button" className="button subtle" disabled={busy} onClick={() => setDraft(file.content)}>{t('撤销修改')}</button>}
         <button type="button" className="button subtle" disabled={busy} onClick={() => void removeTopic()}><Trash2 size={15} aria-hidden />{t('删除主题')}</button>
       </div>
     </div>}

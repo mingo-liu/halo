@@ -18,8 +18,6 @@ import { dateText, Mark, Notice, statusNames } from '../shared/ui.tsx';
 import { appearanceKey, applyAppearance, parseAppearance } from '../settings/appearance.ts';
 import { mailDraftList } from '../../../packages/contracts/mail.ts';
 import type { MailDraft } from '../../../packages/contracts/mail.ts';
-import { memoryRevision } from '../../../packages/contracts/workspace.ts';
-import type { MemoryRevision } from '../../../packages/contracts/workspace.ts';
 import { MailDraftCard } from '../conversation/mail-draft-card.tsx';
 import { z } from 'zod';
 
@@ -32,9 +30,9 @@ const nav = [
 ];
 const defaultPreferences: Preferences = { language: '简体中文', format: '', topics: '' };
 type WorkspaceData = { threads: Thread[]; runs: Run[]; inbox: InboxItem[]; schedules: Schedule[]; prefs: Preferences; requests: AccessRequest[];
-  mail: { drafts: MailDraft[]; reviewEnabled: boolean }; memoryRevisions: MemoryRevision[] };
+  mail: { drafts: MailDraft[]; reviewEnabled: boolean } };
 const initialData: WorkspaceData = { threads: [], runs: [], inbox: [], schedules: [], prefs: defaultPreferences, requests: [],
-  mail: { drafts: [], reviewEnabled: false }, memoryRevisions: [] };
+  mail: { drafts: [], reviewEnabled: false } };
 
 export function Workspace({ demo }: { demo: boolean }) {
   useEffect(() => {
@@ -56,9 +54,6 @@ export function Workspace({ demo }: { demo: boolean }) {
   const [contextTab, setContextTab] = useState<'activity' | 'approvals'>('activity');
   const [keyboardFocus, setKeyboardFocus] = useState(true);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>();
-  const [dismissedRevisionId, setDismissedRevisionId] = useState<string | null>(null);
-  const [undoBusy, setUndoBusy] = useState(false);
-  const loadedAtRef = useRef(Date.now());
   const previousThreadRef = useRef<string | undefined>(undefined);
   useEffect(() => { setSettingsSection(undefined); }, [url.pathname, url.search]);
   function openSettings(section: SettingsSection = 'general') {
@@ -69,15 +64,14 @@ export function Workspace({ demo }: { demo: boolean }) {
   const refresh = useCallback(async ({ signal, includePreferences = true }: { signal?: AbortSignal; includePreferences?: boolean } = {}) => {
     try {
       const fetchPreferences = includePreferences || !prefsLoadedRef.current;
-      const [threads, runs, inbox, schedules, requests, mail, memoryRevisions, prefs] = await Promise.all([
+      const [threads, runs, inbox, schedules, requests, mail, prefs] = await Promise.all([
         api('/threads', threadSchema.array(), { signal }), api('/runs', runSchema.array(), { signal }),
         api('/inbox', inboxItem.array(), { signal }), api('/schedules', scheduleSchema.array(), { signal }),
         api('/access-requests', accessRequest.array(), { signal }),
         api('/mail-drafts', mailDraftList, { signal }),
-        api('/memory/revisions', memoryRevision.array(), { signal }).catch(() => [] as MemoryRevision[]),
         fetchPreferences ? api('/preferences', preferences, { signal }) : Promise.resolve(undefined),
       ]);
-      setData((previous) => ({ threads, runs, inbox, schedules, prefs: prefs ?? previous.prefs, requests, mail, memoryRevisions }));
+      setData((previous) => ({ threads, runs, inbox, schedules, prefs: prefs ?? previous.prefs, requests, mail }));
       if (fetchPreferences) {
         prefsLoadedRef.current = true;
         setPrefsLoaded(true);
@@ -110,24 +104,6 @@ export function Workspace({ demo }: { demo: boolean }) {
       void api(`/memory/threads/${previous}/accelerate`, z.object({ ok: z.boolean() }), { method: 'POST' }).catch(() => undefined);
     }
   }, [threadId]);
-  const freshMemoryNotice = data.memoryRevisions.find((item) =>
-    item.revertedAt === null
-    && item.createdAt >= loadedAtRef.current
-    && (item.source === 'auto_distill' || item.source === 'tool' || item.source === 'consolidation')
-    && item.id !== dismissedRevisionId);
-  async function undoMemoryNotice(id: string) {
-    if (undoBusy) return;
-    setUndoBusy(true);
-    try {
-      await api(`/memory/revisions/${id}/undo`, z.object({ batchId: z.string() }), { method: 'POST' });
-      setDismissedRevisionId(id);
-      await refresh({ includePreferences: false });
-    } catch (cause) {
-      setError(errorMessage(cause));
-    } finally {
-      setUndoBusy(false);
-    }
-  }
   const thread = data.threads.find((item) => item.id === threadId);
   const itemFrom = data.runs.find((item) => item.id === url.searchParams.get('from'));
   const page = nav.find((item) => item.href === url.pathname);
@@ -193,14 +169,6 @@ export function Workspace({ demo }: { demo: boolean }) {
       </header>
       <div className="main-content">
         <Notice error={error} />
-        {freshMemoryNotice && <div className="memory-toast" role="status">
-          <span>{t('已更新记忆')}：{freshMemoryNotice.summary}</span>
-          <div className="memory-toast-actions">
-            <button type="button" className="button subtle" onClick={() => openSettings('workspace')}>{t('查看')}</button>
-            <button type="button" className="button subtle" disabled={undoBusy} onClick={() => void undoMemoryNotice(freshMemoryNotice.id)}>{t('撤销')}</button>
-            <button type="button" className="icon-button" aria-label={t('关闭提示')} onClick={() => setDismissedRevisionId(freshMemoryNotice.id)}><X size={14} /></button>
-          </div>
-        </div>}
         {url.pathname === '/runs' ? <Tasks runs={data.runs} selected={selectedRun} refresh={reload} showApprovals={showApprovals}
           mail={mailCards(data.mail.drafts.filter((draft) => draft.runId === selectedRun))} />
           : url.pathname === '/inbox' ? <Inbox items={data.inbox} runs={data.runs} requests={data.requests} refresh={reload}
