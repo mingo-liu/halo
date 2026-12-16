@@ -1,24 +1,130 @@
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { z } from 'zod';
-import type { GoogleService } from '../../../packages/contracts/google.ts';
+import { permissionGroupId, permissionMode } from '../../../packages/contracts/permissions.ts';
+import type { PermissionMode } from '../../../packages/contracts/permissions.ts';
 import type { MailDrafts } from './mail-drafts.ts';
 
-const githubRow = z.object({ login: z.string(), encryptedToken: z.string(), checkedAt: z.number(), message: z.string() });
-const googleServiceState = z.object({
-  revision: z.uuid(), checkedAt: z.number(), message: z.string(),
-  reviewer: z.object({ digest: z.string().regex(/^[a-f0-9]{64}$/), expiresAt: z.number() }).optional(),
-});
-const googleServices = z.object({
-  gmail: googleServiceState.nullable(), calendar: googleServiceState.nullable(),
-  gmailSend: googleServiceState.nullable().optional(),
-});
-const googleRow = z.object({
-  subject: z.string().min(1), email: z.email(), encryptedCredential: z.string(),
-  services: z.string().transform((value) => googleServices.parse(JSON.parse(value))),
+const accountRow = z.object({
+  providerId: z.string().min(1),
+  accountKey: z.string().min(1),
+  subject: z.string().min(1),
+  label: z.string().min(1),
+  encryptedCredential: z.string().min(1),
+  metadata: z.string().transform((value) => z.record(z.string(), z.unknown()).parse(JSON.parse(value))),
+  updatedAt: z.number(),
 });
 
-export type StoredGitHubConnection = z.infer<typeof githubRow>;
-export type StoredGoogleConnection = z.infer<typeof googleRow>;
+const serviceRow = z.object({
+  serviceId: z.string().min(1),
+  providerId: z.string().min(1),
+  accountKey: z.string().min(1),
+  revision: z.uuid(),
+  checkedAt: z.number(),
+  message: z.string(),
+  state: z.string().transform((value) => z.record(z.string(), z.unknown()).parse(JSON.parse(value))),
+});
+
+const appRow = z.object({
+  providerId: z.string().min(1),
+  encryptedCredentials: z.string().min(1),
+  updatedAt: z.number(),
+});
+
+export type StoredConnectorAccount = z.infer<typeof accountRow>;
+export type StoredConnectorService = z.infer<typeof serviceRow>;
+export type StoredConnectorApp = z.infer<typeof appRow>;
+
+export const DEFAULT_PERMISSION_POLICIES: Readonly<Record<string, PermissionMode>> = {
+  web: 'allow',
+  github: 'ask',
+  gmail: 'ask',
+  calendar: 'ask',
+};
+
+const activeRunStatuses = "('queued', 'running', 'retry_wait', 'waiting_approval')";
+
+export function migrateConnectorsUnified(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS connector_accounts (
+      providerId TEXT NOT NULL,
+      accountKey TEXT NOT NULL DEFAULT 'default',
+      subject TEXT NOT NULL,
+      label TEXT NOT NULL,
+      encryptedCredential TEXT NOT NULL,
+      metadata TEXT NOT NULL DEFAULT '{}',
+      updatedAt INTEGER NOT NULL,
+      PRIMARY KEY (providerId, accountKey)
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS connector_services (
+      serviceId TEXT PRIMARY KEY,
+      providerId TEXT NOT NULL,
+      accountKey TEXT NOT NULL DEFAULT 'default',
+      revision TEXT NOT NULL,
+      checkedAt INTEGER NOT NULL,
+      message TEXT NOT NULL DEFAULT '',
+      state TEXT NOT NULL DEFAULT '{}',
+      FOREIGN KEY (providerId, accountKey) REFERENCES connector_accounts(providerId, accountKey) ON DELETE CASCADE
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS connector_apps (
+      providerId TEXT PRIMARY KEY,
+      encryptedCredentials TEXT NOT NULL,
+      updatedAt INTEGER NOT NULL
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS permission_policies (
+      groupId TEXT PRIMARY KEY,
+      mode TEXT NOT NULL CHECK (mode IN ('allow', 'ask', 'deny'))
+    ) STRICT;
+  `);
+
+  const hasLegacyPermissions = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'permissions'").get();
+  if (hasLegacyPermissions) {
+    const legacy = db.prepare('SELECT web FROM permissions WHERE id = 1').get() as { web?: unknown } | undefined;
+    const parsedWeb = permissionMode.safeParse(legacy?.web);
+    if (parsedWeb.success) {
+      db.prepare('INSERT OR IGNORE INTO permission_policies (groupId, mode) VALUES (?, ?)').run('web', parsedWeb.data);
+    }
+  }
+  for (const [groupId, mode] of Object.entries(DEFAULT_PERMISSION_POLICIES)) {
+    db.prepare('INSERT OR IGNORE INTO permission_policies (groupId, mode) VALUES (?, ?)').run(groupId, mode);
+  }
+
+  // Cleanly stop any in-flight approvals for retired legacy connector tool names.
+  const hasAccessRequests = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'access_requests'").get();
+  if (hasAccessRequests) {
+    const runColumns = z.array(z.object({ name: z.string() })).parse(db.prepare('PRAGMA table_info(runs)').all());
+    if (runColumns.some((column) => column.name === 'cancelRequested')) {
+      db.exec(`
+        UPDATE runs SET cancelRequested = 1
+          WHERE status IN ${activeRunStatuses}
+            AND id IN (
+              SELECT runId FROM access_requests
+              WHERE tool IN ('github_read', 'gmail_read', 'google_calendar_read')
+                AND (status IN ('pending', 'approved') OR signalPending = 1)
+            );
+      `);
+    }
+    db.exec(`
+      UPDATE access_requests SET status = 'cancelled', signalPending = 0
+        WHERE tool IN ('github_read', 'gmail_read', 'google_calendar_read')
+          AND (status IN ('pending', 'approved') OR signalPending = 1);
+    `);
+  }
+
+  const hasMailDrafts = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mail_drafts'").get();
+  if (hasMailDrafts) {
+    db.exec(`UPDATE mail_drafts SET state = 'stale', error = '连接器架构已升级，请重新连接 Gmail 发信后再提交草稿。', updatedAt = ${Date.now()} WHERE state IN ('pending', 'queued')`);
+  }
+
+  db.exec(`
+    DROP TABLE IF EXISTS github_connection;
+    DROP TABLE IF EXISTS github_app;
+    DROP TABLE IF EXISTS google_connection;
+    DROP TABLE IF EXISTS permissions;
+  `);
+}
 
 export class ConnectorStore {
   readonly #db: DatabaseSync;
@@ -36,35 +142,178 @@ export class ConnectorStore {
     return result === undefined ? undefined : parser.parse(result);
   }
 
-  getGitHubConnection() { return this.#one(githubRow, 'SELECT * FROM github_connection WHERE id = 1'); }
-  getGitHubApp() {
-    return this.#one(z.object({ encryptedCredentials: z.string() }), 'SELECT encryptedCredentials FROM github_app WHERE id = 1')?.encryptedCredentials;
+  #all<T>(parser: z.ZodType<T>, sql: string, ...bindings: SQLInputValue[]): T[] {
+    return parser.array().parse(this.#db.prepare(sql).all(...bindings));
   }
-  saveGitHubApp(encryptedCredentials: string) {
-    this.#db.prepare('INSERT INTO github_app VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET encryptedCredentials = excluded.encryptedCredentials').run(encryptedCredentials);
-  }
-  saveGitHubConnection(value: StoredGitHubConnection) {
-    this.#db.prepare(`INSERT INTO github_connection VALUES (1, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET login = excluded.login, encryptedToken = excluded.encryptedToken,
-      checkedAt = excluded.checkedAt, message = excluded.message`)
-      .run(value.login, value.encryptedToken, value.checkedAt, value.message);
-  }
-  deleteGitHubConnection() { this.#db.prepare('DELETE FROM github_connection').run(); }
 
-  getGoogleConnection() { return this.#one(googleRow, 'SELECT * FROM google_connection WHERE id = 1'); }
-  saveGoogleConnection(value: StoredGoogleConnection, invalidatedServices: GoogleService[] = []) {
+  getAccount(providerId: string, accountKey = 'default'): StoredConnectorAccount | undefined {
+    return this.#one(accountRow, 'SELECT * FROM connector_accounts WHERE providerId = ? AND accountKey = ?', providerId, accountKey);
+  }
+
+  saveAccount(account: Omit<StoredConnectorAccount, 'updatedAt'> & { updatedAt?: number }): void {
+    this.#db.prepare(`
+      INSERT INTO connector_accounts (providerId, accountKey, subject, label, encryptedCredential, metadata, updatedAt)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(providerId, accountKey) DO UPDATE SET
+        subject = excluded.subject,
+        label = excluded.label,
+        encryptedCredential = excluded.encryptedCredential,
+        metadata = excluded.metadata,
+        updatedAt = excluded.updatedAt
+    `).run(
+      account.providerId,
+      account.accountKey,
+      account.subject,
+      account.label,
+      account.encryptedCredential,
+      JSON.stringify(account.metadata),
+      account.updatedAt ?? Date.now(),
+    );
+  }
+
+  getService(serviceId: string): StoredConnectorService | undefined {
+    return this.#one(serviceRow, 'SELECT * FROM connector_services WHERE serviceId = ?', serviceId);
+  }
+
+  listServices(providerId?: string): StoredConnectorService[] {
+    return providerId
+      ? this.#all(serviceRow, 'SELECT * FROM connector_services WHERE providerId = ? ORDER BY serviceId', providerId)
+      : this.#all(serviceRow, 'SELECT * FROM connector_services ORDER BY serviceId');
+  }
+
+  saveService(service: StoredConnectorService, invalidateAccess = false): void {
     this.#transaction(() => {
-      this.#db.prepare(`INSERT INTO google_connection VALUES (1, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET subject = excluded.subject, email = excluded.email,
-        encryptedCredential = excluded.encryptedCredential, services = excluded.services`)
-        .run(value.subject, value.email, value.encryptedCredential, JSON.stringify(value.services));
-      for (const service of invalidatedServices) this.#invalidateGoogleAccess(service);
+      this.#db.prepare(`
+        INSERT INTO connector_services (serviceId, providerId, accountKey, revision, checkedAt, message, state)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(serviceId) DO UPDATE SET
+          providerId = excluded.providerId,
+          accountKey = excluded.accountKey,
+          revision = excluded.revision,
+          checkedAt = excluded.checkedAt,
+          message = excluded.message,
+          state = excluded.state
+      `).run(
+        service.serviceId,
+        service.providerId,
+        service.accountKey,
+        service.revision,
+        service.checkedAt,
+        service.message,
+        JSON.stringify(service.state),
+      );
+      if (invalidateAccess) this.#invalidateServiceAccess(service.serviceId);
     });
   }
-  #invalidateGoogleAccess(service: GoogleService) {
-    if (service === 'gmailSend') this.#mail.staleGrant();
-    this.#db.prepare(`UPDATE access_requests SET status = 'cancelled', signalPending = 1
-      WHERE "group" = ? AND status IN ('pending', 'approved')`).run(service);
+
+  saveAccountAndServices(
+    account: Omit<StoredConnectorAccount, 'updatedAt'> & { updatedAt?: number },
+    servicesToSave: readonly StoredConnectorService[],
+    servicesToDisable: readonly string[] = [],
+    invalidatedServices: readonly string[] = [],
+  ): void {
+    this.#transaction(() => {
+      this.saveAccount(account);
+      for (const serviceId of servicesToDisable) {
+        this.#db.prepare('DELETE FROM connector_services WHERE serviceId = ?').run(serviceId);
+      }
+      for (const service of servicesToSave) {
+        this.#db.prepare(`
+          INSERT INTO connector_services (serviceId, providerId, accountKey, revision, checkedAt, message, state)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(serviceId) DO UPDATE SET
+            providerId = excluded.providerId,
+            accountKey = excluded.accountKey,
+            revision = excluded.revision,
+            checkedAt = excluded.checkedAt,
+            message = excluded.message,
+            state = excluded.state
+        `).run(
+          service.serviceId,
+          service.providerId,
+          service.accountKey,
+          service.revision,
+          service.checkedAt,
+          service.message,
+          JSON.stringify(service.state),
+        );
+      }
+      for (const serviceId of new Set([...servicesToDisable, ...invalidatedServices])) {
+        this.#invalidateServiceAccess(serviceId);
+      }
+    });
   }
-  deleteGoogleConnection() { this.#db.prepare('DELETE FROM google_connection').run(); }
+
+  deleteServices(serviceIds: readonly string[]): void {
+    this.#transaction(() => {
+      for (const serviceId of serviceIds) {
+        this.#db.prepare('DELETE FROM connector_services WHERE serviceId = ?').run(serviceId);
+        this.#invalidateServiceAccess(serviceId);
+      }
+    });
+  }
+
+  deleteAccount(providerId: string, accountKey = 'default'): void {
+    this.#transaction(() => {
+      const services = this.#all(z.object({ serviceId: z.string() }), 'SELECT serviceId FROM connector_services WHERE providerId = ? AND accountKey = ?', providerId, accountKey);
+      this.#db.prepare('DELETE FROM connector_services WHERE providerId = ? AND accountKey = ?').run(providerId, accountKey);
+      this.#db.prepare('DELETE FROM connector_accounts WHERE providerId = ? AND accountKey = ?').run(providerId, accountKey);
+      for (const { serviceId } of services) {
+        this.#invalidateServiceAccess(serviceId);
+      }
+    });
+  }
+
+  getApp(providerId: string): string | undefined {
+    return this.#one(appRow, 'SELECT * FROM connector_apps WHERE providerId = ?', providerId)?.encryptedCredentials;
+  }
+
+  saveApp(providerId: string, encryptedCredentials: string): void {
+    this.#db.prepare(`
+      INSERT INTO connector_apps (providerId, encryptedCredentials, updatedAt)
+      VALUES (?, ?, ?)
+      ON CONFLICT(providerId) DO UPDATE SET
+        encryptedCredentials = excluded.encryptedCredentials,
+        updatedAt = excluded.updatedAt
+    `).run(providerId, encryptedCredentials, Date.now());
+  }
+
+  deleteApp(providerId: string): void {
+    this.#db.prepare('DELETE FROM connector_apps WHERE providerId = ?').run(providerId);
+  }
+
+  getPermissions(): Record<string, PermissionMode> {
+    const rows = this.#all(z.object({ groupId: permissionGroupId, mode: permissionMode }), 'SELECT groupId, mode FROM permission_policies ORDER BY groupId');
+    const result: Record<string, PermissionMode> = { ...DEFAULT_PERMISSION_POLICIES };
+    for (const row of rows) result[row.groupId] = row.mode;
+    return result;
+  }
+
+  getPermission(groupId: string): PermissionMode {
+    const row = this.#one(z.object({ mode: permissionMode }), 'SELECT mode FROM permission_policies WHERE groupId = ?', groupId);
+    return row?.mode ?? DEFAULT_PERMISSION_POLICIES[groupId] ?? 'ask';
+  }
+
+  setPermissions(input: Record<string, PermissionMode>): Record<string, PermissionMode> {
+    return this.#transaction(() => {
+      const upsert = this.#db.prepare(`
+        INSERT INTO permission_policies (groupId, mode) VALUES (?, ?)
+        ON CONFLICT(groupId) DO UPDATE SET mode = excluded.mode
+      `);
+      for (const [groupId, mode] of Object.entries(input)) {
+        const parsedGroup = permissionGroupId.parse(groupId);
+        const parsedMode = permissionMode.parse(mode);
+        upsert.run(parsedGroup, parsedMode);
+        if (parsedMode === 'deny') {
+          this.#db.prepare(`UPDATE access_requests SET status = 'rejected', signalPending = 1 WHERE "group" = ? AND status IN ('pending', 'approved')`).run(parsedGroup);
+        }
+      }
+      return this.getPermissions();
+    });
+  }
+
+  #invalidateServiceAccess(serviceId: string): void {
+    if (serviceId === 'gmailSend') this.#mail.staleGrant();
+    this.#db.prepare(`UPDATE access_requests SET status = 'cancelled', signalPending = 1 WHERE "group" = ? AND status IN ('pending', 'approved')`).run(serviceId);
+  }
 }

@@ -1,29 +1,44 @@
 import { t } from '../i18n/index.ts';
 import { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type { Ref } from 'react';
-import { permissions } from '../../../packages/contracts/index.ts';
-import type { AccessRequest, Permissions } from '../../../packages/contracts/index.ts';
+import { connectorList, permissions } from '../../../packages/contracts/index.ts';
+import type { AccessRequest, ConnectorView, Permissions } from '../../../packages/contracts/index.ts';
 import { api, errorMessage } from '../shared/api.ts';
 import { Notice } from '../shared/ui.tsx';
 import { AccessRequestCard } from '../conversation/access-request-card.tsx';
 
 export type PermissionSettingsHandle = { save: () => Promise<boolean> };
 
+const builtInGroupLabels: Record<string, string> = {
+  web: '公开搜索',
+  github: 'GitHub 读取',
+  gmail: 'Gmail 读取',
+  calendar: 'Google Calendar 读取',
+};
+
 export function PermissionSettings({ ref, requests, refresh, onUnsavedChange }: {
   ref: Ref<PermissionSettingsHandle>; requests: AccessRequest[]; refresh: () => void; onUnsavedChange: (dirty: boolean) => void;
 }) {
   const form = useRef<HTMLFormElement>(null);
   const [value, setValue] = useState<Permissions>();
+  const [connectors, setConnectors] = useState<ConnectorView[]>([]);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => { onUnsavedChange(dirty); }, [dirty, onUnsavedChange]);
   useImperativeHandle(ref, () => ({ save }));
   useEffect(() => {
     const controller = new AbortController();
-    void api('/permissions', permissions, { signal: controller.signal }).then(setValue)
-      .catch((cause: unknown) => { if (!controller.signal.aborted) setError(errorMessage(cause)); });
+    void Promise.all([
+      api('/permissions', permissions, { signal: controller.signal }),
+      api('/connectors', connectorList, { signal: controller.signal }).catch(() => [] as ConnectorView[]),
+    ]).then(([loadedPermissions, loadedConnectors]) => {
+      if (controller.signal.aborted) return;
+      setValue(loadedPermissions);
+      setConnectors(loadedConnectors);
+    }).catch((cause: unknown) => { if (!controller.signal.aborted) setError(errorMessage(cause)); });
     return () => controller.abort();
   }, []);
+
   async function save() {
     if (!dirty || !form.current) return true;
     setError('');
@@ -33,14 +48,32 @@ export function PermissionSettings({ ref, requests, refresh, onUnsavedChange }: 
       return true;
     } catch (cause) { setError(errorMessage(cause)); return false; }
   }
+
+  const orderedGroups = value
+    ? ['web', ...connectors.map((item) => item.id), ...Object.keys(value)]
+      .filter((group, index, array) => Object.hasOwn(value, group) && array.indexOf(group) === index)
+    : [];
+  const labelFor = (group: string) => {
+    const known = builtInGroupLabels[group];
+    if (known) return t(known);
+    const match = connectors.find((item) => item.id === group);
+    return match ? t('{name} 读取', { name: match.name }) : group;
+  };
+
   return <section className="settings-section" aria-label={t('工具权限')}>
     {!value && !error && <p role="status">{t('正在加载权限…')}</p>}
     {value && <form ref={form} aria-label={t('工具权限')} onChange={() => setDirty(true)} onSubmit={(event) => event.preventDefault()}>
       <div className="settings-card">
-        <label className="settings-row">{t('公开搜索')}<select name="web" defaultValue={value.web}><option value="allow">{t('允许')}</option><option value="ask">{t('每次询问')}</option><option value="deny">{t('禁止')}</option></select></label>
-        <label className="settings-row">{t('GitHub 读取')}<select name="github" defaultValue={value.github}><option value="ask">{t('每次询问')}</option><option value="allow">{t('允许')}</option><option value="deny">{t('禁止')}</option></select></label>
-        <label className="settings-row">{t('Gmail 读取')}<select name="gmail" defaultValue={value.gmail}><option value="ask">{t('每次询问')}</option><option value="allow">{t('允许')}</option><option value="deny">{t('禁止')}</option></select></label>
-        <label className="settings-row">{t('Google Calendar 读取')}<select name="calendar" defaultValue={value.calendar}><option value="ask">{t('每次询问')}</option><option value="allow">{t('允许')}</option><option value="deny">{t('禁止')}</option></select></label>
+        {orderedGroups.map((group) => (
+          <label className="settings-row" key={group}>
+            {labelFor(group)}
+            <select name={group} defaultValue={value[group] ?? 'ask'}>
+              <option value="ask">{t('每次询问')}</option>
+              <option value="allow">{t('允许')}</option>
+              <option value="deny">{t('禁止')}</option>
+            </select>
+          </label>
+        ))}
       </div>
     </form>}
     <Notice error={error} />

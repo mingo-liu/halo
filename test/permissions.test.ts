@@ -17,7 +17,7 @@ test('permission requests enforce expiry, cancellation, revocation and conversat
     const created = store.createRun({ prompt: '读取仓库', requestKey: randomUUID(), trigger: 'manual' });
     store.dispatchAttempt(store.createAttempt(created.id, 0), 1);
     const item = store.getRun(created.id)!;
-    const draft = { runId: item.id, group: 'github', tool: 'github_read', scope: '{"resource":"repositories"}', digest: 'exact-arguments-and-connection', expiresAt: Date.now() + 60_000 } satisfies Omit<Parameters<Store['createAccessRequest']>[0], 'taskId'>;
+    const draft = { runId: item.id, group: 'github', tool: 'github__list_repositories', scope: '{"page":1}', digest: 'exact-arguments-and-connection', expiresAt: Date.now() + 60_000 } satisfies Omit<Parameters<Store['createAccessRequest']>[0], 'taskId'>;
     const first = store.createAccessRequest({ ...draft, taskId: 1 });
     assert.equal(store.createAccessRequest({ ...draft, taskId: 1 }).id, first.id);
     store.decideAccessRequest(first.id, 'approved');

@@ -28,7 +28,7 @@ test('fresh Store sets PRAGMA user_version to latest schema version', async (t) 
   } finally {
     store.close();
   }
-  assert.equal(getUserVersion(path), 4);
+  assert.equal(getUserVersion(path), 5);
 });
 
 test('reopening an already-migrated DB skips v1 migrations and preserves data', async (t) => {
@@ -58,7 +58,7 @@ test('reopening an already-migrated DB skips v1 migrations and preserves data', 
     store.close();
   }
 
-  assert.equal(getUserVersion(path), 4);
+  assert.equal(getUserVersion(path), 5);
   const check = new DatabaseSync(path, { readOnly: true });
   try {
     const index = z.object({ sql: z.string() }).parse(
@@ -97,7 +97,7 @@ test('legacy user_version = 0 database upgrades to version 1 and preserves data'
   } finally {
     store.close();
   }
-  assert.equal(getUserVersion(path), 4);
+  assert.equal(getUserVersion(path), 5);
 });
 
 test('v1 database migrates memory_records into memory_entries_meta and preserves tombstones', async (t) => {
@@ -130,7 +130,7 @@ test('v1 database migrates memory_records into memory_entries_meta and preserves
   } finally {
     store.close();
   }
-  assert.equal(getUserVersion(path), 4);
+  assert.equal(getUserVersion(path), 5);
 });
 
 test('opening a DB with a newer PRAGMA user_version throws without mutating the database', async (t) => {

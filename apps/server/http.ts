@@ -17,17 +17,16 @@ import { Store } from './storage/store.ts';
 import { parseFiles } from './attachments/attachments.ts';
 import { registerModelRoutes } from './models/routes.ts';
 import { registerConnectorRoutes } from './connectors/routes.ts';
-import { GitHubConnector } from './connectors/github/github.ts';
-import { GoogleConnector } from './connectors/google/google.ts';
-import { googleCallbackPath } from './connectors/google/google-oauth.ts';
+import { ConnectorManager } from './connectors/manager.ts';
+import { googleCallbackPath } from './connectors/auth/google-oauth.ts';
 import { mailDecision, mailDraft, mailEdit } from '../../packages/contracts/mail.ts';
 import { recoverWorkspace } from './storage/data-files.ts';
 import { registerDataRoutes } from './storage/data-routes.ts';
 import { memorySettingsUpdate, topicSlug, uncertainBatchResolution, workspaceFileName, workspaceFileUpdate } from '../../packages/contracts/workspace.ts';
 import { contentHash, MemoryMutationService, readMemoryFileState, readWorkspaceFile, replaceWorkspaceFile, topicFilePath, workspaceDirectory } from './agent/workspace-memory.ts';
 import { modelUpdate } from '../../packages/contracts/model.ts';
-import { githubCallbackPath } from './connectors/github/github-oauth.ts';
-import { githubInstalledPath, githubRegistrationPath } from './connectors/github/github-registration.ts';
+import { githubCallbackPath } from './connectors/auth/github-oauth.ts';
+import { githubInstalledPath, githubRegistrationPath } from './connectors/auth/github-registration.ts';
 
 const clientDirectory = fileURLToPath(new URL('../../dist/web', import.meta.url));
 const routeId = z.object({ id });
@@ -43,8 +42,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   const server = fastify({ logger: options.logger ?? false, bodyLimit: 128_000, requestTimeout: 30_000 });
   let store: Store;
   let runtime: AgentRuntime;
-  let github: GitHubConnector;
-  let google: GoogleConnector;
+  let connectors: ConnectorManager;
   let cleanupPending = false;
   function reportResetCleanup(error: unknown) {
     cleanupPending = true;
@@ -52,24 +50,30 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   }
   async function openWorkspace() {
     const nextStore = new Store(join(config.dataDir, 'app.sqlite'), config.sandbox?.mode);
+    let nextConnectors: ConnectorManager | undefined;
     try {
-      const nextGitHub = new GitHubConnector(nextStore, config.dataDir, config.github, config.origin ?? `http://${config.host}:${config.port}`);
-      const nextGoogle = new GoogleConnector(nextStore, config.dataDir, config.google, !!config.google && !config.demo);
+      nextConnectors = new ConnectorManager(nextStore, config.dataDir, {
+        github: config.github,
+        google: config.google,
+        origin: config.origin ?? `http://${config.host}:${config.port}`,
+        mailEnabled: !!config.google && !config.demo,
+      });
       const nextRuntime = await AgentRuntime.open(nextStore, config, {
         report(error, runId) {
           server.log.warn({ runId, errorType: error instanceof Error ? error.name : 'runtime_report' }, 'Agent runtime event');
         },
         completion(event) { server.log.info(event, 'Agent task finished'); },
-      }, nextGitHub, nextGoogle);
-      return { store: nextStore, runtime: nextRuntime, github: nextGitHub, google: nextGoogle };
+      }, nextConnectors);
+      return { store: nextStore, runtime: nextRuntime, connectors: nextConnectors };
     } catch (error) {
+      await nextConnectors?.close();
       nextStore.close();
       throw error;
     }
   }
   try {
     await recoverWorkspace(config.dataDir, { onCleanupError: reportResetCleanup });
-    ({ store, runtime, github, google } = await openWorkspace());
+    ({ store, runtime, connectors } = await openWorkspace());
   } catch (error) {
     release();
     throw error;
@@ -80,13 +84,16 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   let maintenance = false;
   let resetting = false;
   let workspaceOpen = true;
-  async function closeWorkspace(opened: { runtime: AgentRuntime; store: Store }) {
+  async function closeWorkspace(opened: { runtime: AgentRuntime; connectors: ConnectorManager; store: Store }) {
     try { await opened.runtime.close(); }
-    finally { opened.store.close(); }
+    finally {
+      try { await opened.connectors.close(); }
+      finally { opened.store.close(); }
+    }
   }
   server.addHook('preClose', async () => { for (const stop of streams) stop(); });
   server.addHook('onClose', async () => {
-    try { if (workspaceOpen) await closeWorkspace({ runtime, store }); }
+    try { if (workspaceOpen) await closeWorkspace({ runtime, connectors, store }); }
     finally { release(); }
   });
 
@@ -411,15 +418,15 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     return empty;
   });
   function verifyMailReviewer(origin: string | undefined, cookies: string | undefined) {
-    if (!google.oauth || origin !== new URL(google.oauth.config.callbackUrl).origin || !google.canReviewMail(cookies)) {
+    if (!connectors.googleOAuth || origin !== new URL(connectors.googleOAuth.config.callbackUrl).origin || !connectors.canReviewMail(cookies)) {
       throw new HttpError(403, '请在当前浏览器连接 Gmail 发信后审批。');
     }
   }
-  server.get('/api/mail-drafts', async (request) => ({ reviewEnabled: google.canReviewMail(request.headers.cookie), drafts: store.mail.list() }));
+  server.get('/api/mail-drafts', async (request) => ({ reviewEnabled: connectors.canReviewMail(request.headers.cookie), drafts: store.mail.list() }));
   server.patch('/api/mail-drafts/:id', async (request) => {
     const input = mailEdit.parse(request.body);
     verifyMailReviewer(request.headers.origin, request.headers.cookie);
-    return mailDraft.parse(store.mail.edit(routeId.parse(request.params).id, input.version, input.content, google.mailSender()));
+    return mailDraft.parse(store.mail.edit(routeId.parse(request.params).id, input.version, input.content, connectors.mailSender()));
   });
   server.post('/api/mail-drafts/:id/decision', async (request) => {
     const input = mailDecision.parse(request.body);
@@ -429,7 +436,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     if (draft.version !== input.version) throw new HttpError(409, '邮件草稿已更改，请重新审阅。');
     let grant: string | null = null;
     if (draft.state === 'pending' && input.decision === 'approve') {
-      const sender = google.mailSender();
+      const sender = connectors.mailSender();
       if (!sender.grant) throw new HttpError(409, '请先在设置中连接 Gmail 发信。');
       if (draft.account !== sender.account || (draft.grant !== null && draft.grant !== sender.grant) || draft.from !== sender.from) {
         throw new HttpError(409, '发信授权已更改，请编辑并保存为新版本后再审批。');
@@ -473,12 +480,17 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   });
   server.get('/api/preferences', async () => store.getPreferences());
   server.put('/api/preferences', async (request) => store.setPreferences(preferences.parse(request.body)));
-  registerConnectorRoutes(server, () => ({ github, google, runtime }));
+  registerConnectorRoutes(server, () => ({ connectors, runtime }));
   server.get('/api/execution-security', async () => runtime.executionSecurity);
   server.put('/api/execution-security', async (request) => runtime.setExecutionMode(executionModeUpdate.parse(request.body).mode));
   server.get('/api/permissions', async () => store.getPermissions());
   server.put('/api/permissions', async (request) => {
-    const result = store.setPermissions(permissions.partial().parse(request.body));
+    const updates = permissions.parse(request.body);
+    const known = store.getPermissions();
+    for (const key of Object.keys(updates)) {
+      if (!Object.hasOwn(known, key)) throw new HttpError(400, '包含不支持的权限项。');
+    }
+    const result = store.setPermissions(updates);
     runtime.notifyAllRuns();
     void runtime.tick();
     return result;
@@ -493,7 +505,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   });
   registerDataRoutes(server, {
     dataDir: config.dataDir,
-    current: () => ({ store, runtime, github, google }),
+    current: () => ({ store, runtime, connectors }),
     beginMaintenance,
     endMaintenance,
     setResetting: (value) => { resetting = value; },
@@ -505,7 +517,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     closeWorkspace,
     setWorkspaceOpen: (open) => { workspaceOpen = open; },
     assignWorkspace: (next) => {
-      ({ store, runtime, github, google } = next);
+      ({ store, runtime, connectors } = next);
       workspaceOpen = true;
     },
     watchRuntime,

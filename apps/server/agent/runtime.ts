@@ -22,8 +22,7 @@ import { HttpError, required } from '../errors.ts';
 import { deletePiHistory } from '../storage/pi-history.ts';
 import type { Store, StoredAttempt, StoredInput, StoredRun } from '../storage/store.ts';
 import { approvalKey, approvalSignal, haloTools } from './tools.ts';
-import type { GitHubConnector } from '../connectors/github/github.ts';
-import { GoogleConnector } from '../connectors/google/google.ts';
+import { ConnectorManager } from '../connectors/manager.ts';
 import { dispatchMail } from '../connectors/google/gmail-send.ts';
 import { hasSideEffect, replayPolicy, transientFailure } from './execution-policy.ts';
 import { SrtExecutionEnv } from './srt-execution-env.ts';
@@ -104,7 +103,7 @@ export class AgentRuntime {
   readonly #config: Config;
   readonly #report: (error: unknown, runId?: string) => void;
   readonly #onCompletion: (completion: Completion) => void;
-  readonly #google: GoogleConnector;
+  readonly #connectors: ConnectorManager;
   readonly #registry: ReturnType<typeof createRegistry>;
   readonly #distiller: MemoryDistiller;
   readonly #runListeners = new Map<string, Set<() => void>>();
@@ -117,14 +116,14 @@ export class AgentRuntime {
   #stopping = false;
   #admissionPaused = false;
 
-  constructor(harness: Harness, store: Store, config: Config, report: (error: unknown, runId?: string) => void, onCompletion: (completion: Completion) => void, modelService: ModelService, google: GoogleConnector, registry: ReturnType<typeof createRegistry>, sandboxForMode: (mode: ExecutionMode) => SandboxPolicy, sandboxAvailable: boolean) {
+  constructor(harness: Harness, store: Store, config: Config, report: (error: unknown, runId?: string) => void, onCompletion: (completion: Completion) => void, modelService: ModelService, connectors: ConnectorManager, registry: ReturnType<typeof createRegistry>, sandboxForMode: (mode: ExecutionMode) => SandboxPolicy, sandboxAvailable: boolean) {
     this.#harness = harness;
     this.#store = store;
     this.#config = config;
     this.#report = report;
     this.#onCompletion = onCompletion;
     this.modelService = modelService;
-    this.#google = google;
+    this.#connectors = connectors;
     this.#registry = registry;
     this.#sandboxForMode = sandboxForMode;
     this.#sandboxAvailable = sandboxAvailable;
@@ -137,7 +136,12 @@ export class AgentRuntime {
   static async open(store: Store, config: Config, log: {
     report: (error: unknown, runId?: string) => void;
     completion: (completion: Completion) => void;
-  }, github?: GitHubConnector, google = new GoogleConnector(store, config.dataDir, config.google, !!config.google && !config.demo)) {
+  }, connectors = new ConnectorManager(store, config.dataDir, {
+    github: config.github,
+    google: config.google,
+    origin: config.origin ?? `http://${config.host}:${config.port}`,
+    mailEnabled: !!config.google && !config.demo,
+  })) {
     const workspace = workspaceDirectory(config.workspaceDir);
     await mkdir(workspace, { recursive: true });
     initializeWorkspace(workspace);
@@ -156,7 +160,7 @@ export class AgentRuntime {
     const modelService = new ModelService(store, config);
     await modelService.restoreCatalogs();
     const registry = createRegistry();
-    registry.install(haloTools(store, config, github, google, modelService, sandboxPolicy));
+    registry.install(haloTools(store, config, connectors, modelService, sandboxPolicy));
     const bash = createBashTool({
       async prepare(execution, api, context) {
         await api.details({ command: execution.command, cwd: execution.cwd }, context);
@@ -196,7 +200,7 @@ export class AgentRuntime {
       },
       onReport: (event) => log.report(event),
     }, context);
-    return new AgentRuntime(harness, store, config, log.report, log.completion, modelService, google, registry, sandboxForMode, sandboxAvailable);
+    return new AgentRuntime(harness, store, config, log.report, log.completion, modelService, connectors, registry, sandboxForMode, sandboxAvailable);
   }
 
   get executionSecurity(): ExecutionSecurity {
@@ -320,7 +324,7 @@ export class AgentRuntime {
   tick(): Promise<void> {
     if (this.#stopping || this.#admissionPaused) return Promise.resolve();
     if (this.#config.google && !this.#config.demo) {
-      this.#mailCycle ??= dispatchMail(this.#store.mail, this.#google).catch(this.#report).finally(() => { this.#mailCycle = undefined; });
+      this.#mailCycle ??= dispatchMail(this.#store.mail, this.#connectors).catch(this.#report).finally(() => { this.#mailCycle = undefined; });
     }
     // Keep memory maintenance off the 350 ms task scheduling path.
     const now = Date.now();

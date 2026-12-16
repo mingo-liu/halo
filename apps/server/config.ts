@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { z } from 'zod';
-import { githubCallbackPath, githubOAuthConfig } from './connectors/github/github-oauth.ts';
-import { googleCallbackPath, googleOAuthConfig } from './connectors/google/google-oauth.ts';
+import { githubCallbackPath, githubOAuthConfig } from './connectors/auth/github-oauth.ts';
+import { googleCallbackPath, googleOAuthConfig } from './connectors/auth/google-oauth.ts';
 
 import { sandboxSettings } from './agent/sandbox-policy.ts';
 

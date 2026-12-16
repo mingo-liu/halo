@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { z } from 'zod';
 import { dataSummary, memoryArchive, memoryImportResult } from '../packages/contracts/data.ts';
-import { githubConnection, permissions, run, runView, thread } from '../packages/contracts/index.ts';
+import { connectorView, permissions, run, runView, thread } from '../packages/contracts/index.ts';
 import { createServer } from '../apps/server/http.ts';
 import { AgentRuntime } from '../apps/server/agent/runtime.ts';
 import { Store } from '../apps/server/storage/store.ts';
@@ -119,7 +119,7 @@ test('business export includes all tasks beyond UI limits, attachments and histo
   t.mock.method(globalThis, 'fetch', async () => Response.json({ login: 'octocat' }));
   const server = await createServer({ dataDir: directory, workspaceDir: join(root, 'workspace'), host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined });
   try {
-    await server.inject({ method: 'PUT', url: '/api/connectors/github', headers, payload: { token: 'github_pat_DO_NOT_EXPORT' } });
+    await server.inject({ method: 'PUT', url: '/api/connectors/github/token', headers, payload: { token: 'github_pat_DO_NOT_EXPORT' } });
     const item = await submit(server);
     const done = await finished(server, item.id);
     assert.equal(done.artifacts.length, 1);
@@ -134,7 +134,7 @@ test('business export includes all tasks beyond UI limits, attachments and histo
     assert.equal(Buffer.from(file.data, 'base64').toString(), 'PRIVATE_ATTACHMENT_MARKER');
     assert.ok(records.some((entry) => entry.kind === 'history'));
     assert.deepEqual(records.at(-1), { kind: 'end', completed: true });
-    assert.doesNotMatch(exported.body, /github_pat_DO_NOT_EXPORT|encryptedToken|connector.key|submissionId|requestKey/);
+    assert.doesNotMatch(exported.body, /github_pat_DO_NOT_EXPORT|encryptedCredential|encryptedToken|connector.key|submissionId|requestKey/);
     assert.equal((await server.inject({ url: '/api/data/summary' })).statusCode, 200);
     assert.equal((await server.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: '导出后可继续操作' } })).statusCode, 201);
   } finally { await server.close(); await rm(root, { recursive: true, force: true }); }
@@ -145,7 +145,7 @@ test('reset requires explicit confirmation and an idle workspace, removes both s
   let server = fixture.server;
   t.mock.method(globalThis, 'fetch', async () => Response.json({ login: 'octocat' }));
   try {
-    await server.inject({ method: 'PUT', url: '/api/connectors/github', headers, payload: { token: 'github_pat_fixture' } });
+    await server.inject({ method: 'PUT', url: '/api/connectors/github/token', headers, payload: { token: 'github_pat_fixture' } });
     await server.inject({ method: 'POST', url: '/api/data/memory', headers, payload: { key: randomUUID(), memory } });
     const item = await submit(server);
     assert.equal((await server.inject({ method: 'POST', url: '/api/data/reset', payload: { confirmation: '重置 Halo' } })).statusCode, 403);
@@ -158,7 +158,7 @@ test('reset requires explicit confirmation and an idle workspace, removes both s
     assert.equal(reset.statusCode, 200, reset.body);
     assert.deepEqual(dataSummary.parse((await server.inject({ url: '/api/data/summary' })).json()), { threads: 1, runs: 0, attachments: 0, schedules: 0, activeRuns: 0 });
     assert.equal((await server.inject({ url: '/health' })).statusCode, 200);
-    assert.equal(githubConnection.parse((await server.inject({ url: '/api/connectors/github' })).json()).status, 'disconnected');
+    assert.equal(connectorView.parse((await server.inject({ url: '/api/connectors/github' })).json()).connection.status, 'disconnected');
     assert.deepEqual(permissions.parse((await server.inject({ url: '/api/permissions' })).json()), { web: 'allow', github: 'ask', gmail: 'ask', calendar: 'ask' });
     assert.equal((await server.inject({ url: `/api/threads/${item.threadId}/messages` })).statusCode, 404);
     const names = await readdir(fixture.directory);

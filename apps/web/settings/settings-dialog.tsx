@@ -6,8 +6,7 @@ import type { AccessRequest, Preferences } from '../../../packages/contracts/ind
 import { api, errorMessage } from '../shared/api.ts';
 import { LanguageSettings } from './language-settings.tsx';
 import { AppearanceSettings } from './appearance-settings.tsx';
-import { GitHubSettings } from './github-settings.tsx';
-import { GoogleSettings } from './google-settings.tsx';
+import { ConnectorsSettings } from './connectors-settings.tsx';
 import { PermissionSettings } from './permission-settings.tsx';
 import type { PermissionSettingsHandle } from './permission-settings.tsx';
 import { DataSettings } from './data-settings.tsx';
@@ -122,7 +121,7 @@ export function SettingsDialog({ value, requests, loaded, loadError, initialSect
                 </form>
               </section>
             </div>
-            <div id="settings-connectors" hidden={section !== 'connectors'}><GitHubSettings beforeConnect={saveChanges} /><GoogleSettings beforeConnect={saveChanges} /></div>
+            <div id="settings-connectors" hidden={section !== 'connectors'}><ConnectorsSettings beforeConnect={saveChanges} /></div>
             <div id="settings-models" hidden={section !== 'models'}>{section === 'models' && <ModelSettings />}</div>
             <div id="settings-workspace" hidden={section !== 'workspace'}><WorkspaceSettings ref={workspaceSettings} onUnsavedChange={onUnsavedChange} expandedFile={expandedFile} onExpandedChange={(name) => { setExpandedFile(name); content.current?.scrollTo(0, 0); }} /></div>
             <div id="settings-permissions" hidden={section !== 'permissions'}><PermissionSettings ref={permissionSettings} requests={requests} refresh={refresh} onUnsavedChange={setPermissionsDirty} /></div>

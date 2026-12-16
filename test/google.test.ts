@@ -11,20 +11,18 @@ import { setTimeout } from 'node:timers/promises';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { z } from 'zod';
-import { ConnectorCredentials } from '../apps/server/connectors/connector-credentials.ts';
 import { readConfig } from '../apps/server/config.ts';
-import { GmailConnector } from '../apps/server/connectors/google/gmail.ts';
-import { GoogleCalendarConnector } from '../apps/server/connectors/google/google-calendar.ts';
-import { GoogleConnector } from '../apps/server/connectors/google/google.ts';
-import { googleCallbackPath, googleCredential, googleScopes } from '../apps/server/connectors/google/google-oauth.ts';
+import { googleCallbackPath, googleCredential, googleScopes } from '../apps/server/connectors/auth/google-oauth.ts';
+import { ConnectorCredentials } from '../apps/server/connectors/connector-credentials.ts';
+import { ConnectorManager } from '../apps/server/connectors/manager.ts';
 import { createServer } from '../apps/server/http.ts';
 import { Store } from '../apps/server/storage/store.ts';
-import { googleConnections, permissions, run, runView, thread } from '../packages/contracts/index.ts';
-import type { GoogleService, RunView } from '../packages/contracts/index.ts';
-import type { GoogleAuthorizationRequest } from '../packages/contracts/google.ts';
+import { connectorAuthorizeResponse, connectorView, permissions, run, runView, thread } from '../packages/contracts/index.ts';
+import type { ConnectorAuthorizeRequest, GoogleService, RunView } from '../packages/contracts/index.ts';
 import { mailContent, mailDraft, mailDraftList } from '../packages/contracts/mail.ts';
 
-const oauth = { clientId: 'fixture-client', clientSecret: 'fixture-client-secret', callbackUrl: `http://127.0.0.1:8788${googleCallbackPath}` };
+const origin = 'http://127.0.0.1:8788';
+const oauth = { clientId: 'fixture-client', clientSecret: 'fixture-client-secret', callbackUrl: `${origin}${googleCallbackPath}` };
 const scopes = ['openid', 'email', ...googleScopes.gmail, ...googleScopes.calendar];
 const token = { access_token: 'fixture-access-secret', refresh_token: 'fixture-refresh-secret', expires_in: 3600, token_type: 'Bearer', scope: scopes.join(' ') };
 const identity = { sub: 'google-subject', email: 'owner@example.com', email_verified: true };
@@ -40,8 +38,8 @@ const message = { id: 'abc', threadId: 'thread1', snippet: 'Private mail', label
 async function fixture(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'halo-google-'));
   const store = new Store(join(directory, 'app.sqlite'));
-  const value = { directory, store, google: new GoogleConnector(store, directory, oauth) };
-  t.after(async () => { value.store.close(); await rm(directory, { recursive: true, force: true }); });
+  const value = { directory, store, connectors: new ConnectorManager(store, directory, { google: oauth, origin, mailEnabled: true }) };
+  t.after(async () => { await value.connectors.close(); value.store.close(); await rm(directory, { recursive: true, force: true }); });
   return value;
 }
 
@@ -75,19 +73,19 @@ function provider(t: TestContext, respond?: (url: URL, options?: RequestInit) =>
   return requests;
 }
 
-async function connect(google: GoogleConnector, service: GoogleService) {
-  const authorization = google.beginAuthorization(service);
+async function connect(connectors: ConnectorManager, service: GoogleService) {
+  const authorization = connectors.beginAuthorize(service, origin, { service, granular: false });
   const state = new URL(authorization.url).searchParams.get('state');
-  await google.completeAuthorization({ state, code: 'fixture-code' }, authorization.cookie);
+  await connectors.completeGoogleAuthorization({ state, code: 'fixture-code' }, authorization.cookie);
   return authorization;
 }
 
 function expire(store: Store, directory: string) {
-  const saved = store.getGoogleConnection();
+  const saved = store.connectors.getAccount('google');
   assert.ok(saved);
   const cipher = new ConnectorCredentials(directory);
   const credential = googleCredential.parse(JSON.parse(cipher.decrypt(saved.encryptedCredential)));
-  store.saveGoogleConnection({ ...saved, encryptedCredential: cipher.encrypt(JSON.stringify({ ...credential, expiresAt: 0 })) });
+  store.connectors.saveAccount({ ...saved, encryptedCredential: cipher.encrypt(JSON.stringify({ ...credential, expiresAt: 0 })) });
 }
 
 test('Google config is optional, requires both secrets, and validates callback origins', () => {
@@ -102,36 +100,39 @@ test('Google config is optional, requires both secrets, and validates callback o
 test('OAuth binds browser state and PKCE, encrypts credentials, and preserves each service across reopen', async (t) => {
   const value = await fixture(t);
   const requests = provider(t);
-  const authorization = value.google.beginAuthorization('gmail');
+  const authorization = value.connectors.beginAuthorize('gmail', origin, { service: 'gmail', granular: false });
+  assert.equal(authorization.kind, 'popup');
   const url = new URL(authorization.url);
   const state = url.searchParams.get('state');
   assert.equal(url.searchParams.get('access_type'), 'offline');
   assert.equal(url.searchParams.get('prompt'), 'select_account consent');
   assert.ok(url.searchParams.get('scope')?.includes(googleScopes.gmail[0] ?? 'missing'));
   assert.ok(!url.searchParams.get('scope')?.includes(googleScopes.calendar[0] ?? 'missing'));
-  await assert.rejects(value.google.completeAuthorization({ state, code: 'code' }, 'halo_google_oauth=wrong'), /校验/);
+  await assert.rejects(value.connectors.completeGoogleAuthorization({ state, code: 'code' }, 'halo_google_oauth=wrong'), /校验/);
   assert.equal(requests.length, 0);
-  await value.google.completeAuthorization({ state, code: 'code' }, authorization.cookie);
+  await value.connectors.completeGoogleAuthorization({ state, code: 'code' }, authorization.cookie);
   const exchange = requests.find((item) => item.url.pathname === '/token');
   const verifier = new URLSearchParams(String(exchange?.options?.body)).get('code_verifier');
   assert.ok(verifier);
   assert.equal(createHash('sha256').update(verifier).digest('base64url'), url.searchParams.get('code_challenge'));
-  assert.equal(value.google.status().gmail.status, 'connected');
-  assert.equal(value.google.status().calendar.status, 'disconnected');
-  assert.doesNotMatch(JSON.stringify(value.store.getGoogleConnection()), secrets);
-  assert.doesNotMatch(JSON.stringify(value.google.status()), secrets);
+  assert.equal(value.connectors.view('gmail').connection.status, 'connected');
+  assert.equal(value.connectors.view('calendar').connection.status, 'disconnected');
+  assert.doesNotMatch(JSON.stringify(value.store.connectors.getAccount('google')), secrets);
+  assert.doesNotMatch(JSON.stringify(value.connectors.listViews()), secrets);
   assert.equal((await stat(join(value.directory, 'connector.key'))).mode & 0o777, 0o600);
-  await assert.rejects(value.google.completeAuthorization({ state, code: 'code' }, authorization.cookie), /过期/);
-  await connect(value.google, 'calendar');
+  await assert.rejects(value.connectors.completeGoogleAuthorization({ state, code: 'code' }, authorization.cookie), /过期/);
+  await connect(value.connectors, 'calendar');
+  await value.connectors.close();
   value.store.close();
   value.store = new Store(join(value.directory, 'app.sqlite'));
-  value.google = new GoogleConnector(value.store, value.directory, oauth);
-  assert.equal(value.google.status().gmail.status, 'connected');
-  assert.equal(value.google.status().calendar.status, 'connected');
+  value.connectors = new ConnectorManager(value.store, value.directory, { google: oauth, origin, mailEnabled: true });
+  assert.equal(value.connectors.view('gmail').connection.status, 'connected');
+  assert.equal(value.connectors.view('calendar').connection.status, 'connected');
   assert.doesNotMatch((await readFile(join(value.directory, 'app.sqlite'))).toString(), secrets);
-  const noConfig = new GoogleConnector(value.store, value.directory);
-  assert.equal(noConfig.status().gmail.status, 'error');
-  assert.throws(() => noConfig.beginAuthorization('gmail'), /尚未配置/);
+  const noConfig = new ConnectorManager(value.store, value.directory, { origin });
+  assert.equal(noConfig.view('gmail').connection.status, 'error');
+  assert.throws(() => noConfig.beginAuthorize('gmail', origin), /尚未配置/);
+  await noConfig.close();
 });
 
 test('cancelled, expired, partial and wrong-account grants preserve the working connection', async (t) => {
@@ -142,20 +143,22 @@ test('cancelled, expired, partial and wrong-account grants preserve the working 
     if (url.pathname === '/v1/userinfo' && mode === 'wrong') return Response.json({ ...identity, sub: 'another-account' });
     return undefined;
   });
-  await connect(value.google, 'gmail');
-  const previous = value.store.getGoogleConnection();
+  await connect(value.connectors, 'gmail');
+  const previousAccount = value.store.connectors.getAccount('google');
+  const previousServices = value.store.connectors.listServices('google');
   mode = 'partial';
-  await assert.rejects(connect(value.google, 'calendar'), /未授予/);
+  await assert.rejects(connect(value.connectors, 'calendar'), /未授予/);
   mode = 'wrong';
-  await assert.rejects(connect(value.google, 'calendar'), /已连接的 Google 账号/);
-  const cancelled = value.google.beginAuthorization('calendar');
-  await assert.rejects(value.google.completeAuthorization({ state: new URL(cancelled.url).searchParams.get('state'), error: 'access_denied' }, cancelled.cookie), /已取消/);
-  const expired = value.google.beginAuthorization('calendar');
+  await assert.rejects(connect(value.connectors, 'calendar'), /已连接的 Google 账号/);
+  const cancelled = value.connectors.beginAuthorize('calendar', origin);
+  await assert.rejects(value.connectors.completeGoogleAuthorization({ state: new URL(cancelled.url).searchParams.get('state'), error: 'access_denied' }, cancelled.cookie), /已取消/);
+  const expired = value.connectors.beginAuthorize('calendar', origin);
   const now = Date.now();
   const clock = t.mock.method(Date, 'now', () => now + 11 * 60_000);
-  await assert.rejects(value.google.completeAuthorization({ state: new URL(expired.url).searchParams.get('state'), code: 'code' }, expired.cookie), /过期/);
+  await assert.rejects(value.connectors.completeGoogleAuthorization({ state: new URL(expired.url).searchParams.get('state'), code: 'code' }, expired.cookie), /过期/);
   clock.mock.restore();
-  assert.deepEqual(value.store.getGoogleConnection(), previous);
+  assert.deepEqual(value.store.connectors.getAccount('google'), previousAccount);
+  assert.deepEqual(value.store.connectors.listServices('google'), previousServices);
 });
 
 test('after both Google services are disconnected, a new account must supply its own refresh token', async (t) => {
@@ -168,23 +171,23 @@ test('after both Google services are disconnected, a new account must supply its
     if (url.pathname === '/token' && omitRefresh) return Response.json({ ...token, refresh_token: undefined });
     return undefined;
   });
-  await connect(value.google, 'gmail');
-  await connect(value.google, 'calendar');
-  value.google.disable('gmail');
-  assert.equal(value.google.status().calendar.status, 'connected');
+  await connect(value.connectors, 'gmail');
+  await connect(value.connectors, 'calendar');
+  value.connectors.disconnectService('gmail');
+  assert.equal(value.connectors.view('calendar').connection.status, 'connected');
   switchAccount = true;
-  await assert.rejects(connect(value.google, 'gmail'), /已连接的 Google 账号/);
-  value.google.disable('calendar');
-  const disconnected = value.store.getGoogleConnection();
+  await assert.rejects(connect(value.connectors, 'gmail'), /已连接的 Google 账号/);
+  value.connectors.disconnectService('calendar');
+  const disconnectedAccount = value.store.connectors.getAccount('google');
   omitRefresh = true;
-  await assert.rejects(connect(value.google, 'calendar'), /离线访问/);
-  assert.deepEqual(value.store.getGoogleConnection(), disconnected);
+  await assert.rejects(connect(value.connectors, 'calendar'), /离线访问/);
+  assert.deepEqual(value.store.connectors.getAccount('google'), disconnectedAccount);
   omitRefresh = false;
-  const authorization = await connect(value.google, 'calendar');
+  const authorization = await connect(value.connectors, 'calendar');
   assert.equal(new URL(authorization.url).searchParams.has('login_hint'), false);
-  assert.equal(value.store.getGoogleConnection()?.subject, nextAccount.sub);
-  assert.equal(value.google.status().gmail.status, 'disconnected');
-  assert.equal(value.google.status().calendar.status, 'connected');
+  assert.equal(value.store.connectors.getAccount('google')?.subject, nextAccount.sub);
+  assert.equal(value.connectors.view('gmail').connection.status, 'disconnected');
+  assert.equal(value.connectors.view('calendar').connection.status, 'connected');
 });
 
 test('refresh is shared, retains a missing refresh token, and does not invalidate approvals', async (t) => {
@@ -194,33 +197,37 @@ test('refresh is shared, retains a missing refresh token, and does not invalidat
     if (url.pathname === '/token' && omitRefresh) return Response.json({ ...token, refresh_token: undefined });
     return undefined;
   });
-  await connect(value.google, 'gmail');
+  await connect(value.connectors, 'gmail');
   omitRefresh = true;
-  await connect(value.google, 'calendar');
-  const revision = value.google.revision('gmail');
+  await connect(value.connectors, 'calendar');
+  const revision = value.connectors.serviceRevision('gmail');
   expire(value.store, value.directory);
   const before = requests.filter((item) => item.url.pathname === '/token').length;
-  await Promise.all([value.google.check('gmail'), value.google.check('calendar')]);
+  await Promise.all([value.connectors.check('gmail'), value.connectors.check('calendar')]);
   assert.equal(requests.filter((item) => item.url.pathname === '/token').length, before + 1);
-  assert.equal(value.google.revision('gmail'), revision);
-  const credential = googleCredential.parse(JSON.parse(new ConnectorCredentials(value.directory).decrypt(value.store.getGoogleConnection()?.encryptedCredential ?? '')));
+  assert.equal(value.connectors.serviceRevision('gmail'), revision);
+  const credential = googleCredential.parse(JSON.parse(new ConnectorCredentials(value.directory).decrypt(value.store.connectors.getAccount('google')?.encryptedCredential ?? '')));
   assert.equal(credential.refreshToken, token.refresh_token);
 });
 
 test('cancelling a popup preserves connected services and cannot cancel a newer authorization', async (t) => {
   const value = await fixture(t);
   provider(t);
-  await connect(value.google, 'gmail');
-  const previous = value.store.getGoogleConnection();
-  const cancelled = value.google.beginAuthorization('calendar');
-  value.google.cancelAuthorization(cancelled.state);
-  await assert.rejects(value.google.completeAuthorization({ state: cancelled.state, code: 'code' }, cancelled.cookie), /过期/);
-  assert.deepEqual(value.store.getGoogleConnection(), previous);
-  const latest = value.google.beginAuthorization('calendar');
-  value.google.cancelAuthorization(cancelled.state);
-  await value.google.completeAuthorization({ state: latest.state, code: 'code' }, latest.cookie);
-  assert.equal(value.google.status().calendar.status, 'connected');
-  assert.equal(value.google.status().gmail.status, 'connected');
+  await connect(value.connectors, 'gmail');
+  const previousAccount = value.store.connectors.getAccount('google');
+  const previousServices = value.store.connectors.listServices('google');
+  const cancelled = value.connectors.beginAuthorize('calendar', origin);
+  assert.equal(cancelled.kind, 'popup');
+  value.connectors.cancelAuthorization('calendar', cancelled.state);
+  await assert.rejects(value.connectors.completeGoogleAuthorization({ state: cancelled.state, code: 'code' }, cancelled.cookie), /过期/);
+  assert.deepEqual(value.store.connectors.getAccount('google'), previousAccount);
+  assert.deepEqual(value.store.connectors.listServices('google'), previousServices);
+  const latest = value.connectors.beginAuthorize('calendar', origin);
+  assert.equal(latest.kind, 'popup');
+  value.connectors.cancelAuthorization('calendar', cancelled.state);
+  await value.connectors.completeGoogleAuthorization({ state: latest.state, code: 'code' }, latest.cookie);
+  assert.equal(value.connectors.view('calendar').connection.status, 'connected');
+  assert.equal(value.connectors.view('gmail').connection.status, 'connected');
 });
 
 test('cancelling while Google exchanges a code prevents a late connection', async (t) => {
@@ -229,48 +236,54 @@ test('cancelling while Google exchanges a code prevents a late connection', asyn
   let started = () => {};
   const entered = new Promise<void>((resolve) => { started = resolve; });
   provider(t, (url) => url.pathname === '/token' ? new Promise<Response>((resolve) => { release = resolve; started(); }) : undefined);
-  const authorization = value.google.beginAuthorization('gmail');
-  const completing = value.google.completeAuthorization({ state: authorization.state, code: 'code' }, authorization.cookie);
+  const authorization = value.connectors.beginAuthorize('gmail', origin, { service: 'gmail', granular: false });
+  assert.equal(authorization.kind, 'popup');
+  const completing = value.connectors.completeGoogleAuthorization({ state: authorization.state, code: 'code' }, authorization.cookie);
   await entered;
-  value.google.cancelAuthorization(authorization.state);
+  value.connectors.cancelAuthorization('gmail', authorization.state);
   release(Response.json(token));
   await assert.rejects(completing, /取代/);
-  assert.equal(value.google.status().authorized, false);
+  assert.equal(value.store.connectors.getAccount('google'), undefined);
 });
 
-test('Gmail reads metadata, threads, MIME bodies and offsets; Calendar preserves all-day dates and expands repeats', async (t) => {
+test('Gmail MCP server reads metadata, threads, MIME bodies and offsets; Calendar preserves all-day dates and expands repeats', async (t) => {
   const value = await fixture(t);
   let html = false;
   const requests = provider(t, (url) => url.pathname.endsWith('/messages/abc') && html ? Response.json({ ...message, payload: {
     mimeType: 'text/html', body: { data: Buffer.from('<style>hidden</style><p>Hello &amp; &#x4e16;&#30028;</p><script>evil()</script>').toString('base64url') },
   } }) : undefined);
-  await connect(value.google, 'gmail');
-  await connect(value.google, 'calendar');
-  const gmail = new GmailConnector(value.google);
-  const calendar = new GoogleCalendarConnector(value.google);
-  const found = await gmail.read({ resource: 'search', query: 'is:unread', pageToken: 'page-1' });
-  assert.match(JSON.stringify(found), /Private subject|mail-page-2/);
+  await connect(value.connectors, 'gmail');
+  await connect(value.connectors, 'calendar');
+  const found = await value.connectors.callTool('gmail', 'search_messages', { query: 'is:unread', pageToken: 'page-1' });
+  assert.match(found, /Private subject|mail-page-2/);
   assert.ok(requests.some((item) => item.url.searchParams.get('pageToken') === 'page-1'));
-  const first = await gmail.read({ resource: 'message', id: 'abc' });
-  assert.match(JSON.stringify(first), /"nextOffset":8000/);
-  assert.doesNotMatch(JSON.stringify(first), /Duplicate HTML|attachment-not-body/);
-  assert.match(JSON.stringify(await gmail.read({ resource: 'message', id: 'abc', offset: 8000 })), /"nextOffset":null/);
-  assert.match(JSON.stringify(await gmail.read({ resource: 'thread', id: 'thread1' })), /"messageIds":\["abc"\]/);
+  const first = await value.connectors.callTool('gmail', 'get_message', { id: 'abc' });
+  assert.match(first, /"nextOffset":8000/);
+  assert.doesNotMatch(first, /Duplicate HTML|attachment-not-body/);
+  assert.match(await value.connectors.callTool('gmail', 'get_message', { id: 'abc', offset: 8000 }), /"nextOffset":null/);
+  assert.match(await value.connectors.callTool('gmail', 'get_thread', { id: 'thread1' }), /"messageIds":\["abc"\]/);
   html = true;
-  const body = await gmail.read({ resource: 'message', id: 'abc' });
-  assert.match(JSON.stringify(body), /Hello & 世界/);
-  assert.doesNotMatch(JSON.stringify(body), /evil|hidden/);
-  assert.match(JSON.stringify(await calendar.read({ resource: 'calendars' })), /cal-page-2/);
-  const events = await calendar.read({ resource: 'events', calendarId: 'owner@example.com', timeMin: '2026-12-05T00:00:00+08:00', timeMax: '2026-12-06T00:00:00+08:00', timezone: 'Asia/Singapore' });
-  assert.match(JSON.stringify(events), /"date":"2026-12-06"/);
-  assert.match(JSON.stringify(events), /"descriptionTruncated":true/);
+  const body = await value.connectors.callTool('gmail', 'get_message', { id: 'abc' });
+  assert.match(body, /Hello & 世界/);
+  assert.doesNotMatch(body, /evil|hidden/);
+  assert.match(await value.connectors.callTool('calendar', 'list_calendars', {}), /cal-page-2/);
+  const events = await value.connectors.callTool('calendar', 'list_events', {
+    calendarId: 'owner@example.com',
+    timeMin: '2026-12-05T00:00:00+08:00',
+    timeMax: '2026-12-06T00:00:00+08:00',
+    timezone: 'Asia/Singapore',
+  });
+  assert.match(events, /"date":"2026-12-06"/);
+  assert.match(events, /"descriptionTruncated":true/);
   const request = requests.find((item) => item.url.pathname.endsWith('/events'));
   assert.equal(request?.url.searchParams.get('singleEvents'), 'true');
   assert.equal(request?.url.searchParams.get('orderBy'), 'startTime');
   assert.equal(request?.url.searchParams.get('timeZone'), 'Asia/Singapore');
   const count = requests.length;
-  await assert.rejects(calendar.read({ resource: 'events', calendarId: 'primary', timeMin: '2026-12-06T00:00:00Z', timeMax: '2026-12-05T00:00:00Z', timezone: 'Asia/Singapore' }));
-  await assert.rejects(gmail.read({ resource: 'message', id: '../profile' }));
+  await assert.rejects(value.connectors.callTool('calendar', 'list_events', {
+    calendarId: 'primary', timeMin: '2026-12-06T00:00:00Z', timeMax: '2026-12-05T00:00:00Z', timezone: 'Asia/Singapore',
+  }));
+  await assert.rejects(value.connectors.callTool('gmail', 'get_message', { id: '../profile' }));
   assert.equal(requests.length, count);
 });
 
@@ -285,31 +298,31 @@ test('disabling wins over pending callbacks and reads; revoke failure leaves bot
     if (url.pathname === '/revoke' && revokeFails) return Response.json({ error: 'server_error' }, { status: 503 });
     return undefined;
   });
-  await connect(value.google, 'gmail');
-  await connect(value.google, 'calendar');
-  const pending = value.google.beginAuthorization('gmail');
-  value.google.disable('gmail');
-  await assert.rejects(value.google.completeAuthorization({ state: new URL(pending.url).searchParams.get('state'), code: 'code' }, pending.cookie), /取代/);
-  await connect(value.google, 'gmail');
+  await connect(value.connectors, 'gmail');
+  await connect(value.connectors, 'calendar');
+  const pending = value.connectors.beginAuthorize('gmail', origin, { service: 'gmail', granular: false });
+  value.connectors.disconnectService('gmail');
+  await assert.rejects(value.connectors.completeGoogleAuthorization({ state: new URL(pending.url).searchParams.get('state'), code: 'code' }, pending.cookie), /取代/);
+  await connect(value.connectors, 'gmail');
   hold = true;
   const entered = new Promise<void>((resolve) => { started = resolve; });
-  const reading = value.google.check('gmail');
+  const reading = value.connectors.check('gmail');
   await entered;
-  value.google.disable('gmail');
+  value.connectors.disconnectService('gmail');
   release(Response.json({ emailAddress: identity.email }));
   await assert.rejects(reading, /连接已更改/);
-  assert.equal(value.google.status().calendar.status, 'connected');
+  assert.equal(value.connectors.view('calendar').connection.status, 'connected');
   revokeFails = true;
-  await assert.rejects(value.google.disconnect(), /服务已停用/);
-  assert.equal(value.google.status().gmail.status, 'disconnected');
-  assert.equal(value.google.status().calendar.status, 'disconnected');
-  assert.equal(value.google.status().authorized, true);
+  await assert.rejects(value.connectors.disconnectProvider('google'), /服务已停用/);
+  assert.equal(value.connectors.view('gmail').connection.status, 'disconnected');
+  assert.equal(value.connectors.view('calendar').connection.status, 'disconnected');
+  assert.ok(value.store.connectors.getAccount('google'));
   revokeFails = false;
-  await value.google.disconnect();
-  assert.equal(value.google.status().authorized, false);
+  await value.connectors.disconnectProvider('google');
+  assert.equal(value.store.connectors.getAccount('google'), undefined);
 });
 
-test('old databases acquire safe permission defaults without losing prior policies', async (t) => {
+test('old databases upgrade cleanly to v5 unified connector tables and safe permission defaults', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'halo-google-migration-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, 'app.sqlite');
@@ -318,7 +331,7 @@ test('old databases acquire safe permission defaults without losing prior polici
   old.close();
   const store = new Store(path);
   try {
-    assert.deepEqual(store.getPermissions(), { web: 'deny', github: 'allow', gmail: 'ask', calendar: 'ask' });
+    assert.deepEqual(store.getPermissions(), { web: 'deny', github: 'ask', gmail: 'ask', calendar: 'ask' });
     store.setPermissions({ gmail: 'deny', calendar: 'allow' });
     store.setPermissions({ web: 'allow', github: 'ask' });
     assert.equal(store.getPermissions().gmail, 'deny');
@@ -336,31 +349,31 @@ test('missing offline credentials, revoked refresh tokens and malformed API data
     if (url.pathname === '/revoke') return Response.json({ error: 'invalid_token' }, { status: 400 });
     return undefined;
   });
-  await assert.rejects(connect(value.google, 'gmail'), /离线访问/);
-  assert.equal(value.google.status().authorized, false);
+  await assert.rejects(connect(value.connectors, 'gmail'), /离线访问/);
+  assert.equal(value.store.connectors.getAccount('google'), undefined);
   mode = 'normal';
-  await connect(value.google, 'gmail');
+  await connect(value.connectors, 'gmail');
   expire(value.store, value.directory);
   mode = 'expired';
-  await assert.rejects(value.google.check('gmail'), /授权已失效/);
-  assert.equal(value.google.status().gmail.status, 'error');
-  assert.doesNotMatch(JSON.stringify(value.google.status()), secrets);
+  await assert.rejects(value.connectors.check('gmail'), /授权已失效/);
+  assert.equal(value.connectors.view('gmail').connection.status, 'error');
+  assert.doesNotMatch(JSON.stringify(value.connectors.view('gmail')), secrets);
   mode = 'normal';
-  await connect(value.google, 'gmail');
+  await connect(value.connectors, 'gmail');
   mode = 'malformed';
-  await assert.rejects(value.google.check('gmail'), /无法识别的数据/);
-  assert.doesNotMatch(JSON.stringify(value.google.status()), secrets);
-  await value.google.disconnect();
-  assert.equal(value.google.status().authorized, false);
+  await assert.rejects(value.connectors.check('gmail'), /无法识别的数据/);
+  assert.doesNotMatch(JSON.stringify(value.connectors.view('gmail')), secrets);
+  await value.connectors.disconnectProvider('google');
+  assert.equal(value.store.connectors.getAccount('google'), undefined);
 });
 
-test('Google API and agent enforce approvals across restart, hide secrets and cancel access on disable', { timeout: 30_000 }, async (t) => {
+test('Google MCP API and agent enforce approvals across restart, hide secrets and cancel access on disable', { timeout: 30_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'halo-google-agent-'));
   const previousHome = process.env.HOME;
   process.env.HOME = directory;
   t.after(() => { if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome; });
   const requests = provider(t);
-  let tool = 'gmail_read';
+  let tool = 'gmail__search_messages';
   const modelInputs: string[] = [];
   const model = createModelServer(async (request, response) => {
     let text = '';
@@ -368,9 +381,7 @@ test('Google API and agent enforce approvals across restart, hide secrets and ca
     modelInputs.push(text);
     const body = z.object({ messages: z.object({ role: z.string() }).array() }).parse(JSON.parse(text));
     const finished = body.messages.some((item) => item.role === 'tool');
-    const args = tool === 'gmail_read'
-      ? { resource: 'search', query: 'is:unread', id: '', pageToken: '', offset: 0 }
-      : { resource: 'calendars', calendarId: '', timeMin: '', timeMax: '', timezone: '', pageToken: '' };
+    const args = tool === 'gmail__search_messages' ? { query: 'is:unread' } : {};
     const delta = finished ? { role: 'assistant', content: '已完成读取。' } : { role: 'assistant',
       tool_calls: [{ index: 0, id: 'google-call', type: 'function', function: { name: tool, arguments: JSON.stringify(args) } }] };
     response.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -384,14 +395,16 @@ test('Google API and agent enforce approvals across restart, hide secrets and ca
   const config = readConfig({ HALO_DATA_DIR: directory, GOOGLE_CLIENT_ID: oauth.clientId, GOOGLE_CLIENT_SECRET: oauth.clientSecret });
   let server = await createServer(config);
   await configureModel(server, { model: 'fixture', api: 'chat-completions', apiKey: 'fake-model-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
-  async function authorize(service: GoogleService) {
-    const start = await server.inject({ method: 'POST', url: '/api/connectors/google/oauth', headers, payload: { service } });
+  async function authorize(service: 'gmail' | 'calendar') {
+    const start = await server.inject({ method: 'POST', url: `/api/connectors/${service}/authorize`, headers, payload: { service, granular: false } });
     assert.equal(start.statusCode, 200, start.body);
-    const url = new URL(z.object({ url: z.string() }).parse(start.json()).url);
+    const parsed = connectorAuthorizeResponse.parse(start.json());
+    assert.equal(parsed.kind, 'popup');
+    const url = new URL(parsed.url);
     const cookie = start.cookies[0];
     assert.ok(cookie);
     const callback = await server.inject({ url: `${googleCallbackPath}?state=${url.searchParams.get('state')}&code=code`, cookies: { [cookie.name]: cookie.value } });
-    const completed = new URL(String(callback.headers.location), 'http://127.0.0.1:8788');
+    const completed = new URL(String(callback.headers.location), origin);
     const result = new URLSearchParams(completed.hash.slice(1));
     assert.equal(result.get('googleOAuth'), url.searchParams.get('state'));
     assert.equal(result.get('result'), 'connected');
@@ -412,19 +425,21 @@ test('Google API and agent enforce approvals across restart, hide secrets and ca
     throw new Error('Google task did not reach expected state');
   }
   try {
-    assert.equal((await server.inject({ method: 'POST', url: '/api/connectors/google/oauth', payload: { service: 'gmail' } })).statusCode, 403);
-    assert.equal((await server.inject({ method: 'POST', url: '/api/connectors/google/oauth', headers: { ...headers, origin: 'https://evil.example' }, payload: { service: 'gmail' } })).statusCode, 403);
-    const cancelledAuthorization = await server.inject({ method: 'POST', url: '/api/connectors/google/oauth', headers, payload: { service: 'gmail' } });
-    const cancelledState = z.object({ state: z.string() }).parse(cancelledAuthorization.json()).state;
-    assert.equal((await server.inject({ method: 'POST', url: '/api/connectors/google/oauth/cancel', payload: { state: cancelledState } })).statusCode, 403);
-    assert.equal((await server.inject({ method: 'POST', url: '/api/connectors/google/oauth/cancel', headers, payload: { state: cancelledState } })).statusCode, 200);
+    assert.equal((await server.inject({ method: 'POST', url: '/api/connectors/gmail/authorize', payload: {} })).statusCode, 403);
+    assert.equal((await server.inject({ method: 'POST', url: '/api/connectors/gmail/authorize', headers: { ...headers, origin: 'https://evil.example' }, payload: {} })).statusCode, 403);
+    const cancelledAuthorization = await server.inject({ method: 'POST', url: '/api/connectors/gmail/authorize', headers, payload: { granular: false } });
+    const cancelledParsed = connectorAuthorizeResponse.parse(cancelledAuthorization.json());
+    assert.equal(cancelledParsed.kind, 'popup');
+    const cancelledState = cancelledParsed.state;
+    assert.equal((await server.inject({ method: 'POST', url: '/api/connectors/gmail/authorize/cancel', payload: { state: cancelledState } })).statusCode, 403);
+    assert.equal((await server.inject({ method: 'POST', url: '/api/connectors/gmail/authorize/cancel', headers, payload: { state: cancelledState } })).statusCode, 200);
     const cookie = cancelledAuthorization.cookies[0];
     assert.ok(cookie);
     const expired = await server.inject({ url: `${googleCallbackPath}?state=${cancelledState}&code=code`, cookies: { [cookie.name]: cookie.value } });
-    assert.equal(new URLSearchParams(new URL(String(expired.headers.location), 'http://127.0.0.1:8788').hash.slice(1)).get('result'), 'expired');
+    assert.equal(new URLSearchParams(new URL(String(expired.headers.location), origin).hash.slice(1)).get('result'), 'expired');
     await authorize('gmail');
     await authorize('calendar');
-    assert.equal(googleConnections.parse((await server.inject({ url: '/api/connectors/google' })).json()).gmail.status, 'connected');
+    assert.equal(connectorView.parse((await server.inject({ url: '/api/connectors/gmail' })).json()).connection.status, 'connected');
     const item = await submit();
     const parked = await waitFor(item.id, (view) => view.accessRequests.some((entry) => entry.status === 'pending'));
     assert.equal(requests.filter((request) => request.url.pathname.endsWith('/messages')).length, 0);
@@ -438,18 +453,18 @@ test('Google API and agent enforce approvals across restart, hide secrets and ca
     assert.equal((await server.inject({ method: 'POST', url: `/api/access-requests/${access.id}/decision`, headers, payload: { decision: 'approved' } })).statusCode, 200);
     const done = await waitFor(item.id, (view) => view.run.status === 'succeeded');
     assert.equal(done.accessRequests[0]?.status, 'applied');
-    assert.ok(done.items.some((entry) => entry.kind === 'tool' && entry.name === 'gmail_read' && entry.state === 'done'));
+    assert.ok(done.items.some((entry) => entry.kind === 'tool' && entry.name === 'gmail__search_messages' && entry.state === 'done'));
     assert.match(modelInputs.at(-1) ?? '', /Private subject/);
     assert.doesNotMatch(modelInputs.join('\n'), secrets);
-    tool = 'google_calendar_read';
+    tool = 'calendar__list_calendars';
     const cancelled = await submit();
     await waitFor(cancelled.id, (view) => view.accessRequests.some((entry) => entry.status === 'pending'));
-    assert.equal((await server.inject({ method: 'DELETE', url: '/api/connectors/google/calendar', headers })).statusCode, 200);
+    assert.equal((await server.inject({ method: 'DELETE', url: '/api/connectors/calendar', headers })).statusCode, 200);
     const stopped = await waitFor(cancelled.id, (view) => view.run.status === 'succeeded');
     assert.equal(stopped.accessRequests[0]?.status, 'cancelled');
     assert.ok(stopped.items.some((entry) => entry.kind === 'tool' && entry.state === 'error'));
     assert.equal(requests.filter((request) => request.url.pathname.endsWith('/calendarList')).length, 0);
-    tool = 'gmail_read';
+    tool = 'gmail__search_messages';
     await server.inject({ method: 'PUT', url: '/api/permissions', headers, payload: { gmail: 'deny' } });
     const denied = await submit();
     const rejected = await waitFor(denied.id, (view) => view.run.status === 'succeeded');
@@ -460,7 +475,7 @@ test('Google API and agent enforce approvals across restart, hide secrets and ca
     assert.doesNotMatch(exported.body, /encryptedCredential|encryptedToken|refreshToken|fixture-access-secret|fixture-refresh-secret|fixture-client-secret/);
     const reset = await server.inject({ method: 'POST', url: '/api/data/reset', headers, payload: { confirmation: '重置 Halo' } });
     assert.equal(reset.statusCode, 200, reset.body);
-    assert.equal(googleConnections.parse((await server.inject({ url: '/api/connectors/google' })).json()).authorized, false);
+    assert.equal(connectorView.parse((await server.inject({ url: '/api/connectors/gmail' })).json()).connection.status, 'disconnected');
     assert.equal((await server.inject({ url: '/health' })).statusCode, 200);
   } finally { await server.close(); model.closeAllConnections(); model.close(); await rm(directory, { recursive: true, force: true }); }
 });
@@ -529,12 +544,12 @@ test('email sends only the approved version, persists receipts, and never repeat
   const config = readConfig({ HALO_DATA_DIR: directory, GOOGLE_CLIENT_ID: oauth.clientId, GOOGLE_CLIENT_SECRET: oauth.clientSecret });
   let server = await createServer(config);
 
-  async function authorize(request: GoogleAuthorizationRequest, expected: string[]) {
-    const start = await server.inject({ method: 'POST', url: '/api/connectors/google/oauth', headers, payload: request });
+  async function authorize(request: NonNullable<ConnectorAuthorizeRequest>, expected: string[]) {
+    const start = await server.inject({ method: 'POST', url: '/api/connectors/gmail/authorize', headers, payload: request });
     assert.equal(start.statusCode, 200, start.body);
-    const url = new URL(z.object({ url: z.string() }).parse(start.json()).url);
+    const url = new URL(connectorAuthorizeResponse.parse(start.json()).url);
     assert.deepEqual((url.searchParams.get('scope') ?? '').split(' ').sort(), ['openid', 'email', ...expected].sort());
-    if ('granular' in request) assert.equal(url.searchParams.get('enable_granular_consent'), 'true');
+    if (request.granular) assert.equal(url.searchParams.get('enable_granular_consent'), 'true');
     const cookie = start.cookies[0];
     assert.ok(cookie);
     const callback = await server.inject({ url: `${googleCallbackPath}?state=${url.searchParams.get('state')}&code=code`, cookies: { [cookie.name]: cookie.value } });
@@ -581,18 +596,19 @@ test('email sends only the approved version, persists receipts, and never repeat
 
   try {
     await configureModel(server, { model: 'fixture', baseUrl: `http://127.0.0.1:${listenAddress.port}/v1` });
-    const gmailSelection = { service: 'gmail', granular: true } as const;
+    const gmailSelection: NonNullable<ConnectorAuthorizeRequest> = { service: 'gmail', granular: true };
     const gmailScopes = [...googleScopes.gmail, ...googleScopes.gmailSend];
     assert.equal(await authorize(gmailSelection, gmailScopes), 'connected');
-    assert.equal(googleConnections.parse((await server.inject('/api/connectors/google')).json()).gmailSend?.status, 'disconnected');
+    const gmailBeforeSend = connectorView.parse((await server.inject('/api/connectors/gmail')).json());
+    assert.equal(gmailBeforeSend.capabilities?.find((c) => c.id === 'gmailSend')?.status.status, 'disconnected');
     const first = await propose('写邮件并交给我审批');
     assert.equal(await authorize({ gmailPermissions: ['gmail', 'gmailSend'] }, [...googleScopes.gmail, ...googleScopes.gmailSend]), 'denied');
     assert.deepEqual(reviewCookies, {});
     grantSend = true;
     assert.equal(await authorize(gmailSelection, gmailScopes), 'connected');
-    const connection = googleConnections.parse((await server.inject('/api/connectors/google')).json());
-    assert.equal(connection.gmail.status, 'connected');
-    assert.equal(connection.gmailSend?.status, 'connected');
+    const connection = connectorView.parse((await server.inject('/api/connectors/gmail')).json());
+    assert.equal(connection.capabilities?.find((c) => c.id === 'gmail')?.status.status, 'connected');
+    assert.equal(connection.capabilities?.find((c) => c.id === 'gmailSend')?.status.status, 'connected');
     assert.equal(mailDraftList.parse((await server.inject('/api/mail-drafts')).json()).reviewEnabled, false);
     assert.equal(mailDraftList.parse((await server.inject({ url: '/api/mail-drafts', cookies: reviewCookies })).json()).reviewEnabled, true);
 
@@ -657,7 +673,7 @@ test('email sends only the approved version, persists receipts, and never repeat
     assert.equal((await decision(uncertain)).statusCode, 200);
 
     const revoked = await propose('写一封授权撤回前的邮件');
-    assert.equal((await server.inject({ method: 'DELETE', url: '/api/connectors/google/gmailSend', headers })).statusCode, 200);
+    assert.equal((await server.inject({ method: 'DELETE', url: '/api/connectors/gmailSend', headers })).statusCode, 200);
     await waitFor(revoked.runId, 'stale');
     assert.equal((await decision(revoked)).statusCode, 403);
     assert.equal(sent.length, 2);
@@ -672,31 +688,32 @@ test('email sends only the approved version, persists receipts, and never repeat
 });
 
 test('send-only Gmail selection preserves Calendar and grants review only to the consenting browser', async (t) => {
-  const { google } = await fixture(t);
+  const { connectors } = await fixture(t);
   let sendOnly = false;
   provider(t, (url) => url.pathname === '/token' && sendOnly
     ? Response.json({ ...token, scope: [...googleScopes.calendar, ...googleScopes.gmailSend].join(' ') }) : undefined);
-  await connect(google, 'calendar');
-  const calendarRevision = google.revision('calendar');
+  await connect(connectors, 'calendar');
+  const calendarRevision = connectors.serviceRevision('calendar');
   sendOnly = true;
-  const authorization = google.beginAuthorization('gmail', true);
-  assert.equal(google.protectsSendCredentials(), true);
+  const authorization = connectors.beginAuthorize('gmail', origin, { service: 'gmail', granular: true });
+  assert.equal(authorization.kind, 'popup');
+  assert.equal(connectors.protectsSendCredentials(), true);
   const requested = new URL(authorization.url).searchParams.get('scope') ?? '';
   assert.ok(googleScopes.gmailSend.every((scope) => requested.includes(scope)));
   assert.ok(googleScopes.calendar.every((scope) => requested.includes(scope)));
   assert.ok(googleScopes.gmail.every((scope) => requested.includes(scope)));
-  const cookie = await google.completeAuthorization({ state: authorization.state, code: 'fixture-code' }, authorization.cookie);
+  const cookie = await connectors.completeGoogleAuthorization({ state: authorization.state, code: 'fixture-code' }, authorization.cookie);
   assert.ok(cookie);
-  assert.equal(google.status().gmail.status, 'disconnected');
-  assert.equal(google.revision('calendar'), calendarRevision);
-  assert.equal(google.status().gmailSend?.status, 'connected');
-  assert.equal(google.canReviewMail(undefined), false);
-  assert.equal(google.canReviewMail(cookie), true);
-  google.disable('gmailSend');
-  assert.equal(google.canReviewMail(cookie), false);
-  assert.equal(google.protectsSendCredentials(), true);
-  await google.disconnect();
-  assert.equal(google.protectsSendCredentials(), false);
+  assert.equal(connectors.serviceRevision('gmail'), null);
+  assert.equal(connectors.serviceRevision('calendar'), calendarRevision);
+  assert.notEqual(connectors.serviceRevision('gmailSend'), null);
+  assert.equal(connectors.canReviewMail(undefined), false);
+  assert.equal(connectors.canReviewMail(cookie), true);
+  connectors.disconnectService('gmailSend');
+  assert.equal(connectors.canReviewMail(cookie), false);
+  assert.equal(connectors.protectsSendCredentials(), true);
+  await connectors.disconnectProvider('google');
+  assert.equal(connectors.protectsSendCredentials(), false);
 });
 
 test('mail recovery resumes queued work and quarantines interrupted sends and backup approvals', async (t) => {

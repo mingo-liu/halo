@@ -1,4 +1,5 @@
 import { configureModel } from './fixtures/model-settings.ts';
+import { connectFixtureGitHub } from './fixtures/connectors.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -55,6 +56,7 @@ async function fixture(t: TestContext, handle: (body: z.infer<typeof modelInput>
   const config = readConfig({ HALO_DATA_DIR: dataDir, HALO_WORKSPACE_DIR: join(root, 'workspace'), HALO_MAX_ACTIVE_RUNS: '1' });
   const state = { app: await createServer(config), config, dataDir, requests: () => count };
   await configureModel(state.app, { model: 'retry-model', api: 'chat-completions', apiKey: 'fixture-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
+  await connectFixtureGitHub(t, state.app);
   t.after(async () => { await state.app.close(); model.close(); model.closeAllConnections(); await rm(root, { recursive: true, force: true }); });
   return state;
 }
@@ -236,7 +238,7 @@ test('foreground approval survives restart and corrections cancel the old child'
     const user = body.messages.findLast((message) => message.role === 'user');
     const tools = body.messages.filter((message) => message.role === 'tool');
     if (JSON.stringify(user?.content).includes('CHILD_APPROVAL')) {
-      if (!tools.length) call(response, 'github_read', { resource: 'repositories', owner: '', repository: '', page: 1 });
+      if (!tools.length) call(response, 'github__list_repositories', { page: 1 });
       else answer(response, '完成分析');
     } else if (JSON.stringify(user?.content).includes('CORRECTION')) answer(response, '已按新要求回答');
     else if (tools.length) answer(response, '结果已综合');
@@ -265,7 +267,7 @@ test('background approvals stay actionable after the parent completes and child 
     const user = body.messages.findLast((message) => message.role === 'user');
     const tools = body.messages.filter((message) => message.role === 'tool');
     if (JSON.stringify(user?.content).includes('CHILD_BLOCKED')) {
-      if (!tools.length) call(response, 'github_read', { resource: 'repositories', owner: '', repository: '', page: 1 });
+      if (!tools.length) call(response, 'github__list_repositories', { page: 1 });
       else if (tools.length === 1) call(response, 'bash', { command: 'touch /should-never-run' });
       else { assert.match(JSON.stringify(tools.at(-1)), /not found|无权|unknown|Unknown|available/i); answer(response, '已说明无法访问'); }
     } else if (tools.length) answer(response, '已在后台处理');

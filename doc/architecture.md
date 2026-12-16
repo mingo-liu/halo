@@ -33,7 +33,7 @@ Process entry is in `apps/server/main.ts`; server assembly and runtime orchestra
 1. **Process and config initialization**: Sets `process.umask(0o077)` and parses environment variables with Zod via `readConfig(process.env)` (`apps/server/config.ts`).
 2. **Exclusive data lock and reset recovery**: Ensures `HALO_DATA_DIR` (`0o700`), acquires an exclusive SQLite lock on `.halo-lock` (`apps/server/storage/data-lock.ts`) to prevent concurrent server/backup writers, and runs `recoverWorkspace()` to finish or roll back any interrupted workspace reset journal.
 3. **Opening workspace and runtime (`openWorkspace()`)**:
-   - Opens `app.sqlite` (`Store`) and applies sequential schema migrations; instantiates `GitHubConnector` and `GoogleConnector`.
+   - Opens `app.sqlite` (`Store`) and applies sequential schema migrations (through `user_version = 5`, including unified `connector_accounts` / `connector_services` / `connector_apps` / `permission_policies`); instantiates `ConnectorManager` (hosting in-process MCP servers via `@modelcontextprotocol/sdk`).
    - `AgentRuntime.open()` initializes `~/.halo/workspace/`, builds `SandboxPolicy`, syncs the memory index (`WorkspaceMemory.syncIndex()`), and restores cached model catalogs (`ModelService.restoreCatalogs()`).
    - Runs the SRT startup self-check (`SrtExecutionEnv.verify()`). Failure is non-fatal to the server, but marks `sandboxAvailable = false` and omits local coding tools from registration.
    - Opens `pi.sqlite` and starts the Pi Durable `Harness` (`toolExecution: 'sequential'`, Halo-controlled retry budget).
@@ -52,7 +52,7 @@ Process entry is in `apps/server/main.ts`; server assembly and runtime orchestra
 | Threads, runs, attachments, approvals, schedules | `apps/server/http.ts` | `/api/threads/*`, `/api/runs/*` (including SSE `/events`), `/api/attachments/*`, `/api/artifacts/*`, `/api/inbox/*`, `/api/mail-drafts/*`, `/api/schedules/*`, `/api/access-requests/*`, `/api/permissions`, `/api/execution-security`, `/api/preferences` |
 | Workspace and memory | `apps/server/http.ts` | `/api/workspace-files/*`, `/api/memory/*` (topics, revisions/undo, distill jobs, consolidation, uncertain-batch resolution) |
 | Models and providers | `apps/server/models/routes.ts`, `http.ts` | `/api/providers/*`, `/api/provider-auth/*` (including SSE), `/api/model` |
-| Third-party connectors | `apps/server/connectors/routes.ts` | `/api/connectors/github/*`, `/api/connectors/google/*` (including OAuth callbacks) |
+| Third-party connectors | `apps/server/connectors/routes.ts` | `/api/connectors/*` (unified catalog, authorize/cancel, token, check, disconnect, provider revoke, and OAuth callbacks) |
 | Data export and reset | `apps/server/storage/data-routes.ts` | `/api/data/summary`, `/api/data/memory`, `/api/data/export`, `/api/data/reset` |
 
 **Global HTTP invariants**:
@@ -87,5 +87,5 @@ The frontend combines low-frequency visibility polling, single-run SSE streaming
 `packages/contracts/` is the single source of truth between server and web, implemented exclusively with **Zod v4** (`@earendil-works/pi-schema` is used only inside `apps/server/agent/` for Pi Durable tool parameter JSON Schemas):
 
 - **Symmetric boundary validation**: The server parses inbound params, queries, and bodies (`schema.parse()`, generally `.strict()` on write payloads) and normalizes outbound responses; the frontend validates every HTTP response in `api()` (`apps/web/shared/api.ts`) and every SSE payload in `useRunView()` with the same schemas.
-- **Discriminated unions**: Variants such as `timelineItem`, `scheduleInput.period`, connector connections/reads (`github.ts`, `google.ts`), and provider auth prompts/events (`providers.ts`) use `z.discriminatedUnion` for exhaustive handling across both sides.
-- **Embedded security constraints**: Attachment size/filename rules (`attachments.ts`), IANA timezone and mail header control-character checks (`index.ts`, `mail.ts`), OAuth origin and HTTPS/localhost endpoint constraints (`github.ts`, `google.ts`, `providers.ts`), and workspace file size limits and SHA-256 optimistic concurrency hashes (`workspace.ts`) are enforced centrally in the shared schemas.
+- **Discriminated unions**: Variants such as `timelineItem`, `scheduleInput.period`, connector views/authorizations (`connectors.ts`), and provider auth prompts/events (`providers.ts`) use `z.discriminatedUnion` for exhaustive handling across both sides.
+- **Embedded security constraints**: Attachment size/filename rules (`attachments.ts`), IANA timezone and mail header control-character checks (`index.ts`, `mail.ts`), OAuth origin and HTTPS/localhost endpoint constraints (`connectors.ts`, `google.ts`, `providers.ts`), and workspace file size limits and SHA-256 optimistic concurrency hashes (`workspace.ts`) are enforced centrally in the shared schemas.

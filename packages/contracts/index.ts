@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { attachment } from './attachments.ts';
 import { accessRequest } from './permissions.ts';
 export * from './attachments.ts';
-export * from './github.ts';
+export * from './connectors.ts';
 export * from './google.ts';
 export * from './permissions.ts';
 

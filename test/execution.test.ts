@@ -1,4 +1,5 @@
 import { configureModel } from './fixtures/model-settings.ts';
+import { connectFixtureGitHub } from './fixtures/connectors.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { fork } from 'node:child_process';
@@ -61,6 +62,7 @@ async function fixture(t: TestContext, handle: (body: z.infer<typeof modelInput>
   const config = readConfig({ HALO_DATA_DIR: dataDir, HALO_MAX_ACTIVE_RUNS: '1' });
   const state = { app: await createServer(config), config, dataDir, workspace, requests: () => count };
   await configureModel(state.app, { model: 'retry-model', api: 'chat-completions', apiKey: 'fixture-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
+  await connectFixtureGitHub(t, state.app);
   t.after(async () => {
     await state.app.close();
     model.close();
@@ -121,7 +123,7 @@ test('approval waits release the slot and saved decisions resume one task at a t
     const prompt = body.messages.findLast((message) => message.role === 'user')?.content;
     assert.equal(typeof prompt, 'string');
     if (prompt === '独立任务' || body.messages.some((message) => message.role === 'tool')) held.set(String(prompt), response);
-    else call(response, 'github_read', { resource: 'repositories', owner: '', repository: '', page: 1 });
+    else call(response, 'github__list_repositories', { page: 1 });
   });
   const first = await submit(state, '审批任务一');
   const firstWait = await waitFor(state, first.id, (view) => view.run.status === 'waiting_approval');
@@ -166,7 +168,7 @@ test('expiry wakes a foreground child while the parent waits for a main slot', {
       held = response;
     } else if (prompt === '审批子任务') {
       if (toolResult) answer(response, '审批已过期');
-      else call(response, 'github_read', { resource: 'repositories', owner: '', repository: '', page: 1 });
+      else call(response, 'github__list_repositories', { page: 1 });
     } else if (toolResult) {
       parentResumed = true;
       answer(response, '综合子任务结果');

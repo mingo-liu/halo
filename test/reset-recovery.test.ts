@@ -49,7 +49,12 @@ for (const point of ['staging', 'initializing', 'restoring', 'committed']) {
       const item = await seed(dataDir, workspaceDir);
       const credentials = new ConnectorCredentials(dataDir);
       const store = new Store(join(dataDir, 'app.sqlite'));
-      try { store.saveGitHubConnection({ login: 'fixture', encryptedToken: credentials.encrypt(token), checkedAt: Date.now(), message: '' }); }
+      try {
+        store.connectors.saveAccountAndServices(
+          { providerId: 'github', accountKey: 'default', subject: 'fixture', label: 'fixture', encryptedCredential: credentials.encrypt(token), metadata: {}, updatedAt: Date.now() },
+          [{ serviceId: 'github', providerId: 'github', accountKey: 'default', revision: randomUUID(), checkedAt: Date.now(), message: '', state: {} }],
+        );
+      }
       finally { store.close(); }
 
       const child = spawn(process.execPath, [worker, dataDir, point], {
@@ -84,7 +89,7 @@ for (const point of ['staging', 'initializing', 'restoring', 'committed']) {
             assert.ok(history.parse(messages.json()).items.some((message) => message.kind === 'message' && message.role === 'user' && message.text === prompt));
             const db = new DatabaseSync(join(dataDir, 'app.sqlite'), { readOnly: true });
             try {
-              const encrypted = db.prepare('SELECT encryptedToken FROM github_connection').get()?.encryptedToken;
+              const encrypted = db.prepare("SELECT encryptedCredential FROM connector_accounts WHERE providerId = 'github'").get()?.encryptedCredential;
               assert.ok(typeof encrypted === 'string');
               assert.equal(credentials.decrypt(encrypted), token);
             } finally { db.close(); }

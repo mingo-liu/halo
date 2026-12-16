@@ -45,7 +45,7 @@ Core modules: `packages/contracts/permissions.ts`, `apps/server/agent/tools.ts`,
 
 ### 3.1 Permission Policies
 
-- **Configurable permission groups (`permissions` table: `allow` / `ask` / `deny`)**: `web` defaults to `allow` (still asks in `manual` execution mode); `github`, `gmail` (read-only), and `calendar` default to `ask`.
+- **Configurable permission groups (`permission_policies` table: `allow` / `ask` / `deny`)**: `web` defaults to `allow` (still asks in `manual` execution mode); connector permission groups (`github`, `gmail` read-only, `calendar`) default to `ask`.
 - **Cloud PDF analysis (`analyze_pdf`)**: Outside demo mode, whenever the resolved tool model endpoint is not loopback (`localhost`, `127.0.0.1`, `[::1]`), Halo always requires per-invocation `pdf` approval showing the file name and destination origin.
 - **Immediate revocation**: Setting a permission group to `deny` immediately rejects its `pending`/`approved` `access_requests` and wakes waiting runs; external read tools check `permissions[group] === 'deny'` both before and after executing the external request. Disabling or changing a Google service cancels its open requests.
 
@@ -71,7 +71,7 @@ stateDiagram-v2
 2. **Digest and version verification**: On resume, `beforeTool` re-validates `expiresAt` and a SHA-256 `digest`:
    - `sandbox`: hashes `[policyVersion, runId, revision, callId, tool, args, scope]`;
    - `pdf`: hashes `[runId, revision, callId, fileId, question, endpointUrl, model]`;
-   - `web`/`github`/`gmail`/`calendar`: hashes `[toolName, args, connector credential/service revision]`.
+   - `web` and connector MCP tools (`github__list_repositories`, `github__list_issues`, `gmail__search_messages`, `gmail__get_message`, `gmail__get_thread`, `calendar__list_calendars`, `calendar__list_events`): hashes `[toolName, args, connector service revision]`.
 3. **One-time claim**: For `sandbox` and `pdf`, `beforeTool` does not re-accept `applied` requests; `execute()` atomically transitions `approved -> applied` via `store.claimAccess(taskId, group, digest)`. `sandboxTool()` also re-checks that the run is not cancelling or superseding before launching SRT.
 4. **No auto-retry on rejection**: Rejected or expired approvals suppress automatic retries (`approval_rejected`).
 
@@ -81,7 +81,7 @@ Core modules: `packages/contracts/mail.ts`, `apps/server/storage/mail-drafts.ts`
 
 Gmail sending is isolated from `permissions.gmail` (read-only) under a separate `gmailSend` OAuth scope (`gmail.send`), and is disabled in demo mode, scheduled/trial runs, and subagents.
 
-1. **Authorized browser binding**: Completing `gmailSend` OAuth mints a 32-byte reviewer token, stores its SHA-256 digest and 30-day expiry in `google_connection`, and sets an `HttpOnly; SameSite=Strict` cookie (`halo_mail_reviewer`, or `__Host-halo_mail_reviewer` on HTTPS). Draft edits and send approvals require both origin verification and constant-time cookie digest verification.
+1. **Authorized browser binding**: Completing `gmailSend` OAuth mints a 32-byte reviewer token, stores its SHA-256 digest and 30-day expiry in `connector_services.state` (`serviceId = 'gmailSend'`), and sets an `HttpOnly; SameSite=Strict` cookie (`halo_mail_reviewer`, or `__Host-halo_mail_reviewer` on HTTPS). Draft edits and send approvals require both origin verification and constant-time cookie digest verification.
 2. **Draft persistence**: `propose_email` creates at most one plain-text draft per `(runId, revision)` together with `tool_receipts` in a single transaction, and never sends mail directly. Editing a draft checks and increments optimistic `version` and resets its `24`-hour TTL.
 3. **Dispatch state machine and uncertain-outcome safety**:
 
@@ -105,7 +105,7 @@ stateDiagram-v2
 
 Core modules: `apps/server/connectors/connector-credentials.ts`, `apps/server/http.ts`.
 
-- **Encrypted at rest**: `<dataDir>/connector.key` (32 random bytes, `0o600`) encrypts secrets in `app.sqlite` using **AES-256-GCM** with a fresh 12-byte IV per record. Covered records: GitHub tokens and auto-registered App credentials, Google OAuth credentials, and `model_data` entries (API keys, OAuth tokens, provider configs, cached catalogs).
+- **Encrypted at rest**: `<dataDir>/connector.key` (32 random bytes, `0o600`) encrypts secrets in `app.sqlite` using **AES-256-GCM** with a fresh 12-byte IV per record. Covered records: `connector_accounts` credentials (GitHub tokens, Google OAuth credentials), `connector_apps` credentials (auto-registered GitHub App credentials), and `model_data` entries (API keys, OAuth tokens, provider configs, cached catalogs).
 - **Unencrypted local data**: Conversation transcripts (`pi.sqlite`), task/attachment/draft/schedule tables, and `~/.halo/workspace/` files are stored unencrypted locally and rely on host filesystem permissions. Cloud model providers receive prompts, tool outputs, and approved PDFs used during tasks.
 - **Web export exclusions**: `GET /api/data/export` emits status-only connector summaries and excludes `connector.key`, all encrypted credentials, reviewer cookie digests, `model_data`, workspace Markdown files, `.env`, and `HALO_SANDBOX_CONFIG`.
 - **Authentication boundary**: Halo has no built-in web login. Native runs bind `127.0.0.1:8788` by default; remote deployments behind a reverse proxy (such as Caddy) must enforce access control at the proxy layer.

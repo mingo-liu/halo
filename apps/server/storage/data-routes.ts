@@ -3,8 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { MAX_MEMORY_IMPORT_BYTES, memoryArchive, memoryImport } from '../../../packages/contracts/data.ts';
 import type { AgentRuntime } from '../agent/runtime.ts';
-import type { GitHubConnector } from '../connectors/github/github.ts';
-import type { GoogleConnector } from '../connectors/google/google.ts';
+import type { ConnectorManager } from '../connectors/manager.ts';
 import { HttpError } from '../errors.ts';
 import { commitWorkspace, recoverWorkspace, stageWorkspace } from './data-files.ts';
 import type { Store } from './store.ts';
@@ -15,8 +14,7 @@ const resetCleanupFailed = '新工作台已启动，但旧数据清理失败，�
 export type WorkspaceHandles = {
   store: Store;
   runtime: AgentRuntime;
-  github: GitHubConnector;
-  google: GoogleConnector;
+  connectors: ConnectorManager;
 };
 
 export type DataRouteContext = {
@@ -30,7 +28,7 @@ export type DataRouteContext = {
   reportResetCleanup: (error: unknown) => void;
   closeStreams: () => void;
   openWorkspace: () => Promise<WorkspaceHandles>;
-  closeWorkspace: (opened: { runtime: AgentRuntime; store: Store }) => Promise<void>;
+  closeWorkspace: (opened: { runtime: AgentRuntime; connectors: ConnectorManager; store: Store }) => Promise<void>;
   setWorkspaceOpen: (open: boolean) => void;
   assignWorkspace: (next: WorkspaceHandles) => void;
   watchRuntime: (runtime: AgentRuntime) => void;
@@ -61,12 +59,11 @@ export function registerDataRoutes(server: FastifyInstance, context: DataRouteCo
     }
     async function* records() {
       try {
-        const { store, runtime, github, google } = context.current();
+        const { store, runtime, connectors } = context.current();
         yield JSON.stringify({ kind: 'manifest', version: 1, exportedAt: new Date().toISOString(), format: 'halo-ndjson' }) + '\n';
         for (const record of store.exportRecords()) yield JSON.stringify(record) + '\n';
         for (const record of store.mail.exportRecords()) yield JSON.stringify(record) + '\n';
-        yield JSON.stringify({ kind: 'githubConnection', value: github.status() }) + '\n';
-        yield JSON.stringify({ kind: 'googleConnections', value: google.status() }) + '\n';
+        yield JSON.stringify({ kind: 'connectors', value: connectors.listViews() }) + '\n';
         for (const item of store.listThreads(true)) {
           let before: number | undefined;
           do {
@@ -102,7 +99,7 @@ export function registerDataRoutes(server: FastifyInstance, context: DataRouteCo
       context.closeStreams();
       context.setWorkspaceOpen(false);
       const previous = context.current();
-      try { await context.closeWorkspace({ runtime: previous.runtime, store: previous.store }); }
+      try { await context.closeWorkspace({ runtime: previous.runtime, connectors: previous.connectors, store: previous.store }); }
       catch (error) { failReset(error); }
       let replacement: WorkspaceHandles | undefined;
       try {
