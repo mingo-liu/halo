@@ -13,10 +13,14 @@ export const statusNames: Record<RunStatus, string> = {
 };
 export const toolNames: Record<string, string> = {
   subagent: '安排子代理任务',
-  github_read: '读取 GitHub 仓库与 Issue',
-  gmail_read: '读取 Gmail 邮件',
+  github__list_repositories: '读取 GitHub 仓库列表',
+  github__list_issues: '读取 GitHub Issues',
+  gmail__search_messages: '搜索 Gmail 邮件',
+  gmail__get_message: '读取 Gmail 邮件正文',
+  gmail__get_thread: '读取 Gmail 邮件会话',
   propose_email: '提交邮件草稿',
-  google_calendar_read: '读取 Google Calendar 日程',
+  calendar__list_calendars: '读取 Google 日历列表',
+  calendar__list_events: '读取 Google Calendar 日程',
   read_attachment: '读取上传的文件',
   analyze_pdf: '分析 PDF 页面与图表',
   reuse_operation: '读取已完成操作的结果',

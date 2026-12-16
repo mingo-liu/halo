@@ -5,12 +5,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { readConfig } from '../apps/server/config.ts';
-import { GitHubConnector } from '../apps/server/connectors/github/github.ts';
-import { GitHubOAuth, githubCallbackPath } from '../apps/server/connectors/github/github-oauth.ts';
+import { GitHubOAuth, githubCallbackPath } from '../apps/server/connectors/auth/github-oauth.ts';
+import { ConnectorManager } from '../apps/server/connectors/manager.ts';
 import { createServer } from '../apps/server/http.ts';
 import { Store } from '../apps/server/storage/store.ts';
+import { connectorAuthorizeResponse, connectorView } from '../packages/contracts/index.ts';
 
-const oauth = { clientId: 'fixture-client', clientSecret: 'fixture-client-secret', callbackUrl: `http://127.0.0.1:8788${githubCallbackPath}` };
+const origin = 'http://127.0.0.1:8788';
+const oauth = { clientId: 'fixture-client', clientSecret: 'fixture-client-secret', callbackUrl: `${origin}${githubCallbackPath}` };
 const headers = { 'x-halo-request': '1', host: '127.0.0.1:8788' };
 const token = { access_token: 'ghu_fixture_access', expires_in: 28800, refresh_token: 'ghr_fixture_refresh', refresh_token_expires_in: 15897600 };
 const secrets = /fixture-client-secret|ghu_fixture|ghr_fixture/;
@@ -28,8 +30,9 @@ test('OAuth configuration requires both credentials and a secure, fixed callback
 test('authorization binds browser state and PKCE, saves encrypted credentials, and survives reopen', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'halo-oauth-'));
   let store = new Store(join(directory, 'app.sqlite'));
-  let github = new GitHubConnector(store, directory, oauth);
-  const authorization = github.beginAuthorization();
+  let connectors = new ConnectorManager(store, directory, { github: oauth, origin });
+  const authorization = connectors.beginAuthorize('github', origin);
+  assert.equal(authorization.kind, 'redirect');
   const url = new URL(authorization.url);
   const state = url.searchParams.get('state');
   assert.ok(state);
@@ -59,57 +62,59 @@ test('authorization binds browser state and PKCE, saves encrypted credentials, a
     return Response.json({ login: 'octocat' });
   });
   try {
-    await assert.rejects(github.completeAuthorization({ state, code: 'fixture-code' }, undefined), /校验失败/);
-    await assert.rejects(github.completeAuthorization({ state: 'x'.repeat(43), code: 'fixture-code' }, cookie), /校验失败/);
+    await assert.rejects(connectors.completeGitHubAuthorization({ state, code: 'fixture-code' }, undefined), /校验失败/);
+    await assert.rejects(connectors.completeGitHubAuthorization({ state: 'x'.repeat(43), code: 'fixture-code' }, cookie), /校验失败/);
     assert.equal(exchanges, 0);
-    await github.completeAuthorization({ state, code: 'fixture-code' }, cookie);
+    await connectors.completeGitHubAuthorization({ state, code: 'fixture-code' }, cookie);
     assert.equal(exchanges, 1);
-    assert.equal(github.status().status, 'connected');
-    assert.doesNotMatch(JSON.stringify(github.status()), secrets);
-    assert.doesNotMatch(JSON.stringify(store.getGitHubConnection()), secrets);
-    await assert.rejects(github.completeAuthorization({ state, code: 'fixture-code' }, cookie), /校验失败/);
+    assert.equal(connectors.view('github').connection.status, 'connected');
+    assert.doesNotMatch(JSON.stringify(connectors.view('github')), secrets);
+    assert.doesNotMatch(JSON.stringify(store.connectors.getAccount('github')), secrets);
+    await assert.rejects(connectors.completeGitHubAuthorization({ state, code: 'fixture-code' }, cookie), /校验失败/);
     assert.equal(exchanges, 1);
-    store.close(); store = new Store(join(directory, 'app.sqlite'));
-    github = new GitHubConnector(store, directory, oauth);
-    assert.equal((await github.check()).status, 'connected');
-  } finally { store.close(); await rm(directory, { recursive: true, force: true }); }
+    await connectors.close();
+    store.close();
+    store = new Store(join(directory, 'app.sqlite'));
+    connectors = new ConnectorManager(store, directory, { github: oauth, origin });
+    assert.equal((await connectors.check('github')).connection.status, 'connected');
+  } finally { await connectors.close(); store.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
 test('cancellation, expiry, malformed provider responses, and disconnect never establish a connection', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'halo-oauth-errors-'));
   const store = new Store(':memory:');
-  const github = new GitHubConnector(store, directory, oauth);
+  const connectors = new ConnectorManager(store, directory, { github: oauth, origin });
   let requests = 0;
   t.mock.method(globalThis, 'fetch', async () => { requests += 1; return Response.json({ error: 'bad_verification_code', error_description: oauth.clientSecret }); });
   const begin = () => {
-    const value = github.beginAuthorization();
+    const value = connectors.beginAuthorize('github', origin);
     return { state: new URL(value.url).searchParams.get('state'), cookie: value.cookie.split(';')[0] };
   };
   try {
     const denied = begin();
-    await assert.rejects(github.completeAuthorization({ state: denied.state, error: 'access_denied' }, denied.cookie), /已取消/);
+    await assert.rejects(connectors.completeGitHubAuthorization({ state: denied.state, error: 'access_denied' }, denied.cookie), /已取消/);
     assert.equal(requests, 0);
     const expired = begin();
     t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 11 * 60_000 });
-    await assert.rejects(github.completeAuthorization({ state: expired.state, code: 'fixture' }, expired.cookie), /已过期/);
+    await assert.rejects(connectors.completeGitHubAuthorization({ state: expired.state, code: 'fixture' }, expired.cookie), /已过期/);
     t.mock.timers.reset();
     const invalid = begin();
-    await assert.rejects(github.completeAuthorization({ state: invalid.state, code: 'fixture' }, invalid.cookie), /GitHub 授权失败/);
+    await assert.rejects(connectors.completeGitHubAuthorization({ state: invalid.state, code: 'fixture' }, invalid.cookie), /GitHub 授权失败/);
     assert.equal(requests, 1);
     t.mock.method(globalThis, 'fetch', async () => Response.json(token));
     const cancelled = begin();
-    const completion = github.completeAuthorization({ state: cancelled.state, code: 'fixture' }, cancelled.cookie);
-    github.disconnect();
+    const completion = connectors.completeGitHubAuthorization({ state: cancelled.state, code: 'fixture' }, cancelled.cookie);
+    connectors.disconnectService('github');
     await assert.rejects(completion, /取代/);
-    assert.equal(github.status().status, 'disconnected');
-  } finally { store.close(); await rm(directory, { recursive: true, force: true }); }
+    assert.equal(connectors.view('github').connection.status, 'disconnected');
+  } finally { await connectors.close(); store.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
 test('refresh rotates encrypted credentials once for concurrent readers and disconnect wins in flight', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'halo-oauth-refresh-'));
   const path = join(directory, 'app.sqlite');
   let store = new Store(path);
-  let github = new GitHubConnector(store, directory, oauth);
+  let connectors = new ConnectorManager(store, directory, { github: oauth, origin });
   let refreshes = 0;
   let refreshResponse = Promise.resolve(Response.json({ ...token, access_token: 'ghu_fixture_next', refresh_token: 'ghr_fixture_next' }));
   let failRefresh = false;
@@ -126,27 +131,30 @@ test('refresh rotates encrypted credentials once for concurrent readers and disc
     return Response.json({ login: 'octocat' });
   });
   try {
-    const authorization = github.beginAuthorization();
-    await github.completeAuthorization({ state: new URL(authorization.url).searchParams.get('state'), code: 'fixture' }, authorization.cookie.split(';')[0]);
-    const previous = store.getGitHubConnection()?.encryptedToken;
-    store.close(); store = new Store(path); github = new GitHubConnector(store, directory, oauth);
-    await Promise.all([github.check(), github.check()]);
+    const authorization = connectors.beginAuthorize('github', origin);
+    await connectors.completeGitHubAuthorization({ state: new URL(authorization.url).searchParams.get('state'), code: 'fixture' }, authorization.cookie.split(';')[0]);
+    const previous = store.connectors.getAccount('github')?.encryptedCredential;
+    await connectors.close();
+    store.close();
+    store = new Store(path);
+    connectors = new ConnectorManager(store, directory, { github: oauth, origin });
+    await Promise.all([connectors.check('github'), connectors.check('github')]);
     assert.equal(refreshes, 1);
-    assert.notEqual(store.getGitHubConnection()?.encryptedToken, previous);
-    assert.doesNotMatch(JSON.stringify(store.getGitHubConnection()), secrets);
+    assert.notEqual(store.connectors.getAccount('github')?.encryptedCredential, previous);
+    assert.doesNotMatch(JSON.stringify(store.connectors.getAccount('github')), secrets);
     t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 9 * 60 * 60_000 });
     failRefresh = true;
-    await assert.rejects(github.check(), /授权失败/);
-    assert.equal(github.status().status, 'error');
+    await assert.rejects(connectors.check('github'), /授权失败/);
+    assert.equal(connectors.view('github').connection.status, 'error');
     failRefresh = false;
     let finish: (response: Response) => void = () => { throw new Error('Refresh not started'); };
     refreshResponse = new Promise((resolve) => { finish = resolve; });
-    const refreshing = github.check();
-    github.disconnect();
+    const refreshing = connectors.check('github');
+    connectors.disconnectService('github');
     finish(Response.json(token));
     await assert.rejects(refreshing, /连接已更改/);
-    assert.equal(github.status().status, 'disconnected');
-  } finally { store.close(); await rm(directory, { recursive: true, force: true }); }
+    assert.equal(connectors.view('github').connection.status, 'disconnected');
+  } finally { await connectors.close(); store.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
 test('OAuth routes protect initiation, bind cookies, clear callbacks, and return to connection settings', async (t) => {
@@ -156,21 +164,23 @@ test('OAuth routes protect initiation, bind cookies, clear callbacks, and return
   t.after(() => { if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome; });
   const server = await createServer(readConfig({ HALO_DEMO: '1', HALO_DATA_DIR: directory,
     GITHUB_CLIENT_ID: oauth.clientId, GITHUB_CLIENT_SECRET: oauth.clientSecret }));
-  const url = '/api/connectors/github/oauth';
+  const url = '/api/connectors/github/authorize';
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async (input: unknown) => {
     calls += 1;
     return Response.json(input === 'https://github.com/login/oauth/access_token' ? token : { login: 'octocat' });
   });
   try {
-    assert.deepEqual((await server.inject({ url })).json(), { configured: true });
+    assert.equal(connectorView.parse((await server.inject({ url: '/api/connectors/github' })).json()).configured, true);
     assert.equal((await server.inject({ method: 'POST', url })).statusCode, 403);
     assert.equal((await server.inject({ method: 'POST', url, headers: { ...headers, origin: 'https://evil.example' } })).statusCode, 403);
     assert.equal((await server.inject({ method: 'POST', url, headers: { 'x-halo-request': '1', host: 'localhost:8788' } })).statusCode, 400);
     const start = await server.inject({ method: 'POST', url, headers });
     assert.equal(start.statusCode, 200);
     assert.equal(start.headers['cache-control'], 'no-store');
-    const state = new URL(start.json().url).searchParams.get('state');
+    const parsedStart = connectorAuthorizeResponse.parse(start.json());
+    assert.equal(parsedStart.kind, 'redirect');
+    const state = new URL(parsedStart.url).searchParams.get('state');
     const cookie = start.cookies[0];
     assert.ok(cookie);
     const callback = `${githubCallbackPath}?code=fixture-code&state=${state}`;
@@ -182,15 +192,18 @@ test('OAuth routes protect initiation, bind cookies, clear callbacks, and return
     assert.equal(completed.headers.location, '/settings?section=connectors&github=connected');
     assert.match(String(completed.headers['set-cookie']), /Max-Age=0/);
     assert.doesNotMatch(completed.body + JSON.stringify(completed.headers), /fixture-code|fixture-client-secret|ghu_fixture|ghr_fixture/);
-    assert.equal((await server.inject({ url: '/api/connectors/github' })).json().login, 'octocat');
+    const view = connectorView.parse((await server.inject({ url: '/api/connectors/github' })).json());
+    assert.equal(view.connection.status, 'connected');
+    if (view.connection.status === 'connected') assert.equal(view.connection.accountLabel, 'octocat');
     assert.equal((await server.inject({ url: callback, cookies: { [cookie.name]: cookie.value } })).headers.location, '/settings?section=connectors&github=expired');
     const another = await server.inject({ method: 'POST', url, headers });
     const nextCookie = another.cookies[0];
     assert.ok(nextCookie);
-    const denied = await server.inject({ url: `${githubCallbackPath}?error=access_denied&state=${new URL(another.json().url).searchParams.get('state')}`,
+    const denied = await server.inject({ url: `${githubCallbackPath}?error=access_denied&state=${new URL(connectorAuthorizeResponse.parse(another.json()).url).searchParams.get('state')}`,
       cookies: { [nextCookie.name]: nextCookie.value } });
     assert.equal(denied.headers.location, '/settings?section=connectors&github=denied');
-    assert.equal((await server.inject({ url: '/api/connectors/github' })).json().login, 'octocat');
+    const stillConnected = connectorView.parse((await server.inject({ url: '/api/connectors/github' })).json());
+    assert.equal(stillConnected.connection.status, 'connected');
     const secure = new GitHubOAuth({ ...oauth, callbackUrl: `https://halo.example.com${githubCallbackPath}` });
     assert.match(secure.begin(1).cookie, /^__Host-halo_github_oauth=.*; Path=\/; HttpOnly; SameSite=Lax; Max-Age=600; Secure$/);
   } finally { await server.close(); await rm(directory, { recursive: true, force: true }); }
@@ -204,11 +217,10 @@ test('unconfigured authorization starts registration and does not affect existin
   const server = await createServer(readConfig({ HALO_DEMO: '1', HALO_DATA_DIR: directory }));
   t.mock.method(globalThis, 'fetch', async () => Response.json({ login: 'octocat' }));
   try {
-    assert.deepEqual((await server.inject({ url: '/api/connectors/github/oauth' })).json(), { configured: false });
-    const registration = await server.inject({ method: 'POST', url: '/api/connectors/github/oauth', headers });
+    const registration = await server.inject({ method: 'POST', url: '/api/connectors/github/authorize', headers });
     assert.equal(registration.statusCode, 200);
-    assert.equal(registration.json().kind, 'registration');
-    assert.equal((await server.inject({ method: 'PUT', url: '/api/connectors/github', headers, payload: { token: 'github_pat_fixture' } })).statusCode, 200);
-    assert.equal((await server.inject({ method: 'POST', url: '/api/connectors/github/check', headers })).json().status, 'connected');
+    assert.equal(connectorAuthorizeResponse.parse(registration.json()).kind, 'form_post');
+    assert.equal((await server.inject({ method: 'PUT', url: '/api/connectors/github/token', headers, payload: { token: 'github_pat_fixture' } })).statusCode, 200);
+    assert.equal(connectorView.parse((await server.inject({ method: 'POST', url: '/api/connectors/github/check', headers })).json()).connection.status, 'connected');
   } finally { await server.close(); await rm(directory, { recursive: true, force: true }); }
 });

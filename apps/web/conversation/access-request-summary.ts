@@ -1,8 +1,15 @@
 import { z } from 'zod';
+import {
+  calendarListCalendarsArgs,
+  calendarListEventsArgs,
+  githubListIssuesArgs,
+  githubListRepositoriesArgs,
+  gmailGetMessageArgs,
+  gmailGetThreadArgs,
+  gmailSearchMessagesArgs,
+} from '../../../packages/contracts/connectors.ts';
 import type { AccessRequest, TimelineItem } from '../../../packages/contracts/index.ts';
 import { pdfAccessScope, sandboxAccessScope } from '../../../packages/contracts/permissions.ts';
-import { gmailRead, googleCalendarRead } from '../../../packages/contracts/google.ts';
-import { githubRead } from '../../../packages/contracts/github.ts';
 import { t } from '../i18n/index.ts';
 
 const webScope = z.object({ query: z.string().optional(), url: z.string().optional() });
@@ -14,18 +21,18 @@ const mailResult = z.discriminatedUnion('resource', [
 export type GmailMessageMetadata = z.infer<typeof mailMetadata>;
 
 export function gmailMessageId(item: Pick<AccessRequest, 'tool' | 'scope'>): string | undefined {
-  if (item.tool !== 'gmail_read') return;
+  if (item.tool !== 'gmail__get_message') return;
   let scope: unknown;
   try { scope = JSON.parse(item.scope); }
   catch { return; }
-  const parsed = gmailRead.safeParse(scope);
-  return parsed.success && parsed.data.resource === 'message' ? parsed.data.id : undefined;
+  const parsed = gmailGetMessageArgs.safeParse(scope);
+  return parsed.success ? parsed.data.id : undefined;
 }
 
 export function gmailMessageMetadata(messageId: string, items: TimelineItem[]): GmailMessageMetadata | undefined {
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
-    if (item?.kind !== 'tool' || item.name !== 'gmail_read' || item.state !== 'done' || item.outputTruncated) continue;
+    if (item?.kind !== 'tool' || (item.name !== 'gmail__search_messages' && item.name !== 'gmail__get_message') || item.state !== 'done' || item.outputTruncated) continue;
     let output: unknown;
     try { output = JSON.parse(item.text); }
     catch { continue; }
@@ -54,23 +61,34 @@ export function accessRequestSummary(item: Pick<AccessRequest, 'tool' | 'scope'>
       const parsed = pdfAccessScope.safeParse(scope);
       return parsed.success ? `${parsed.data.name} · ${parsed.data.destination}` : fallback;
     }
-    case 'gmail_read': {
-      const parsed = gmailRead.safeParse(scope);
+    case 'gmail__search_messages': {
+      const parsed = gmailSearchMessagesArgs.safeParse(scope);
       if (!parsed.success) return fallback;
-      const value = parsed.data;
-      if (value.resource === 'search') return value.query ? t('搜索邮件：{query}', { query: value.query }) : t('搜索全部邮件');
-      return value.resource === 'thread' ? t('查看邮件会话中的邮件列表') : t('读取一封邮件的正文');
+      return parsed.data.query ? t('搜索邮件：{query}', { query: parsed.data.query }) : t('搜索全部邮件');
     }
-    case 'github_read': {
-      const parsed = githubRead.safeParse(scope);
-      if (!parsed.success) return fallback;
-      const value = parsed.data;
-      return value.resource === 'repositories' ? t('查看仓库列表') : `${value.owner}/${value.repository} · Issues`;
+    case 'gmail__get_message': {
+      const parsed = gmailGetMessageArgs.safeParse(scope);
+      return parsed.success ? t('读取一封邮件的正文') : fallback;
     }
-    case 'google_calendar_read': {
-      const parsed = googleCalendarRead.safeParse(scope);
-      if (!parsed.success) return fallback;
-      return parsed.data.resource === 'calendars' ? t('查看日历列表') : t('日历：{id}', { id: parsed.data.calendarId });
+    case 'gmail__get_thread': {
+      const parsed = gmailGetThreadArgs.safeParse(scope);
+      return parsed.success ? t('查看邮件会话中的邮件列表') : fallback;
+    }
+    case 'github__list_repositories': {
+      const parsed = githubListRepositoriesArgs.safeParse(scope);
+      return parsed.success ? t('查看仓库列表') : fallback;
+    }
+    case 'github__list_issues': {
+      const parsed = githubListIssuesArgs.safeParse(scope);
+      return parsed.success ? `${parsed.data.owner}/${parsed.data.repository} · Issues` : fallback;
+    }
+    case 'calendar__list_calendars': {
+      const parsed = calendarListCalendarsArgs.safeParse(scope);
+      return parsed.success ? t('查看日历列表') : fallback;
+    }
+    case 'calendar__list_events': {
+      const parsed = calendarListEventsArgs.safeParse(scope);
+      return parsed.success ? t('日历：{id}', { id: parsed.data.calendarId }) : fallback;
     }
     case 'search_web':
     case 'read_source': {
@@ -78,5 +96,7 @@ export function accessRequestSummary(item: Pick<AccessRequest, 'tool' | 'scope'>
       if (!parsed.success) return fallback;
       return (item.tool === 'search_web' ? parsed.data.query : parsed.data.url) || fallback;
     }
+    default:
+      return fallback;
   }
 }

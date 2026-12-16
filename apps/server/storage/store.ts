@@ -6,7 +6,6 @@ import {
   accessRequest, artifact, attachment, executionAttempt, executionMode, id, inboxItem, isTerminal, operation, permissions, preferences, run, schedule, source, subagent, thread, title,
 } from '../../../packages/contracts/index.ts';
 import type { Artifact, ExecutionMode, Preferences, Run, RunStatus, Schedule, ScheduleInput, Source, ThreadUpdate } from '../../../packages/contracts/index.ts';
-import type { AccessRequest } from '../../../packages/contracts/index.ts';
 import { HttpError, required } from '../errors.ts';
 import { nextOccurrence } from '../schedules.ts';
 import type { ParsedFile } from '../attachments/attachments.ts';
@@ -14,14 +13,12 @@ import { documentContent } from '../attachments/attachments.ts';
 import { dataSummary, memoryImport, memoryImportResult } from '../../../packages/contracts/data.ts';
 import { EXECUTION_BUDGET_MS, MAX_RETRIES, retryDelay } from '../agent/execution-policy.ts';
 import { contextSnapshot, memoryWrite } from '../agent/workspace-memory.ts';
-import type { GoogleService } from '../../../packages/contracts/google.ts';
 import { modelUpdate } from '../../../packages/contracts/model.ts';
 import { executionModel } from '../../../packages/contracts/providers.ts';
 import { MailDrafts } from './mail-drafts.ts';
 import type { MailSender } from './mail-drafts.ts';
 import { MemoryStore, migrateMemoryPhase1, migrateMemoryPhase2, migrateMemoryPhase3, normalizedMemoryHash } from './memory-store.ts';
-import { ConnectorStore } from './connectors-store.ts';
-import type { StoredGitHubConnection, StoredGoogleConnection } from './connectors-store.ts';
+import { ConnectorStore, migrateConnectorsUnified } from './connectors-store.ts';
 import type { MailContent } from '../../../packages/contracts/mail.ts';
 
 const active = "('queued', 'running', 'retry_wait', 'waiting_approval')";
@@ -285,6 +282,9 @@ const migrations: readonly ((db: DatabaseSync) => void)[] = [
   (db) => {
     migrateMemoryPhase3(db);
   },
+  (db) => {
+    migrateConnectorsUnified(db);
+  },
 ];
 
 export class Store {
@@ -292,7 +292,7 @@ export class Store {
   readonly #defaultExecutionMode: ExecutionMode;
   readonly mail: MailDrafts;
   readonly memory: MemoryStore;
-  readonly #connectors: ConnectorStore;
+  readonly connectors: ConnectorStore;
 
   constructor(path: string, defaultExecutionMode: ExecutionMode = 'full') {
     this.#defaultExecutionMode = defaultExecutionMode;
@@ -302,7 +302,7 @@ export class Store {
       this.#migrate();
       this.mail = new MailDrafts(this.#db);
       this.memory = new MemoryStore(this.#db, (change) => this.#transaction(change));
-      this.#connectors = new ConnectorStore(this.#db, this.mail, (change) => this.#transaction(change));
+      this.connectors = new ConnectorStore(this.#db, this.mail, (change) => this.#transaction(change));
     } catch (error) {
       this.#db.close();
       throw error;
@@ -420,18 +420,6 @@ export class Store {
     }));
   }
 
-  getGitHubConnection() { return this.#connectors.getGitHubConnection(); }
-  getGitHubApp() { return this.#connectors.getGitHubApp(); }
-  saveGitHubApp(encryptedCredentials: string) { this.#connectors.saveGitHubApp(encryptedCredentials); }
-  saveGitHubConnection(value: StoredGitHubConnection) { this.#connectors.saveGitHubConnection(value); }
-  deleteGitHubConnection() { this.#connectors.deleteGitHubConnection(); }
-
-  getGoogleConnection() { return this.#connectors.getGoogleConnection(); }
-  saveGoogleConnection(value: StoredGoogleConnection, invalidatedServices: GoogleService[] = []) {
-    this.#connectors.saveGoogleConnection(value, invalidatedServices);
-  }
-  deleteGoogleConnection() { this.#connectors.deleteGoogleConnection(); }
-
   dataSummary() {
     return dataSummary.parse(this.#db.prepare(`SELECT
       (SELECT count(*) FROM threads) AS threads, (SELECT count(*) FROM runs) AS runs,
@@ -493,16 +481,10 @@ export class Store {
     this.#db.prepare('INSERT INTO execution_settings VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET mode = excluded.mode').run(mode);
   }
 
-  getPermissions() { return permissions.parse(this.#db.prepare('SELECT web, github, gmail, calendar FROM permissions WHERE id = 1').get()); }
+  getPermissions() { return permissions.parse(this.connectors.getPermissions()); }
+  getPermission(group: string) { return this.connectors.getPermission(group); }
   setPermissions(input: z.input<typeof permissions>) {
-    const value = permissions.parse({ ...this.getPermissions(), ...input });
-    return this.#transaction(() => {
-      this.#db.prepare('UPDATE permissions SET web = ?, github = ?, gmail = ?, calendar = ? WHERE id = 1').run(value.web, value.github, value.gmail, value.calendar);
-      for (const group of ['web', 'github', 'gmail', 'calendar'] satisfies AccessRequest['group'][]) {
-        if (value[group] === 'deny') this.#db.prepare(`UPDATE access_requests SET status = 'rejected', signalPending = 1 WHERE "group" = ? AND status IN ('pending', 'approved')`).run(group);
-      }
-      return this.getPermissions();
-    });
+    return permissions.parse(this.connectors.setPermissions(permissions.parse(input)));
   }
   accessForTask(taskId: number) { return this.#one(accessRow, 'SELECT * FROM access_requests WHERE taskId = ?', taskId); }
   accessRequestsForRun(runId: string) { return this.#all(accessRequest, 'SELECT * FROM access_requests WHERE runId = ? ORDER BY rowid', runId); }
@@ -531,7 +513,7 @@ export class Store {
       if (item.status !== 'pending') throw new HttpError(409, '此授权已处理或已过期。');
       const parent = required(this.getRun(item.runId));
       if (parent.cancelRequested || isTerminal(parent.status)) throw new HttpError(409, '任务正在停止或已经结束。');
-      if (decision === 'approved' && item.group !== 'sandbox' && item.group !== 'pdf' && this.getPermissions()[item.group] === 'deny') {
+      if (decision === 'approved' && item.group !== 'sandbox' && item.group !== 'pdf' && this.getPermission(item.group) === 'deny') {
         throw new HttpError(403, '权限中心已禁止此操作。');
       }
       this.#db.prepare('UPDATE access_requests SET status = ?, signalPending = 1 WHERE id = ?').run(decision, id);

@@ -14,6 +14,7 @@ import { createServer } from '../apps/server/http.ts';
 import { accessRequest, executionSecurity, isTerminal, run, runView, sandboxAccessScope, thread } from '../packages/contracts/index.ts';
 import type { ExecutionMode, RunView } from '../packages/contracts/index.ts';
 import { configureModel } from './fixtures/model-settings.ts';
+import { connectFixtureGitHub } from './fixtures/connectors.ts';
 
 type Step = { name: string; arguments: object };
 const headers = { 'x-halo-request': '1' };
@@ -65,6 +66,7 @@ async function fixture(t: TestContext, mode: ExecutionMode, steps: (path: string
     mode, srtAvailable: true, workspace: join(directory, '.halo', 'workspace'), networkDomains: [destination],
   });
   await configureModel(app, { model: 'approval-model', api: 'chat-completions', apiKey: 'fixture-key', baseUrl: 'http://127.0.0.1:' + address.port + '/v1' });
+  await connectFixtureGitHub(t, app);
   const conversation = thread.parse((await app.inject({ url: '/api/threads/main' })).json());
   async function submit(threadId: string) {
     assert.ok(app);
@@ -169,7 +171,7 @@ test('Full uses fixed SRT grants without local approvals and still gates private
   const state = await fixture(t, 'full', (external) => [
     { name: 'write', arguments: { path: external, content: 'fixed SRT write' } },
     { name: 'bash', arguments: { command: networkCommand } },
-    { name: 'github_read', arguments: { resource: 'repositories', owner: '', repository: '', page: 1 } },
+    { name: 'github__list_repositories', arguments: { page: 1 } },
   ]);
   const waiting = await state.waitFor((view) => pending(view, 1));
   assert.equal(await readFile(state.external, 'utf8'), 'fixed SRT write');

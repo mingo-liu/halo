@@ -1,0 +1,701 @@
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { z } from 'zod';
+import { connectorAuthorizeRequest, connectorTokenInput, connectorView } from '../../../packages/contracts/connectors.ts';
+import type { ConnectorAuthorizeResponse, ConnectorStatus, ConnectorView } from '../../../packages/contracts/connectors.ts';
+import type { GmailPermission, GoogleService } from '../../../packages/contracts/google.ts';
+import { HttpError, required } from '../errors.ts';
+import type { MailSender } from '../storage/mail-drafts.ts';
+import type { Store } from '../storage/store.ts';
+import { GitHubOAuth, refreshableCredential } from './auth/github-oauth.ts';
+import type { GitHubOAuthConfig } from './auth/github-oauth.ts';
+import { GitHubRegistration, registeredGitHubApp } from './auth/github-registration.ts';
+import { GoogleOAuth, googleCredential, googleScopes, grantsGmailSend } from './auth/google-oauth.ts';
+import type { GoogleOAuthConfig } from './auth/google-oauth.ts';
+import { catalogService, catalogTool, VISIBLE_CONNECTOR_CATALOG } from './catalog.ts';
+import { ConnectorCredentials } from './connector-credentials.ts';
+import { McpConnectorHost } from './mcp-host.ts';
+import { githubApiRequest, googleApiRequest } from './servers/helpers.ts';
+
+const githubUser = z.object({ login: z.string().min(1) });
+const googleAccountInfo = z.object({ sub: z.string().min(1), email: z.email(), email_verified: z.literal(true) });
+const reviewerState = z.object({
+  reviewer: z.object({ digest: z.string().regex(/^[a-f0-9]{64}$/), expiresAt: z.number() }).optional(),
+});
+
+const googleServicesAvailable = ['gmail', 'calendar', 'gmailSend'] satisfies GoogleService[];
+const gmailServices: GmailPermission[] = ['gmail', 'gmailSend'];
+const reviewLifetime = 30 * 24 * 60 * 60;
+const digest = (token: string) => createHash('sha256').update(token).digest('hex');
+
+export const googleOAuthNotConfigured = 'Google 连接尚未配置 OAuth 客户端。';
+
+export type ConnectorManagerOptions = {
+  github?: GitHubOAuthConfig;
+  google?: GoogleOAuthConfig;
+  origin?: string;
+  mailEnabled?: boolean;
+};
+
+export type AuthorizeResult = ConnectorAuthorizeResponse & { cookie: string };
+
+export class ConnectorManager {
+  readonly #store: Store;
+  readonly #credentials: ConnectorCredentials;
+  readonly #mcp: McpConnectorHost;
+  #githubOAuth: GitHubOAuth | undefined;
+  #githubApp: z.infer<typeof registeredGitHubApp> | undefined;
+  readonly githubRegistration: GitHubRegistration;
+  readonly googleOAuth: GoogleOAuth | undefined;
+  readonly #mailEnabled: boolean;
+  #githubGeneration = 0;
+  #googleGeneration = 0;
+  #googleAuthorizationState: string | undefined;
+  #googleProtectUntil = 0;
+  #googleRevoking = false;
+  #githubRefresh: { encryptedCredential: string; promise: Promise<string> } | undefined;
+  #googleRefresh: { encryptedCredential: string; promise: Promise<string> } | undefined;
+
+  constructor(store: Store, dataDir: string, options: ConnectorManagerOptions = {}) {
+    this.#store = store;
+    this.#credentials = new ConnectorCredentials(dataDir);
+    const savedApp = !options.github ? store.connectors.getApp('github') : undefined;
+    this.#githubApp = savedApp ? registeredGitHubApp.parse(JSON.parse(this.#credentials.decrypt(savedApp))) : undefined;
+    const configuredGitHub = options.github ?? this.#githubApp;
+    this.#githubOAuth = configuredGitHub ? new GitHubOAuth(configuredGitHub) : undefined;
+    const origin = options.origin ?? 'http://127.0.0.1:8788';
+    this.githubRegistration = new GitHubRegistration(configuredGitHub ? new URL(configuredGitHub.callbackUrl).origin : origin);
+    this.googleOAuth = options.google ? new GoogleOAuth(options.google) : undefined;
+    this.#mailEnabled = options.mailEnabled ?? options.google !== undefined;
+    this.#mcp = new McpConnectorHost((serviceId, action) => this.withAccessToken(serviceId, action));
+  }
+
+  get githubOAuth() { return this.#githubOAuth; }
+  get mcp() { return this.#mcp; }
+
+  async close(): Promise<void> {
+    await this.#mcp.close();
+  }
+
+  toolBinding(haloName: string) {
+    return catalogTool(haloName);
+  }
+
+  serviceRevision(serviceId: string): string | null {
+    return this.#store.connectors.getService(serviceId)?.revision ?? null;
+  }
+
+  async listMcpTools(serviceId: string) {
+    return this.#mcp.listTools(serviceId);
+  }
+
+  async callTool(serviceId: string, mcpName: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
+    return this.#mcp.callTool(serviceId, mcpName, args, signal);
+  }
+
+  listViews(): ConnectorView[] {
+    return VISIBLE_CONNECTOR_CATALOG.map((spec) => this.view(spec.id));
+  }
+
+  view(connectorId: string): ConnectorView {
+    const spec = catalogService(connectorId);
+    if (!spec || !spec.uiVisible) throw new HttpError(404, '找不到该连接器。');
+    if (spec.id === 'github') {
+      const account = this.#store.connectors.getAccount('github');
+      const service = this.#store.connectors.getService('github');
+      const connection: ConnectorStatus = account && service
+        ? { status: service.message ? 'error' : 'connected', accountLabel: account.label, checkedAt: service.checkedAt, message: service.message }
+        : { status: 'disconnected' };
+      return connectorView.parse({
+        id: spec.id,
+        providerId: spec.providerId,
+        name: spec.name,
+        description: spec.description,
+        category: spec.category,
+        featured: spec.featured,
+        icon: spec.icon,
+        configured: true,
+        interactionMode: spec.interactionMode,
+        connection,
+        tools: spec.tools.map((tool) => ({ name: tool.haloName, mode: tool.mode, description: tool.summary })),
+        supportsTokenAuth: spec.supportsTokenAuth,
+      });
+    }
+
+    const googleServiceStatus = (name: GoogleService): ConnectorStatus => {
+      const account = this.#store.connectors.getAccount('google');
+      const service = this.#store.connectors.getService(name);
+      if (!account || !service) return { status: 'disconnected' };
+      const message = !this.googleOAuth
+        ? googleOAuthNotConfigured
+        : name === 'gmailSend' && !this.#mailEnabled
+          ? '此实例未启用 Gmail 发信审批。'
+          : service.message;
+      return { status: message ? 'error' : 'connected', accountLabel: account.label, checkedAt: service.checkedAt, message };
+    };
+
+    const configured = this.googleOAuth !== undefined;
+    if (spec.id === 'gmail') {
+      const readStatus = googleServiceStatus('gmail');
+      const sendStatus = googleServiceStatus('gmailSend');
+      const connection = readStatus.status !== 'disconnected' ? readStatus : sendStatus;
+      const capabilities = [
+        { id: 'gmail', status: readStatus },
+        ...(this.#mailEnabled || sendStatus.status !== 'disconnected' ? [{ id: 'gmailSend', status: sendStatus }] : []),
+      ];
+      return connectorView.parse({
+        id: spec.id,
+        providerId: spec.providerId,
+        name: spec.name,
+        description: spec.description,
+        category: spec.category,
+        featured: spec.featured,
+        icon: spec.icon,
+        configured,
+        ...(configured ? {} : { unavailableReason: googleOAuthNotConfigured }),
+        interactionMode: spec.interactionMode,
+        connection,
+        capabilities,
+        tools: [
+          ...spec.tools.map((tool) => ({ name: tool.haloName, mode: tool.mode, description: tool.summary })),
+          ...(this.#mailEnabled ? [{ name: 'propose_email', mode: 'write' as const, description: '提交待人工审批的纯文本邮件草稿' }] : []),
+        ],
+        supportsTokenAuth: spec.supportsTokenAuth,
+        mailApprovalAvailable: this.#mailEnabled,
+      });
+    }
+
+    return connectorView.parse({
+      id: spec.id,
+      providerId: spec.providerId,
+      name: spec.name,
+      description: spec.description,
+      category: spec.category,
+      featured: spec.featured,
+      icon: spec.icon,
+      configured,
+      ...(configured ? {} : { unavailableReason: googleOAuthNotConfigured }),
+      interactionMode: spec.interactionMode,
+      connection: googleServiceStatus('calendar'),
+      tools: spec.tools.map((tool) => ({ name: tool.haloName, mode: tool.mode, description: tool.summary })),
+      supportsTokenAuth: spec.supportsTokenAuth,
+    });
+  }
+
+  // --- Authorization lifecycle ---
+
+  beginAuthorize(connectorId: string, origin: string, body?: unknown): AuthorizeResult {
+    const spec = catalogService(connectorId);
+    if (!spec) throw new HttpError(404, '找不到该连接器。');
+
+    if (spec.providerId === 'github') {
+      if (this.githubRegistration.origin !== origin) {
+        throw new HttpError(400, '请使用配置的 Halo 地址连接 GitHub。');
+      }
+      const generation = ++this.#githubGeneration;
+      if (!this.#githubOAuth) return this.githubRegistration.begin(generation);
+      if (this.#githubApp && !this.#githubApp.installed) return this.githubRegistration.install(this.#githubApp.slug, generation);
+      return { kind: 'redirect', ...this.#githubOAuth.begin(generation) };
+    }
+
+    if (!this.googleOAuth) throw new HttpError(503, googleOAuthNotConfigured);
+    if (new URL(this.googleOAuth.config.callbackUrl).origin !== origin) {
+      throw new HttpError(400, '请使用配置的 Halo 地址连接 Google。');
+    }
+    const parsed = connectorAuthorizeRequest.parse(body);
+    let selection: GoogleService | readonly GmailPermission[];
+    let chooseOnGoogle = false;
+    if (parsed?.gmailPermissions) {
+      selection = parsed.gmailPermissions;
+    } else if (parsed?.service) {
+      selection = parsed.service;
+      chooseOnGoogle = parsed.service === 'gmail' && parsed.granular === true;
+    } else if (spec.id === 'gmail') {
+      selection = 'gmail';
+      chooseOnGoogle = parsed?.granular ?? true;
+    } else if (spec.id === 'gmailSend') {
+      selection = 'gmailSend';
+    } else {
+      selection = 'calendar';
+    }
+    return this.#beginGoogleAuthorization(selection, chooseOnGoogle);
+  }
+
+  #beginGoogleAuthorization(selection: GoogleService | readonly GmailPermission[], chooseOnGoogle = false): AuthorizeResult {
+    if (!this.googleOAuth) throw new HttpError(503, googleOAuthNotConfigured);
+    const granularGmail = chooseOnGoogle && this.#mailEnabled;
+    const selected: readonly GoogleService[] = granularGmail ? gmailServices : typeof selection === 'string' ? [selection] : selection;
+    const sending = selected.includes('gmailSend');
+    if (sending && !this.#mailEnabled) throw new HttpError(403, '此实例未启用 Gmail 发信。');
+    if (this.#googleRevoking) throw new HttpError(409, '正在撤销 Google 授权，请稍后重试。');
+    if (sending && !this.protectsSendCredentials() && this.#store.activeRuns().length) {
+      throw new HttpError(409, '请先等待或停止正在执行的任务，再连接 Gmail 发信。');
+    }
+    const account = this.#store.connectors.getAccount('google');
+    const existingServices = new Set(this.#store.connectors.listServices('google').map((item) => item.serviceId));
+    const replaceGmail = granularGmail || typeof selection !== 'string';
+    const enabled = googleServicesAvailable.filter((name) => existingServices.has(name));
+    const requested = googleServicesAvailable.filter(
+      (name) => selected.includes(name) || (enabled.includes(name) && (!replaceGmail || name === 'calendar')),
+    );
+    const authorization = this.googleOAuth.begin(
+      selected,
+      replaceGmail,
+      granularGmail,
+      ++this.#googleGeneration,
+      requested.flatMap((name) => googleScopes[name]),
+      enabled.length ? account?.label : undefined,
+    );
+    this.#googleAuthorizationState = authorization.state;
+    // Cover the consent window plus bounded token exchange and account lookup.
+    this.#googleProtectUntil = sending ? Date.now() + 11 * 60_000 : 0;
+    return { kind: 'popup', ...authorization };
+  }
+
+  cancelAuthorization(connectorId: string, state: string): void {
+    const spec = catalogService(connectorId);
+    if (!spec) throw new HttpError(404, '找不到该连接器。');
+    if (spec.providerId !== 'google') return;
+    if (this.#googleAuthorizationState !== state) return;
+    this.#googleGeneration += 1;
+    this.#googleAuthorizationState = undefined;
+    this.#googleProtectUntil = 0;
+    this.googleOAuth?.cancel(state);
+  }
+
+  async connectWithToken(connectorId: string, input: unknown): Promise<ConnectorView> {
+    const spec = catalogService(connectorId);
+    if (!spec || !spec.supportsTokenAuth) throw new HttpError(400, '该连接器不支持手动令牌连接。');
+    const { token } = connectorTokenInput.parse(input);
+    const generation = ++this.#githubGeneration;
+    const account = await githubApiRequest('/user', token, githubUser);
+    if (generation !== this.#githubGeneration) throw new HttpError(409, '连接操作已被新的操作取代。');
+    const now = Date.now();
+    this.#store.connectors.saveAccountAndServices(
+      {
+        providerId: 'github',
+        accountKey: 'default',
+        subject: account.login,
+        label: account.login,
+        encryptedCredential: this.#credentials.encrypt(token),
+        metadata: { authKind: 'pat' },
+        updatedAt: now,
+      },
+      [{
+        serviceId: 'github',
+        providerId: 'github',
+        accountKey: 'default',
+        revision: randomUUID(),
+        checkedAt: now,
+        message: '',
+        state: {},
+      }],
+      [],
+      ['github'],
+    );
+    return this.view('github');
+  }
+
+  async completeGitHubRegistration(query: unknown, cookies: string | undefined) {
+    const { app, generation } = await this.githubRegistration.complete(query, cookies);
+    if (this.#githubOAuth || generation !== this.#githubGeneration) throw new HttpError(409, '连接操作已被新的操作取代。');
+    this.#store.connectors.saveApp('github', this.#credentials.encrypt(JSON.stringify(app)));
+    this.#githubApp = app;
+    this.#githubOAuth = new GitHubOAuth(app);
+    return this.githubRegistration.install(app.slug, generation);
+  }
+
+  completeGitHubInstallation(query: unknown, cookies: string | undefined) {
+    const generation = this.githubRegistration.installed(query, cookies);
+    if (!this.#githubOAuth || !this.#githubApp || generation !== this.#githubGeneration) {
+      throw new HttpError(409, '连接操作已被新的操作取代。');
+    }
+    const app = { ...this.#githubApp, installed: true };
+    this.#store.connectors.saveApp('github', this.#credentials.encrypt(JSON.stringify(app)));
+    this.#githubApp = app;
+    return this.#githubOAuth.begin(generation);
+  }
+
+  async completeGitHubAuthorization(query: unknown, cookies: string | undefined): Promise<void> {
+    if (!this.#githubOAuth) throw new HttpError(503, 'GitHub 网页授权尚未配置，请联系部署者。');
+    const { credential, generation } = await this.#githubOAuth.complete(query, cookies);
+    if (generation !== this.#githubGeneration) throw new HttpError(409, '连接操作已被新的操作取代。');
+    const token = typeof credential === 'string' ? credential : credential.accessToken;
+    const account = await githubApiRequest('/user', token, githubUser);
+    if (generation !== this.#githubGeneration) throw new HttpError(409, '连接操作已被新的操作取代。');
+    const now = Date.now();
+    this.#store.connectors.saveAccountAndServices(
+      {
+        providerId: 'github',
+        accountKey: 'default',
+        subject: account.login,
+        label: account.login,
+        encryptedCredential: this.#credentials.encrypt(typeof credential === 'string' ? credential : JSON.stringify(credential)),
+        metadata: { authKind: 'oauth' },
+        updatedAt: now,
+      },
+      [{
+        serviceId: 'github',
+        providerId: 'github',
+        accountKey: 'default',
+        revision: randomUUID(),
+        checkedAt: now,
+        message: '',
+        state: {},
+      }],
+      [],
+      ['github'],
+    );
+  }
+
+  async completeGoogleAuthorization(query: unknown, cookies: string | undefined): Promise<string | undefined> {
+    if (!this.googleOAuth) throw new HttpError(503, googleOAuthNotConfigured);
+    const oauth = this.googleOAuth;
+    const { token, services: requested, replaceGmail, granularGmail, generation } = await oauth.complete(query, cookies);
+    if (generation !== this.#googleGeneration) throw new HttpError(409, '连接操作已被新的操作取代。');
+    // Resolve identity through Google's authenticated endpoint; never trust an unverified ID-token payload.
+    const identity = await googleApiRequest('https://openidconnect.googleapis.com/v1/userinfo', token.access_token, googleAccountInfo);
+    if (generation !== this.#googleGeneration) throw new HttpError(409, '连接操作已被新的操作取代。');
+
+    const savedAccount = this.#store.connectors.getAccount('google');
+    const savedServices = new Map(this.#store.connectors.listServices('google').map((item) => [item.serviceId, item]));
+    const sameAccount = savedAccount?.subject === identity.sub ? savedAccount : undefined;
+    if (!sameAccount && savedServices.size > 0) {
+      throw new HttpError(409, '请使用已连接的 Google 账号，更换账号前请断开所有 Google 服务。');
+    }
+
+    const previous = sameAccount
+      ? googleCredential.parse(JSON.parse(this.#credentials.decrypt(sameAccount.encryptedCredential)))
+      : undefined;
+    const scopes = token.scope?.split(/\s+/).filter(Boolean) ?? [];
+    const granted = (name: GoogleService) => googleScopes[name].every((scope) => scopes.includes(scope));
+    const selected = granularGmail ? requested.filter(granted) : requested;
+    if (selected.length === 0) throw new HttpError(403, 'Google 未授予所需权限，请重新连接并允许所选服务。');
+
+    const sendCapable = grantsGmailSend(scopes) || previous?.sendCapable === true || grantsGmailSend(previous?.scopes ?? []);
+    if (sendCapable && !this.protectsSendCredentials()) throw new HttpError(403, '请从 Gmail 权限设置中单独授权发信。');
+
+    const disabled = replaceGmail ? gmailServices.filter((name) => !selected.includes(name) && savedServices.has(name)) : [];
+    for (const name of googleServicesAvailable) {
+      if ((selected.includes(name) || (savedServices.has(name) && !disabled.includes(name as GmailPermission))) && !granted(name)) {
+        throw new HttpError(403, 'Google 未授予所需权限，请重新连接并允许所选服务。');
+      }
+    }
+
+    const refreshToken = token.refresh_token ?? (previous?.clientId === oauth.config.clientId ? previous.refreshToken : undefined);
+    if (!refreshToken) throw new HttpError(401, 'Google 未返回离线访问凭据，请重新授权。');
+
+    const credential = googleCredential.parse({
+      accessToken: token.access_token,
+      refreshToken,
+      expiresAt: Date.now() + token.expires_in * 1000,
+      scopes,
+      clientId: oauth.config.clientId,
+      sendCapable,
+      refreshExpiresAt: token.refresh_token_expires_in
+        ? Date.now() + token.refresh_token_expires_in * 1000
+        : token.refresh_token
+          ? null
+          : previous?.refreshExpiresAt ?? null,
+    });
+
+    const reviewToken = selected.includes('gmailSend') ? randomBytes(32).toString('base64url') : undefined;
+    const now = Date.now();
+    const toSave = [];
+    const invalidated: GoogleService[] = [...disabled];
+
+    for (const name of selected) {
+      const existing = savedServices.get(name);
+      const sameSend = name === 'gmailSend' && sameAccount?.label === identity.email && existing;
+      toSave.push({
+        serviceId: name,
+        providerId: 'google',
+        accountKey: 'default',
+        revision: sameSend ? existing.revision : randomUUID(),
+        checkedAt: now,
+        message: '',
+        state: name === 'gmailSend' && reviewToken
+          ? { reviewer: { digest: digest(reviewToken), expiresAt: now + reviewLifetime * 1000 } }
+          : {},
+      });
+      if (!sameSend && name !== 'gmailSend') invalidated.push(name);
+      if (name === 'gmailSend' && existing && !sameSend) invalidated.push(name);
+    }
+
+    this.#store.connectors.saveAccountAndServices(
+      {
+        providerId: 'google',
+        accountKey: 'default',
+        subject: identity.sub,
+        label: identity.email,
+        encryptedCredential: this.#credentials.encrypt(JSON.stringify(credential)),
+        metadata: { sendCapable },
+        updatedAt: now,
+      },
+      toSave,
+      disabled,
+      invalidated,
+    );
+
+    this.#googleAuthorizationState = undefined;
+    this.#googleProtectUntil = 0;
+    return reviewToken ? oauth.reviewCookie(reviewToken, reviewLifetime) : undefined;
+  }
+
+  // --- Disconnect / Check ---
+
+  disconnectService(connectorId: string): ConnectorView {
+    const spec = catalogService(connectorId);
+    if (!spec) throw new HttpError(404, '找不到该连接器。');
+    if (spec.id === 'github') {
+      this.#githubGeneration += 1;
+      this.#store.connectors.deleteAccount('github');
+      return this.view('github');
+    }
+    this.#googleGeneration += 1;
+    this.#googleAuthorizationState = undefined;
+    this.#googleProtectUntil = 0;
+    const targets: GoogleService[] = spec.id === 'gmail' ? ['gmail', 'gmailSend'] : [spec.id];
+    this.#store.connectors.deleteServices(targets);
+    return this.view(spec.id === 'gmailSend' ? 'gmail' : spec.id);
+  }
+
+  async disconnectProvider(providerId: string): Promise<ConnectorView[]> {
+    if (providerId === 'github') {
+      this.disconnectService('github');
+      return this.listViews();
+    }
+    if (providerId !== 'google') throw new HttpError(404, '找不到该服务提供商。');
+    if (this.#googleRevoking) throw new HttpError(409, '正在撤销 Google 授权，请稍后重试。');
+    this.#googleGeneration += 1;
+    this.#googleAuthorizationState = undefined;
+    this.#googleProtectUntil = 0;
+    this.#store.connectors.deleteServices(['gmail', 'calendar', 'gmailSend']);
+    const saved = this.#store.connectors.getAccount('google');
+    if (!saved) return this.listViews();
+    this.#googleRevoking = true;
+    try {
+      const credential = googleCredential.parse(JSON.parse(this.#credentials.decrypt(saved.encryptedCredential)));
+      const response = await fetch('https://oauth2.googleapis.com/revoke', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ token: credential.refreshToken }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(15_000),
+      });
+      const alreadyRevoked = response.status === 400
+        && z.object({ error: z.literal('invalid_token') }).safeParse(await response.json()).success;
+      if (response.status !== 400) await response.body?.cancel();
+      if (!response.ok && !alreadyRevoked) throw new Error('Revocation failed');
+      this.#store.connectors.deleteAccount('google');
+      return this.listViews();
+    } catch {
+      throw new HttpError(502, 'Google 授权撤销失败，服务已停用，请重试或在 Google 账号设置中撤销。');
+    } finally {
+      this.#googleRevoking = false;
+    }
+  }
+
+  async check(connectorId: string): Promise<ConnectorView> {
+    const spec = catalogService(connectorId);
+    if (!spec) throw new HttpError(404, '找不到该连接器。');
+    if (spec.id === 'github') {
+      await this.withAccessToken('github', (token) => githubApiRequest('/user', token, githubUser));
+      return this.view('github');
+    }
+    if (spec.id === 'gmailSend') {
+      await this.mailToken(this.mailSender());
+      return this.view('gmail');
+    }
+    if (spec.id === 'gmail') {
+      const hasRead = this.serviceRevision('gmail') !== null;
+      const hasSend = this.serviceRevision('gmailSend') !== null;
+      if (!hasRead && hasSend) {
+        await this.mailToken(this.mailSender());
+        return this.view('gmail');
+      }
+      await this.withAccessToken('gmail', (token) =>
+        googleApiRequest('https://gmail.googleapis.com/gmail/v1/users/me/profile', token, z.object({ emailAddress: z.email() })).then(() => undefined));
+      if (hasSend && this.#mailEnabled) await this.mailToken(this.mailSender());
+      return this.view('gmail');
+    }
+    await this.withAccessToken('calendar', (token) =>
+      googleApiRequest('https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=1', token, z.object({ items: z.unknown().array().optional() })).then(() => undefined));
+    return this.view('calendar');
+  }
+
+  // --- Token supply & refresh ---
+
+  async withAccessToken<T>(serviceId: string, action: (token: string) => Promise<T>): Promise<T> {
+    if (serviceId === 'github') return this.#withGitHubToken(action);
+    if (serviceId === 'gmail' || serviceId === 'calendar') return this.#withGoogleToken(serviceId, action);
+    throw new HttpError(404, '找不到该连接器服务。');
+  }
+
+  async #withGitHubToken<T>(action: (token: string) => Promise<T>): Promise<T> {
+    const initialAccount = required(this.#store.connectors.getAccount('github'), '请先在设置中连接 GitHub。');
+    const initialService = required(this.#store.connectors.getService('github'), '请先在设置中连接 GitHub。');
+    const revision = initialService.revision;
+    const updateStatus = (message: string) => {
+      const current = this.#store.connectors.getService('github');
+      if (current?.revision === revision) {
+        this.#store.connectors.saveService({ ...current, checkedAt: Date.now(), message });
+      }
+    };
+    try {
+      const encryptedCredential = await this.#currentGitHubCredential(initialAccount.encryptedCredential);
+      if (this.serviceRevision('github') !== revision) throw new HttpError(409, 'GitHub 连接已更改，请重试。');
+      const decrypted = this.#credentials.decrypt(encryptedCredential);
+      const token = decrypted.startsWith('{') ? refreshableCredential.parse(JSON.parse(decrypted)).accessToken : decrypted;
+      const result = await action(token);
+      if (this.serviceRevision('github') !== revision) throw new HttpError(409, 'GitHub 连接已更改，请重试。');
+      updateStatus('');
+      return result;
+    } catch (error) {
+      updateStatus(error instanceof HttpError ? error.message : 'GitHub 读取失败。');
+      throw error;
+    }
+  }
+
+  async #currentGitHubCredential(encryptedCredential: string): Promise<string> {
+    const decrypted = this.#credentials.decrypt(encryptedCredential);
+    if (!decrypted.startsWith('{')) return encryptedCredential;
+    const credential = refreshableCredential.parse(JSON.parse(decrypted));
+    if (credential.expiresAt > Date.now() + 60_000) return encryptedCredential;
+    if (this.#githubRefresh?.encryptedCredential === encryptedCredential) return this.#githubRefresh.promise;
+    const promise = this.#refreshGitHubCredential(encryptedCredential, credential);
+    this.#githubRefresh = { encryptedCredential, promise };
+    try { return await promise; }
+    finally { if (this.#githubRefresh?.promise === promise) this.#githubRefresh = undefined; }
+  }
+
+  async #refreshGitHubCredential(encryptedCredential: string, credential: z.infer<typeof refreshableCredential>): Promise<string> {
+    if (!this.#githubOAuth || credential.refreshExpiresAt <= Date.now()) {
+      throw new HttpError(401, 'GitHub 授权已过期，请重新连接。');
+    }
+    const next = await this.#githubOAuth.exchange({ grant_type: 'refresh_token', refresh_token: credential.refreshToken });
+    const saved = this.#store.connectors.getAccount('github');
+    if (saved?.encryptedCredential !== encryptedCredential) throw new HttpError(409, 'GitHub 连接已更改，请重试。');
+    const encrypted = this.#credentials.encrypt(typeof next === 'string' ? next : JSON.stringify(next));
+    this.#store.connectors.saveAccount({ ...saved, encryptedCredential: encrypted, updatedAt: Date.now() });
+    return encrypted;
+  }
+
+  async #withGoogleToken<T>(service: 'gmail' | 'calendar', action: (token: string) => Promise<T>): Promise<T> {
+    const revision = this.serviceRevision(service);
+    if (!revision) throw new HttpError(409, '请先在设置中连接所需 Google 服务。');
+    const updateStatus = (message: string) => {
+      const current = this.#store.connectors.getService(service);
+      if (current?.revision === revision) {
+        this.#store.connectors.saveService({ ...current, checkedAt: Date.now(), message });
+      }
+    };
+    try {
+      const token = await this.#currentGoogleToken();
+      if (this.serviceRevision(service) !== revision) throw new HttpError(409, 'Google 连接已更改，请重试。');
+      const saved = required(this.#store.connectors.getAccount('google'));
+      const credential = googleCredential.parse(JSON.parse(this.#credentials.decrypt(saved.encryptedCredential)));
+      if (!googleScopes[service].every((scope) => credential.scopes.includes(scope))) {
+        throw new HttpError(403, 'Google 未授予所需读取权限，请重新连接并允许所选服务。');
+      }
+      const result = await action(token);
+      if (this.serviceRevision(service) !== revision) throw new HttpError(409, 'Google 连接已更改，请重试。');
+      updateStatus('');
+      return result;
+    } catch (error) {
+      updateStatus(error instanceof HttpError ? error.message : 'Google 读取失败。');
+      throw error;
+    }
+  }
+
+  async #currentGoogleToken(): Promise<string> {
+    const saved = required(this.#store.connectors.getAccount('google'), '请先在设置中连接 Google 服务。');
+    const credential = googleCredential.parse(JSON.parse(this.#credentials.decrypt(saved.encryptedCredential)));
+    if (!this.googleOAuth || credential.clientId !== this.googleOAuth.config.clientId) {
+      throw new HttpError(401, 'Google 授权配置已更改，请重新连接。');
+    }
+    if (credential.expiresAt > Date.now() + 60_000) return credential.accessToken;
+    if (this.#googleRefresh?.encryptedCredential === saved.encryptedCredential) return this.#googleRefresh.promise;
+    const promise = this.#refreshGoogleToken(saved.encryptedCredential, credential);
+    this.#googleRefresh = { encryptedCredential: saved.encryptedCredential, promise };
+    try { return await promise; }
+    finally { if (this.#googleRefresh?.promise === promise) this.#googleRefresh = undefined; }
+  }
+
+  async #refreshGoogleToken(encryptedCredential: string, credential: z.infer<typeof googleCredential>): Promise<string> {
+    if (!this.googleOAuth || (credential.refreshExpiresAt !== null && credential.refreshExpiresAt <= Date.now())) {
+      throw new HttpError(401, 'Google 授权已失效，请重新连接。');
+    }
+    const token = await this.googleOAuth.exchange({ grant_type: 'refresh_token', refresh_token: credential.refreshToken });
+    const saved = this.#store.connectors.getAccount('google');
+    if (!saved || saved.encryptedCredential !== encryptedCredential) throw new HttpError(409, 'Google 连接已更改，请重试。');
+    const scopes = token.scope?.split(/\s+/).filter(Boolean) ?? credential.scopes;
+    if (grantsGmailSend(scopes) && !this.protectsSendCredentials()) throw new HttpError(403, '请从 Gmail 权限设置中单独授权发信。');
+    const next = {
+      ...credential,
+      accessToken: token.access_token,
+      refreshToken: token.refresh_token ?? credential.refreshToken,
+      expiresAt: Date.now() + token.expires_in * 1000,
+      scopes,
+      refreshExpiresAt: token.refresh_token_expires_in
+        ? Date.now() + token.refresh_token_expires_in * 1000
+        : credential.refreshExpiresAt,
+    };
+    this.#store.connectors.saveAccount({
+      ...saved,
+      encryptedCredential: this.#credentials.encrypt(JSON.stringify(next)),
+      updatedAt: Date.now(),
+    });
+    return next.accessToken;
+  }
+
+  // --- Mail draft / review / dispatch boundary ---
+
+  protectsSendCredentials(): boolean {
+    if (this.#googleProtectUntil > Date.now()) return true;
+    const saved = this.#store.connectors.getAccount('google');
+    if (!saved) return false;
+    if (this.#store.connectors.getService('gmailSend')) return true;
+    try {
+      const credential = googleCredential.parse(JSON.parse(this.#credentials.decrypt(saved.encryptedCredential)));
+      return credential.sendCapable === true || grantsGmailSend(credential.scopes);
+    } catch {
+      return true;
+    }
+  }
+
+  canReviewMail(cookies: string | undefined): boolean {
+    if (!this.#mailEnabled) return false;
+    const state = this.#store.connectors.getService('gmailSend')?.state;
+    const parsed = state ? reviewerState.safeParse(state) : undefined;
+    const reviewer = parsed?.success ? parsed.data.reviewer : undefined;
+    const token = this.googleOAuth?.reviewToken(cookies);
+    return !!(reviewer && token && reviewer.expiresAt > Date.now()
+      && timingSafeEqual(Buffer.from(reviewer.digest, 'hex'), Buffer.from(digest(token), 'hex')));
+  }
+
+  mailSender(): MailSender {
+    const account = this.#store.connectors.getAccount('google');
+    const gmail = this.#store.connectors.getService('gmail');
+    const gmailSend = this.#store.connectors.getService('gmailSend');
+    if (!account || (!gmail && !gmailSend)) throw new HttpError(409, '请先在设置中连接 Gmail。');
+    return {
+      from: account.label,
+      account: account.subject,
+      grant: this.#mailEnabled ? gmailSend?.revision ?? null : null,
+    };
+  }
+
+  async mailToken(expected: MailSender): Promise<string> {
+    const token = await this.#currentGoogleToken();
+    const current = this.mailSender();
+    if (!expected.grant || current.grant !== expected.grant || current.account !== expected.account || current.from !== expected.from) {
+      throw new HttpError(409, 'Gmail 发信账号或授权已更改，请重新准备草稿。');
+    }
+    const saved = required(this.#store.connectors.getAccount('google'));
+    const credential = googleCredential.parse(JSON.parse(this.#credentials.decrypt(saved.encryptedCredential)));
+    if (!googleScopes.gmailSend.every((scope) => credential.scopes.includes(scope))) {
+      throw new HttpError(403, '请重新授权 Gmail 发信。');
+    }
+    return token;
+  }
+}

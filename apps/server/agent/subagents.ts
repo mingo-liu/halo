@@ -2,6 +2,7 @@ import { defineDoc, defineSignal, defineTool } from '@earendil-works/pi-durable'
 import type { ConversationId } from '@earendil-works/pi-durable';
 import { bool, obj, oneOf, str } from '@earendil-works/pi-schema';
 import { isTerminal } from '../../../packages/contracts/index.ts';
+import { catalogChildToolNames } from '../connectors/catalog.ts';
 import { HttpError, required } from '../errors.ts';
 import type { Store, StoredRun } from '../storage/store.ts';
 
@@ -10,7 +11,7 @@ export const childReceipt = defineDoc<{ conversationId: ConversationId | null }>
   kind: 'halo.subagent', scope: 'task', version: 1,
   initial: () => ({ conversationId: null }), checkpointWhen: () => true,
 });
-export const childToolNames = new Set(['search_web', 'read_source', 'read_attachment', 'analyze_pdf', 'github_read', 'create_report', 'reuse_operation']);
+export const childToolNames = new Set(['search_web', 'read_source', 'read_attachment', 'analyze_pdf', 'create_report', 'reuse_operation', ...catalogChildToolNames()]);
 
 export function subagentTool(store: Store, currentRun: (conversationId: number) => StoredRun) {
   return defineTool({

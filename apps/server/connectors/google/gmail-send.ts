@@ -1,8 +1,11 @@
 import { z } from 'zod';
 import { mailAddress } from '../../../../packages/contracts/mail.ts';
-import type { GoogleConnector } from './google.ts';
-import type { MailDrafts, StoredMail } from '../../storage/mail-drafts.ts';
+import type { MailDrafts, MailSender, StoredMail } from '../../storage/mail-drafts.ts';
 import { HttpError } from '../../errors.ts';
+
+export type MailAuthProvider = {
+  mailToken(expected: MailSender): Promise<string>;
+};
 
 const receipt = z.object({ id: z.string().min(1), threadId: z.string().min(1) });
 const endpoint = 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send';
@@ -38,7 +41,7 @@ function mime(draft: StoredMail) {
   ].join('\r\n')).toString('base64url');
 }
 
-export async function dispatchMail(drafts: MailDrafts, google: GoogleConnector) {
+export async function dispatchMail(drafts: MailDrafts, auth: MailAuthProvider) {
   drafts.expire();
   const draft = drafts.next();
   if (!draft) return;
@@ -46,7 +49,7 @@ export async function dispatchMail(drafts: MailDrafts, google: GoogleConnector) 
   let raw: string, token: string;
   try {
     raw = mime(draft);
-    token = await google.mailToken(draft);
+    token = await auth.mailToken(draft);
   } catch (error) {
     drafts.failBeforeSend(draft, error instanceof HttpError && error.statusCode === 409 ? 'stale' : 'failed',
       error instanceof HttpError ? error.message : '无法准备 Gmail 发信请求。');

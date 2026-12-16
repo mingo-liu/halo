@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { replayPolicy } from '../apps/server/agent/execution-policy.ts';
+import { ConnectorManager } from '../apps/server/connectors/manager.ts';
+import { Store } from '../apps/server/storage/store.ts';
+
+test('in-process MCP servers expose fine-grained read-only tools and catalog enforces fail-closed replay policy', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'halo-mcp-host-'));
+  const store = new Store(join(directory, 'app.sqlite'));
+  const connectors = new ConnectorManager(store, directory);
+  t.after(async () => {
+    await connectors.close();
+    store.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const githubTools = await connectors.listMcpTools('github');
+  assert.deepEqual(githubTools.map((tool) => tool.name).sort(), ['list_issues', 'list_repositories']);
+  const gmailTools = await connectors.listMcpTools('gmail');
+  assert.deepEqual(gmailTools.map((tool) => tool.name).sort(), ['get_message', 'get_thread', 'search_messages']);
+  const calendarTools = await connectors.listMcpTools('calendar');
+  assert.deepEqual(calendarTools.map((tool) => tool.name).sort(), ['list_calendars', 'list_events']);
+
+  for (const name of [
+    'github__list_repositories',
+    'github__list_issues',
+    'gmail__search_messages',
+    'gmail__get_message',
+    'gmail__get_thread',
+    'calendar__list_calendars',
+    'calendar__list_events',
+  ]) {
+    assert.equal(replayPolicy(name), 'safe');
+    assert.ok(connectors.toolBinding(name));
+  }
+  assert.equal(replayPolicy('github_read'), 'unsafe');
+  assert.equal(replayPolicy('unlisted__write_tool'), 'unsafe');
+
+  const views = connectors.listViews();
+  assert.deepEqual(views.map((item) => ({ id: item.id, category: item.category, featured: item.featured })), [
+    { id: 'gmail', category: 'productivity', featured: true },
+    { id: 'calendar', category: 'productivity', featured: true },
+    { id: 'github', category: 'developer', featured: true },
+  ]);
+});
+
+test('v5 upgrade drops legacy connector tables and safely cancels pending legacy connector approvals', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'halo-mcp-v5-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'app.sqlite');
+
+  // Seed a v4-like database with legacy connector tables and a pending legacy approval.
+  const store = new Store(path);
+  const created = store.createRun({ prompt: '旧版连接器读取', requestKey: randomUUID(), trigger: 'manual' });
+  store.close();
+
+  const db = new DatabaseSync(path);
+  try {
+    db.exec(`
+      CREATE TABLE github_connection (id INTEGER PRIMARY KEY, login TEXT NOT NULL, encryptedToken TEXT NOT NULL, checkedAt INTEGER NOT NULL, message TEXT NOT NULL) STRICT;
+      INSERT INTO github_connection VALUES (1, 'legacy-user', 'ciphertext', 1, '');
+      CREATE TABLE github_app (id INTEGER PRIMARY KEY, encryptedCredentials TEXT NOT NULL) STRICT;
+      INSERT INTO github_app VALUES (1, 'app-ciphertext');
+      CREATE TABLE google_connection (id INTEGER PRIMARY KEY, subject TEXT NOT NULL, email TEXT NOT NULL, encryptedCredential TEXT NOT NULL, services TEXT NOT NULL) STRICT;
+      INSERT INTO google_connection VALUES (1, 'sub', 'old@example.com', 'google-ciphertext', '{}');
+      CREATE TABLE permissions (id INTEGER PRIMARY KEY, web TEXT NOT NULL, github TEXT NOT NULL, notes TEXT NOT NULL) STRICT;
+      INSERT INTO permissions VALUES (1, 'ask', 'allow', 'ask');
+      DROP TABLE connector_services;
+      DROP TABLE connector_accounts;
+      DROP TABLE connector_apps;
+      DROP TABLE permission_policies;
+      PRAGMA user_version = 4;
+    `);
+    db.prepare("UPDATE runs SET status = 'waiting_approval' WHERE id = ?").run(created.id);
+    db.prepare(`INSERT INTO access_requests (id, runId, taskId, "group", tool, scope, digest, expiresAt, status, signalPending)
+      VALUES (?, ?, 1, 'github', 'github_read', '{}', 'legacy', ?, 'pending', 1)`)
+      .run(randomUUID(), created.id, Date.now() + 60_000);
+  } finally { db.close(); }
+
+  const upgraded = new Store(path);
+  try {
+    assert.equal(upgraded.getRun(created.id)?.cancelRequested, true);
+    assert.equal(upgraded.accessRequestsForRun(created.id)[0]?.status, 'cancelled');
+    assert.equal(upgraded.getPermissions().web, 'ask');
+    assert.equal(upgraded.getPermissions().github, 'ask');
+    assert.equal(upgraded.connectors.getAccount('github'), undefined);
+    assert.equal(upgraded.connectors.getAccount('google'), undefined);
+    assert.equal(upgraded.connectors.getApp('github'), undefined);
+  } finally { upgraded.close(); }
+
+  const check = new DatabaseSync(path, { readOnly: true });
+  try {
+    const tables = (check.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name);
+    for (const legacy of ['github_connection', 'github_app', 'google_connection', 'permissions']) {
+      assert.ok(!tables.includes(legacy), `Expected legacy table ${legacy} to be dropped`);
+    }
+    for (const unified of ['connector_accounts', 'connector_services', 'connector_apps', 'permission_policies']) {
+      assert.ok(tables.includes(unified), `Expected unified table ${unified} to exist`);
+    }
+  } finally { check.close(); }
+});

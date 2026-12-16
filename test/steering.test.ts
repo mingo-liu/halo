@@ -1,4 +1,5 @@
 import { configureModel } from './fixtures/model-settings.ts';
+import { connectFixtureGitHub } from './fixtures/connectors.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -46,6 +47,7 @@ async function fixture(t: TestContext, handle: (body: ModelInput, response: Serv
   const config = readConfig({ HALO_DATA_DIR: dataDir, HALO_WORKSPACE_DIR: join(root, 'workspace') });
   const state = { app: await createServer(config), config, requests, dataDir };
   await configureModel(state.app, { model: 'steer-model', api: 'chat-completions', apiKey: 'fixture-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
+  await connectFixtureGitHub(t, state.app);
   t.after(async () => { await state.app.close(); model.close(); model.closeAllConnections(); await rm(root, { recursive: true, force: true }); });
   return state;
 }
@@ -191,7 +193,7 @@ test('an admitted generation and prepared inputs recover after reopen without du
   const state = await fixture(t, async (_body, response, index) => {
     if (index === 0) {
       emit(response, { role: 'assistant', content: '正在读取仓库…', tool_calls: [{ index: 0, id: 'park', type: 'function', function: {
-        name: 'github_read', arguments: JSON.stringify({ resource: 'repositories', owner: '', repository: '', page: 1 }),
+        name: 'github__list_repositories', arguments: JSON.stringify({ page: 1 }),
       } }] }, 'tool_calls');
       started.resolve();
     } else emit(response, { role: 'assistant', content: '已根据当前要求完成。' }, 'stop');
@@ -255,7 +257,7 @@ test('correction preserves completed tool results and excludes superseded prose 
 test('a correction persisted during the admission crash window recovers prepared inputs before replacing the attempt', { timeout: 15_000 }, async (t) => {
   const state = await fixture(t, async (body, response, index) => {
     if (index === 0) emit(response, { role: 'assistant', tool_calls: [{ index: 0, id: 'park', type: 'function', function: {
-      name: 'github_read', arguments: JSON.stringify({ resource: 'repositories', owner: '', repository: '', page: 1 }),
+      name: 'github__list_repositories', arguments: JSON.stringify({ page: 1 }),
     } }] }, 'tool_calls');
     else {
       assert.equal(body.messages.filter((message) => message.role === 'user').length, 2);

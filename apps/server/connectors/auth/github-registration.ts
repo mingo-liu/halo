@@ -45,14 +45,20 @@ export class GitHubRegistration {
 
   begin(generation: number) {
     const state = this.#start('registration', generation);
-    return { kind: 'registration' as const, url: `https://github.com/settings/apps/new?state=${state}`, cookie: this.cookie(state),
-      manifest: JSON.stringify({
-        name: `Halo-${randomBytes(5).toString('hex')}`, url: this.origin,
-        redirect_url: this.origin + githubRegistrationPath, callback_urls: [this.origin + githubCallbackPath],
-        setup_url: this.origin + githubInstalledPath, public: false, request_oauth_on_install: false,
-        // Omit hook_attributes: even an inactive hook requires a valid public URL.
-        default_permissions: { metadata: 'read', issues: 'read' }, default_events: [],
-      }) };
+    return {
+      kind: 'form_post' as const,
+      url: `https://github.com/settings/apps/new?state=${state}`,
+      cookie: this.cookie(state),
+      fields: {
+        manifest: JSON.stringify({
+          name: `Halo-${randomBytes(5).toString('hex')}`, url: this.origin,
+          redirect_url: this.origin + githubRegistrationPath, callback_urls: [this.origin + githubCallbackPath],
+          setup_url: this.origin + githubInstalledPath, public: false, request_oauth_on_install: false,
+          // Omit hook_attributes: even an inactive hook requires a valid public URL.
+          default_permissions: { metadata: 'read', issues: 'read' }, default_events: [],
+        }),
+      },
+    };
   }
 
   async complete(query: unknown, cookies: string | undefined) {
@@ -78,7 +84,7 @@ export class GitHubRegistration {
 
   install(slug: string, generation: number) {
     const state = this.#start('installation', generation);
-    return { kind: 'oauth' as const, url: `https://github.com/apps/${slug}/installations/new?state=${state}`, cookie: this.cookie(state) };
+    return { kind: 'redirect' as const, url: `https://github.com/apps/${slug}/installations/new?state=${state}`, cookie: this.cookie(state) };
   }
 
   installed(query: unknown, cookies: string | undefined) { return this.#consume('installation', query, cookies).generation; }
