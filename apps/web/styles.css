@@ -332,6 +332,7 @@ html:has(.workspace), .sidebar-history, .main-content { scrollbar-width: none; }
 .composer-layer > .composer { border-color: transparent; border-radius: 2rem; box-shadow: 0 3px 8px #20282105, 0 10px 32px #20282112; }
 .keyboard-focus .composer-layer > .composer:focus-within { border-color: var(--focus); }
 .timeline { gap: 1rem; grid-template-columns: minmax(0, 1fr); }
+.timeline > .approval-card { margin-top: 0; }
 .message { border: 0; border-radius: 1.4rem; padding: .8rem 1rem; width: fit-content; min-inline-size: 0; max-width: 92%; color: var(--ink); }
 .message p, .markdown { font-size: 1rem; line-height: 1.65; }
 .message.user { background: var(--user-bubble); color: light-dark(#0c264a, var(--ink)); padding: .7rem 1rem; width: fit-content; max-width: 85%; margin-inline-start: auto; border-radius: 1.5rem; }
