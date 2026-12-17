@@ -4,7 +4,7 @@ import { accessRequest, runView } from '../../../packages/contracts/index.ts';
 import type { AccessRequest } from '../../../packages/contracts/index.ts';
 import { api, errorMessage } from '../shared/api.ts';
 import { dateText, Notice, toolNames } from '../shared/ui.tsx';
-import { accessRequestSummary, gmailMessageId, gmailMessageMetadata } from './access-request-summary.ts';
+import { accessRequestSummary, gmailMessageId, gmailMessageMetadata, isConnectorWriteTool } from './access-request-summary.ts';
 import type { GmailMessageMetadata } from './access-request-summary.ts';
 
 const labels: Record<AccessRequest['status'], string> = {
@@ -18,7 +18,8 @@ export function AccessRequestCard({ item, refresh }: { item: AccessRequest; refr
   const [mail, setMail] = useState<{ requestId: string; metadata: GmailMessageMetadata }>();
   const current = item.status === 'pending' && local ? local : item;
   const pending = current.status === 'pending';
-  const actionApproval = item.group === 'sandbox' || item.group === 'pdf';
+  const connectorWrite = isConnectorWriteTool(item.tool);
+  const actionApproval = item.group === 'sandbox' || item.group === 'pdf' || connectorWrite;
   const messageId = gmailMessageId(item);
   const metadata = mail?.requestId === item.id ? mail.metadata : undefined;
   const summary = accessRequestSummary(item);
@@ -48,12 +49,13 @@ export function AccessRequestCard({ item, refresh }: { item: AccessRequest; refr
       {metadata.subject && <div><dt>{t('主题')}</dt><dd>{metadata.subject}</dd></div>}
       {metadata.from && <div><dt>{t('发件人')}</dt><dd>{metadata.from}</dd></div>}
     </dl>}
+    {pending && connectorWrite && <p className="muted">{t('仅限本次写入操作')}</p>}
     {pending && !actionApproval && <p className="muted">{item.group === 'web' ? t('仅限本次读取') : t('仅限本次读取 · 内容将交给当前模型处理')}</p>}
     <details className="approval-details" open={actionApproval || undefined}>
       <summary>{t('详情')}</summary>
       <p className="muted">{t('截止 {expires} · 仅授权本次工具调用', { expires: dateText(item.expiresAt) })}</p>
       <pre className="preserve permission-scope">{item.scope}</pre>
-      {item.group !== 'web' && item.group !== 'sandbox' && <p className="muted">{t('内容将交给当前模型处理')}</p>}
+      {item.group !== 'web' && item.group !== 'sandbox' && !connectorWrite && <p className="muted">{t('内容将交给当前模型处理')}</p>}
     </details>
     {pending && <div className="actions">
       <button type="button" className="button primary" disabled={busy} onClick={() => void decide('approved')}>{t(actionApproval ? '允许本次操作' : '允许读取')}</button>

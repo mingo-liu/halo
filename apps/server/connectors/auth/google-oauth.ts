@@ -17,6 +17,9 @@ export const googleScopes = {
   gmail: ['https://www.googleapis.com/auth/gmail.readonly'],
   gmailSend: ['https://www.googleapis.com/auth/gmail.send'],
   calendar: ['https://www.googleapis.com/auth/calendar.calendarlist.readonly', 'https://www.googleapis.com/auth/calendar.events.readonly'],
+  drive: ['https://www.googleapis.com/auth/drive'],
+  docs: ['https://www.googleapis.com/auth/documents'],
+  sheets: ['https://www.googleapis.com/auth/spreadsheets'],
 } satisfies Record<GoogleService, string[]>;
 const sendScopes = new Set([...googleScopes.gmailSend, 'https://www.googleapis.com/auth/gmail.compose',
   'https://www.googleapis.com/auth/gmail.modify', 'https://mail.google.com/']);

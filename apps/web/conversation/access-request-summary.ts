@@ -1,12 +1,27 @@
 import { z } from 'zod';
 import {
+  CONNECTOR_WRITE_TOOL_NAMES,
   calendarListCalendarsArgs,
   calendarListEventsArgs,
+  docsAppendTextArgs,
+  docsCreateDocumentArgs,
+  docsGetDocumentArgs,
+  docsReplaceTextArgs,
+  driveCreateFolderArgs,
+  driveCreateTextFileArgs,
+  driveGetFileArgs,
+  driveListFilesArgs,
+  driveUpdateFileMetadataArgs,
   githubListIssuesArgs,
   githubListRepositoriesArgs,
   gmailGetMessageArgs,
   gmailGetThreadArgs,
   gmailSearchMessagesArgs,
+  sheetsAppendRowsArgs,
+  sheetsCreateSpreadsheetArgs,
+  sheetsGetSpreadsheetArgs,
+  sheetsReadRangeArgs,
+  sheetsUpdateRangeArgs,
 } from '../../../packages/contracts/connectors.ts';
 import type { AccessRequest, TimelineItem } from '../../../packages/contracts/index.ts';
 import { pdfAccessScope, sandboxAccessScope } from '../../../packages/contracts/permissions.ts';
@@ -19,6 +34,10 @@ const mailResult = z.discriminatedUnion('resource', [
   mailMetadata.extend({ resource: z.literal('message') }),
 ]);
 export type GmailMessageMetadata = z.infer<typeof mailMetadata>;
+
+export function isConnectorWriteTool(tool: string): boolean {
+  return CONNECTOR_WRITE_TOOL_NAMES.has(tool);
+}
 
 export function gmailMessageId(item: Pick<AccessRequest, 'tool' | 'scope'>): string | undefined {
   if (item.tool !== 'gmail__get_message') return;
@@ -89,6 +108,68 @@ export function accessRequestSummary(item: Pick<AccessRequest, 'tool' | 'scope'>
     case 'calendar__list_events': {
       const parsed = calendarListEventsArgs.safeParse(scope);
       return parsed.success ? t('日历：{id}', { id: parsed.data.calendarId }) : fallback;
+    }
+    case 'drive__list_files': {
+      const parsed = driveListFilesArgs.safeParse(scope);
+      if (!parsed.success) return fallback;
+      if (parsed.data.query) return t('搜索云端硬盘：{query}', { query: parsed.data.query });
+      if (parsed.data.folderId) return t('查看云端硬盘文件夹：{id}', { id: parsed.data.folderId });
+      return t('查看云端硬盘文件列表');
+    }
+    case 'drive__get_file': {
+      const parsed = driveGetFileArgs.safeParse(scope);
+      return parsed.success ? t('读取云端硬盘文件：{id}', { id: parsed.data.fileId }) : fallback;
+    }
+    case 'drive__create_folder': {
+      const parsed = driveCreateFolderArgs.safeParse(scope);
+      return parsed.success ? t('新建云端硬盘文件夹：{name}', { name: parsed.data.name }) : fallback;
+    }
+    case 'drive__create_text_file': {
+      const parsed = driveCreateTextFileArgs.safeParse(scope);
+      return parsed.success ? t('新建云端硬盘文件：{name}', { name: parsed.data.name }) : fallback;
+    }
+    case 'drive__update_file_metadata': {
+      const parsed = driveUpdateFileMetadataArgs.safeParse(scope);
+      if (!parsed.success) return fallback;
+      return parsed.data.name
+        ? t('更新云端硬盘文件：{name}', { name: parsed.data.name })
+        : t('更新云端硬盘文件信息：{id}', { id: parsed.data.fileId });
+    }
+    case 'docs__get_document': {
+      const parsed = docsGetDocumentArgs.safeParse(scope);
+      return parsed.success ? t('读取 Google Docs 文档：{id}', { id: parsed.data.documentId }) : fallback;
+    }
+    case 'docs__create_document': {
+      const parsed = docsCreateDocumentArgs.safeParse(scope);
+      return parsed.success ? t('新建 Google Docs 文档：{title}', { title: parsed.data.title }) : fallback;
+    }
+    case 'docs__append_text': {
+      const parsed = docsAppendTextArgs.safeParse(scope);
+      return parsed.success ? t('向 Google Docs 文档追加内容：{id}', { id: parsed.data.documentId }) : fallback;
+    }
+    case 'docs__replace_text': {
+      const parsed = docsReplaceTextArgs.safeParse(scope);
+      return parsed.success ? t('替换 Google Docs 文档内容：{id}', { id: parsed.data.documentId }) : fallback;
+    }
+    case 'sheets__get_spreadsheet': {
+      const parsed = sheetsGetSpreadsheetArgs.safeParse(scope);
+      return parsed.success ? t('读取 Google Sheets 表格信息：{id}', { id: parsed.data.spreadsheetId }) : fallback;
+    }
+    case 'sheets__read_range': {
+      const parsed = sheetsReadRangeArgs.safeParse(scope);
+      return parsed.success ? t('读取表格范围：{range}', { range: parsed.data.range }) : fallback;
+    }
+    case 'sheets__create_spreadsheet': {
+      const parsed = sheetsCreateSpreadsheetArgs.safeParse(scope);
+      return parsed.success ? t('新建 Google Sheets 表格：{title}', { title: parsed.data.title }) : fallback;
+    }
+    case 'sheets__update_range': {
+      const parsed = sheetsUpdateRangeArgs.safeParse(scope);
+      return parsed.success ? t('更新表格范围：{range}', { range: parsed.data.range }) : fallback;
+    }
+    case 'sheets__append_rows': {
+      const parsed = sheetsAppendRowsArgs.safeParse(scope);
+      return parsed.success ? t('向表格追加数据：{range}', { range: parsed.data.range }) : fallback;
     }
     case 'search_web':
     case 'read_source': {
