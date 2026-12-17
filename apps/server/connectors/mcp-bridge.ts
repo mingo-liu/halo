@@ -16,10 +16,10 @@ export function connectorWriteDigest(
   callId: string,
   toolName: string,
   args: unknown,
-  serviceRevision: string,
+  revision: string,
 ): string {
   return createHash('sha256')
-    .update(JSON.stringify([run.id, run.revision, callId, toolName, args, serviceRevision]))
+    .update(JSON.stringify([run.id, run.revision, callId, toolName, args, revision]))
     .digest('hex');
 }
 
@@ -46,7 +46,7 @@ export function buildConnectorTools(
         }
         const revision = connectors.serviceRevision(spec.serviceId);
         if (revision === null) {
-          throw new HttpError(409, '外部连接已更改，请重新发起操作。');
+          throw new HttpError(409, '请先在设置中连接所需服务。');
         }
         const digest = connectorWriteDigest(run, api.callId, spec.haloName, args, revision);
         if (!store.claimAccess(api.taskId, spec.permissionGroup, digest)) {

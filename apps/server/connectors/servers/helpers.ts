@@ -29,7 +29,74 @@ export async function githubApiRequest<T>(path: string, token: string, schema: z
   }
 }
 
-export async function googleApiRequest<T>(url: string, token: string, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
+export type GoogleRequestOptions = {
+  method?: 'GET' | 'POST' | 'PATCH' | 'PUT';
+  body?: unknown;
+  rawBody?: string;
+  contentType?: string;
+  signal?: AbortSignal;
+};
+
+function googleErrorForStatus(status: number): HttpError {
+  if (status === 401) return new HttpError(401, 'Google 授权已失效，请重新连接。');
+  if (status === 403) return new HttpError(403, 'Google 拒绝访问，请检查授权范围、API 配置或配额。');
+  if (status === 429) return new HttpError(429, 'Google 请求过于频繁，请稍后重试。');
+  if (status === 404) return new HttpError(404, '找不到请求的 Google 资源，或当前账号没有访问权限。');
+  if (status === 400) return new HttpError(400, 'Google 请求参数或分页标记无效，请检查后重试。');
+  return new HttpError(502, 'Google 暂时无法完成请求。');
+}
+
+function normalizeGoogleOptions(signalOrOptions?: AbortSignal | GoogleRequestOptions): GoogleRequestOptions {
+  if (!signalOrOptions) return {};
+  if (signalOrOptions instanceof AbortSignal) return { signal: signalOrOptions };
+  return signalOrOptions;
+}
+
+export async function googleApiRequest<T>(
+  url: string,
+  token: string,
+  schema: z.ZodType<T>,
+  signalOrOptions?: AbortSignal | GoogleRequestOptions,
+): Promise<T> {
+  const options = normalizeGoogleOptions(signalOrOptions);
+  const { signal, method = 'GET', body, rawBody, contentType } = options;
+  const headers: Record<string, string> = { authorization: `Bearer ${token}` };
+  let serializedBody: string | undefined;
+  if (rawBody !== undefined) {
+    if (contentType) headers['content-type'] = contentType;
+    serializedBody = rawBody;
+  } else if (body !== undefined) {
+    headers['content-type'] = contentType ?? 'application/json; charset=utf-8';
+    serializedBody = JSON.stringify(body);
+  }
+  try {
+    const response = await fetch(url, {
+      method,
+      headers,
+      ...(serializedBody !== undefined ? { body: serializedBody } : {}),
+      redirect: 'error',
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw googleErrorForStatus(response.status);
+    }
+    const parsed = schema.safeParse(await response.json());
+    if (!parsed.success) throw new HttpError(502, 'Google 返回了无法识别的数据。');
+    return parsed.data;
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    if (signal?.aborted) throw new HttpError(409, 'Google 请求已取消。');
+    throw new HttpError(502, '无法连接 Google，请检查网络后重试。');
+  }
+}
+
+export async function googleTextRequest(
+  url: string,
+  token: string,
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<{ text: string; truncated: boolean }> {
   try {
     const response = await fetch(url, {
       headers: { authorization: `Bearer ${token}` },
@@ -38,16 +105,38 @@ export async function googleApiRequest<T>(url: string, token: string, schema: z.
     });
     if (!response.ok) {
       await response.body?.cancel();
-      if (response.status === 401) throw new HttpError(401, 'Google 授权已失效，请重新连接。');
-      if (response.status === 403) throw new HttpError(403, 'Google 拒绝访问，请检查授权范围、API 配置或配额。');
-      if (response.status === 429) throw new HttpError(429, 'Google 请求过于频繁，请稍后重试。');
-      if (response.status === 404) throw new HttpError(404, '找不到邮件或日历，或当前账号没有读取权限。');
-      if (response.status === 400) throw new HttpError(400, 'Google 查询参数或分页标记无效，请重新查询。');
-      throw new HttpError(502, 'Google 暂时无法完成请求。');
+      throw googleErrorForStatus(response.status);
     }
-    const parsed = schema.safeParse(await response.json());
-    if (!parsed.success) throw new HttpError(502, 'Google 返回了无法识别的数据。');
-    return parsed.data;
+    if (!response.body) {
+      const full = await response.text();
+      const buffer = Buffer.from(full, 'utf8');
+      if (buffer.byteLength <= maxBytes) return { text: full, truncated: false };
+      return { text: new TextDecoder('utf-8', { fatal: false }).decode(buffer.subarray(0, maxBytes)), truncated: true };
+    }
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    let truncated = false;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        if (total + value.byteLength > maxBytes) {
+          const remaining = maxBytes - total;
+          if (remaining > 0) chunks.push(value.subarray(0, remaining));
+          truncated = true;
+          await reader.cancel();
+          break;
+        }
+        chunks.push(value);
+        total += value.byteLength;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const text = new TextDecoder('utf-8', { fatal: false }).decode(Buffer.concat(chunks));
+    return { text, truncated };
   } catch (error) {
     if (error instanceof HttpError) throw error;
     if (signal?.aborted) throw new HttpError(409, 'Google 读取已取消。');

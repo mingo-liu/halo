@@ -532,9 +532,7 @@ test('figma__post_comment enforces mandatory one-shot write approval even when p
     let delta: Record<string, unknown>;
     let finishReason: 'stop' | 'tool_calls' = 'stop';
 
-    if (userMessage.includes('定时发表评论')) {
-      delta = { role: 'assistant', content: '定时任务无法发表评论。' };
-    } else if (toolMessages === 0) {
+    if (toolMessages === 0) {
       finishReason = 'tool_calls';
       delta = {
         role: 'assistant',
@@ -669,7 +667,7 @@ test('figma__post_comment enforces mandatory one-shot write approval even when p
     assert.equal(deniedView.accessRequests.length, 0);
     assert.ok(deniedView.items.some((item) => item.kind === 'tool' && item.name === 'figma__post_comment' && item.state === 'error'));
 
-    // Scheduled / trial run does not offer external write tools
+    // Scheduled / trial run blocks external write tools in beforeTool
     assert.equal((await server.inject({ method: 'PUT', url: '/api/permissions', headers, payload: { figma: 'allow' } })).statusCode, 200);
     const createdSchedule = schedule.parse((await server.inject({
       method: 'POST',
@@ -683,9 +681,12 @@ test('figma__post_comment enforces mandatory one-shot write approval even when p
       headers,
       payload: { key: randomUUID() },
     })).json());
-    await waitFor(trialRun.id, (view) => view.run.status === 'succeeded');
-    const scheduledTools = offeredToolsByPrompt.get('定时发表评论') ?? [];
-    assert.ok(!scheduledTools.includes('figma__post_comment'));
+    const trialDone = await waitFor(trialRun.id, (view) => view.run.status === 'succeeded');
+    assert.equal(trialDone.accessRequests.length, 0);
+    const blockedTool = trialDone.items.find((item) => item.kind === 'tool' && item.name === 'figma__post_comment');
+    assert.equal(blockedTool?.kind, 'tool');
+    assert.equal(blockedTool?.state, 'error');
+    assert.match(blockedTool?.text ?? '', /只有用户发起的主对话可以执行外部写入操作/);
     assert.equal(postCommentCalls, 1);
   } finally {
     await server.close();

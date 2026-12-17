@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { accessRequestSummary, gmailMessageId, gmailMessageMetadata } from '../apps/web/conversation/access-request-summary.ts';
+import { accessRequestSummary, gmailMessageId, gmailMessageMetadata, isConnectorWriteTool } from '../apps/web/conversation/access-request-summary.ts';
 import type { TimelineItem } from '../packages/contracts/index.ts';
 
 test('mail summaries retain the query or target for fine-grained Gmail MCP tools', () => {
@@ -60,4 +60,33 @@ test('unrecognized stored scopes point to the original details instead of guessi
   for (const scope of ['invalid JSON', 'null', '[]', '{}', '{"id":7}', '{"unknown":"x"}']) {
     assert.equal(accessRequestSummary({ tool: 'gmail__get_message', scope }), '展开详情查看操作范围');
   }
+});
+
+test('Google Drive, Docs, and Sheets summaries and write-tool detection work accurately', () => {
+  assert.equal(accessRequestSummary({ tool: 'drive__list_files', scope: JSON.stringify({ query: 'roadmap' }) }), '搜索云端硬盘：roadmap');
+  assert.equal(accessRequestSummary({ tool: 'drive__list_files', scope: JSON.stringify({ folderId: 'folder_1' }) }), '查看云端硬盘文件夹：folder_1');
+  assert.equal(accessRequestSummary({ tool: 'drive__list_files', scope: '{}' }), '查看云端硬盘文件列表');
+  assert.equal(accessRequestSummary({ tool: 'drive__get_file', scope: JSON.stringify({ fileId: 'file_1' }) }), '读取云端硬盘文件：file_1');
+  assert.equal(accessRequestSummary({ tool: 'drive__create_folder', scope: JSON.stringify({ name: 'Reports' }) }), '新建云端硬盘文件夹：Reports');
+  assert.equal(accessRequestSummary({ tool: 'drive__create_text_file', scope: JSON.stringify({ name: 'notes.md', content: 'hi' }) }), '新建云端硬盘文件：notes.md');
+  assert.equal(accessRequestSummary({ tool: 'drive__update_file_metadata', scope: JSON.stringify({ fileId: 'file_1', name: 'Renamed' }) }), '更新云端硬盘文件：Renamed');
+  assert.equal(accessRequestSummary({ tool: 'drive__update_file_metadata', scope: JSON.stringify({ fileId: 'file_1', description: 'desc' }) }), '更新云端硬盘文件信息：file_1');
+  assert.equal(accessRequestSummary({ tool: 'docs__get_document', scope: JSON.stringify({ documentId: 'doc_1' }) }), '读取 Google Docs 文档：doc_1');
+  assert.equal(accessRequestSummary({ tool: 'docs__create_document', scope: JSON.stringify({ title: 'Spec' }) }), '新建 Google Docs 文档：Spec');
+  assert.equal(accessRequestSummary({ tool: 'docs__append_text', scope: JSON.stringify({ documentId: 'doc_1', text: 'more' }) }), '向 Google Docs 文档追加内容：doc_1');
+  assert.equal(accessRequestSummary({ tool: 'docs__replace_text', scope: JSON.stringify({ documentId: 'doc_1', containsText: 'a', replaceText: 'b' }) }), '替换 Google Docs 文档内容：doc_1');
+  assert.equal(accessRequestSummary({ tool: 'sheets__get_spreadsheet', scope: JSON.stringify({ spreadsheetId: 'sheet_1' }) }), '读取 Google Sheets 表格信息：sheet_1');
+  assert.equal(accessRequestSummary({ tool: 'sheets__read_range', scope: JSON.stringify({ spreadsheetId: 'sheet_1', range: 'Sheet1!A1:C5' }) }), '读取表格范围：Sheet1!A1:C5');
+  assert.equal(accessRequestSummary({ tool: 'sheets__create_spreadsheet', scope: JSON.stringify({ title: 'Budget' }) }), '新建 Google Sheets 表格：Budget');
+  assert.equal(accessRequestSummary({ tool: 'sheets__update_range', scope: JSON.stringify({ spreadsheetId: 'sheet_1', range: 'Sheet1!A1', values: [['x']] }) }), '更新表格范围：Sheet1!A1');
+  assert.equal(accessRequestSummary({ tool: 'sheets__append_rows', scope: JSON.stringify({ spreadsheetId: 'sheet_1', range: 'Sheet1!A:B', values: [['a', 1]] }) }), '向表格追加数据：Sheet1!A:B');
+
+  assert.equal(isConnectorWriteTool('drive__create_folder'), true);
+  assert.equal(isConnectorWriteTool('docs__append_text'), true);
+  assert.equal(isConnectorWriteTool('sheets__update_range'), true);
+  assert.equal(isConnectorWriteTool('figma__post_comment'), true);
+  assert.equal(isConnectorWriteTool('drive__list_files'), false);
+  assert.equal(isConnectorWriteTool('docs__get_document'), false);
+  assert.equal(isConnectorWriteTool('sheets__read_range'), false);
+  assert.equal(isConnectorWriteTool('figma__get_file_summary'), false);
 });

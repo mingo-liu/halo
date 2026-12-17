@@ -29,8 +29,10 @@ const reviewerState = z.object({
   reviewer: z.object({ digest: z.string().regex(/^[a-f0-9]{64}$/), expiresAt: z.number() }).optional(),
 });
 
-const googleServicesAvailable = ['gmail', 'calendar', 'gmailSend'] satisfies GoogleService[];
+const googleServicesAvailable = ['gmail', 'calendar', 'gmailSend', 'drive', 'docs', 'sheets'] satisfies GoogleService[];
 const gmailServices: GmailPermission[] = ['gmail', 'gmailSend'];
+type GoogleMcpService = 'gmail' | 'calendar' | 'drive' | 'docs' | 'sheets';
+const isGmailPermission = (name: GoogleService): name is GmailPermission => name === 'gmail' || name === 'gmailSend';
 const reviewLifetime = 30 * 24 * 60 * 60;
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
 
@@ -213,7 +215,7 @@ export class ConnectorManager {
       configured,
       ...(configured ? {} : { unavailableReason: googleOAuthNotConfigured }),
       interactionMode: spec.interactionMode,
-      connection: googleServiceStatus('calendar'),
+      connection: googleServiceStatus(spec.id),
       tools: spec.tools.map((tool) => ({ name: tool.haloName, mode: tool.mode, description: tool.summary })),
       supportsTokenAuth: spec.supportsTokenAuth,
     });
@@ -259,10 +261,10 @@ export class ConnectorManager {
     } else if (spec.id === 'gmail') {
       selection = 'gmail';
       chooseOnGoogle = parsed?.granular ?? true;
-    } else if (spec.id === 'gmailSend') {
-      selection = 'gmailSend';
+    } else if (spec.id === 'gmailSend' || spec.id === 'calendar' || spec.id === 'drive' || spec.id === 'docs' || spec.id === 'sheets') {
+      selection = spec.id;
     } else {
-      selection = 'calendar';
+      throw new HttpError(404, '找不到该连接器。');
     }
     return this.#beginGoogleAuthorization(selection, chooseOnGoogle);
   }
@@ -282,7 +284,7 @@ export class ConnectorManager {
     const replaceGmail = granularGmail || typeof selection !== 'string';
     const enabled = googleServicesAvailable.filter((name) => existingServices.has(name));
     const requested = googleServicesAvailable.filter(
-      (name) => selected.includes(name) || (enabled.includes(name) && (!replaceGmail || name === 'calendar')),
+      (name) => selected.includes(name) || (enabled.includes(name) && (!replaceGmail || !isGmailPermission(name))),
     );
     const authorization = this.googleOAuth.begin(
       selected,
@@ -564,7 +566,7 @@ export class ConnectorManager {
     this.#googleGeneration += 1;
     this.#googleAuthorizationState = undefined;
     this.#googleProtectUntil = 0;
-    this.#store.connectors.deleteServices(['gmail', 'calendar', 'gmailSend']);
+    this.#store.connectors.deleteServices(googleServicesAvailable);
     const saved = this.#store.connectors.getAccount('google');
     if (!saved) return this.listViews();
     this.#googleRevoking = true;
@@ -617,9 +619,22 @@ export class ConnectorManager {
       if (hasSend && this.#mailEnabled) await this.mailToken(this.mailSender());
       return this.view('gmail');
     }
-    await this.withAccessToken('calendar', (token) =>
-      googleApiRequest('https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=1', token, z.object({ items: z.unknown().array().optional() })).then(() => undefined));
-    return this.view('calendar');
+    if (spec.id === 'calendar') {
+      await this.withAccessToken('calendar', (token) =>
+        googleApiRequest('https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=1', token, z.object({ items: z.unknown().array().optional() })).then(() => undefined));
+      return this.view('calendar');
+    }
+    if (spec.id === 'drive') {
+      await this.withAccessToken('drive', (token) =>
+        googleApiRequest('https://www.googleapis.com/drive/v3/files?pageSize=1&fields=files(id)', token, z.object({ files: z.unknown().array().optional() })).then(() => undefined));
+      return this.view('drive');
+    }
+    if (spec.id === 'docs' || spec.id === 'sheets') {
+      await this.withAccessToken(spec.id, (token) =>
+        googleApiRequest('https://openidconnect.googleapis.com/v1/userinfo', token, googleAccountInfo).then(() => undefined));
+      return this.view(spec.id);
+    }
+    throw new HttpError(404, '找不到该连接器。');
   }
 
   // --- Token supply & refresh ---
@@ -627,7 +642,9 @@ export class ConnectorManager {
   async withAccessToken<T>(serviceId: string, action: (token: string) => Promise<T>): Promise<T> {
     if (serviceId === 'github') return this.#withGitHubToken(action);
     if (serviceId === 'figma') return this.#withFigmaToken(action);
-    if (serviceId === 'gmail' || serviceId === 'calendar') return this.#withGoogleToken(serviceId, action);
+    if (serviceId === 'gmail' || serviceId === 'calendar' || serviceId === 'drive' || serviceId === 'docs' || serviceId === 'sheets') {
+      return this.#withGoogleToken(serviceId, action);
+    }
     throw new HttpError(404, '找不到该连接器服务。');
   }
 
@@ -738,7 +755,7 @@ export class ConnectorManager {
     return encrypted;
   }
 
-  async #withGoogleToken<T>(service: 'gmail' | 'calendar', action: (token: string) => Promise<T>): Promise<T> {
+  async #withGoogleToken<T>(service: GoogleMcpService, action: (token: string) => Promise<T>): Promise<T> {
     const revision = this.serviceRevision(service);
     if (!revision) throw new HttpError(409, '请先在设置中连接所需 Google 服务。');
     const updateStatus = (message: string) => {
@@ -753,14 +770,14 @@ export class ConnectorManager {
       const saved = required(this.#store.connectors.getAccount('google'));
       const credential = googleCredential.parse(JSON.parse(this.#credentials.decrypt(saved.encryptedCredential)));
       if (!googleScopes[service].every((scope) => credential.scopes.includes(scope))) {
-        throw new HttpError(403, 'Google 未授予所需读取权限，请重新连接并允许所选服务。');
+        throw new HttpError(403, 'Google 未授予所需权限，请重新连接并允许所选服务。');
       }
       const result = await action(token);
       if (this.serviceRevision(service) !== revision) throw new HttpError(409, 'Google 连接已更改，请重试。');
       updateStatus('');
       return result;
     } catch (error) {
-      updateStatus(error instanceof HttpError ? error.message : 'Google 读取失败。');
+      updateStatus(error instanceof HttpError ? error.message : 'Google 请求失败。');
       throw error;
     }
   }

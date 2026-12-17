@@ -1,9 +1,9 @@
 import { z } from 'zod';
-import { gmailPermission, googleAuthorizationOutcome, googleOAuthState } from './google.ts';
+import { gmailPermission, googleAuthorizationOutcome, googleOAuthState, googleService } from './google.ts';
 
 export const connectorId = z.string().regex(/^[a-z][a-zA-Z0-9-]{0,47}$/);
 export const connectorCategory = z.enum(['productivity', 'developer', 'design']);
-export const connectorIcon = z.enum(['github', 'gmail', 'calendar', 'figma']);
+export const connectorIcon = z.enum(['github', 'gmail', 'calendar', 'drive', 'docs', 'sheets', 'figma']);
 export type ConnectorCategory = z.infer<typeof connectorCategory>;
 export type ConnectorIcon = z.infer<typeof connectorIcon>;
 
@@ -56,7 +56,7 @@ export const connectorAuthorizeRequest = z.object({
   granular: z.boolean().optional(),
   gmailPermissions: gmailPermission.array().min(1).max(2)
     .refine((items) => new Set(items).size === items.length, '权限不能重复。').optional(),
-  service: z.enum(['gmail', 'calendar', 'gmailSend']).optional(),
+  service: googleService.optional(),
 }).strict().optional();
 export type ConnectorAuthorizeRequest = z.infer<typeof connectorAuthorizeRequest>;
 
@@ -164,3 +164,106 @@ export const figmaPostCommentArgs = z.object({
   nodeId: figmaNodeId.optional(),
   commentId: figmaCommentId.optional(),
 }).strict();
+
+const googleResourceId = z.string().regex(/^[A-Za-z0-9_-]+$/).min(1).max(200);
+const mimeTypeFilter = z.string().trim().regex(/^[A-Za-z0-9.+-]+\/[A-Za-z0-9.+_-]+$/).max(200);
+const sheetCellValue = z.union([z.string().max(50_000), z.number().finite(), z.boolean(), z.null()]);
+const sheetValuesMatrix = z.array(z.array(sheetCellValue).max(100)).min(1).max(500);
+const sheetValueInputOption = z.enum(['USER_ENTERED', 'RAW']).default('USER_ENTERED');
+
+export const driveListFilesArgs = z.object({
+  query: z.string().trim().max(1000).default(''),
+  folderId: googleResourceId.optional(),
+  mimeType: mimeTypeFilter.optional(),
+  pageToken,
+  pageSize: z.number().int().min(1).max(50).default(20),
+}).strict();
+
+export const driveGetFileArgs = z.object({
+  fileId: googleResourceId,
+  offset: z.number().int().min(0).max(5_000_000).default(0),
+}).strict();
+
+export const driveCreateFolderArgs = z.object({
+  name: z.string().trim().min(1).max(255),
+  parentId: googleResourceId.optional(),
+}).strict();
+
+export const driveCreateTextFileArgs = z.object({
+  name: z.string().trim().min(1).max(255),
+  content: z.string().max(200_000),
+  mimeType: z.enum(['text/plain', 'text/markdown', 'application/json', 'text/csv']).default('text/plain'),
+  parentId: googleResourceId.optional(),
+}).strict();
+
+export const driveUpdateFileMetadataArgs = z.object({
+  fileId: googleResourceId,
+  name: z.string().trim().min(1).max(255).optional(),
+  description: z.string().max(2000).optional(),
+}).strict().refine(
+  (value) => value.name !== undefined || value.description !== undefined,
+  '请至少提供要更新的名称或描述。',
+);
+
+export const docsGetDocumentArgs = z.object({
+  documentId: googleResourceId,
+  offset: z.number().int().min(0).max(5_000_000).default(0),
+}).strict();
+
+export const docsCreateDocumentArgs = z.object({
+  title: z.string().trim().min(1).max(255),
+  body: z.string().max(200_000).optional(),
+}).strict();
+
+export const docsAppendTextArgs = z.object({
+  documentId: googleResourceId,
+  text: z.string().min(1).max(100_000),
+}).strict();
+
+export const docsReplaceTextArgs = z.object({
+  documentId: googleResourceId,
+  containsText: z.string().min(1).max(1000),
+  replaceText: z.string().max(10_000),
+  matchCase: z.boolean().default(false),
+}).strict();
+
+export const sheetsGetSpreadsheetArgs = z.object({
+  spreadsheetId: googleResourceId,
+}).strict();
+
+export const sheetsReadRangeArgs = z.object({
+  spreadsheetId: googleResourceId,
+  range: z.string().trim().min(1).max(200),
+}).strict();
+
+export const sheetsCreateSpreadsheetArgs = z.object({
+  title: z.string().trim().min(1).max(255),
+  sheetTitles: z.string().trim().min(1).max(100).array().min(1).max(20).optional(),
+}).strict();
+
+export const sheetsUpdateRangeArgs = z.object({
+  spreadsheetId: googleResourceId,
+  range: z.string().trim().min(1).max(200),
+  values: sheetValuesMatrix,
+  valueInputOption: sheetValueInputOption,
+}).strict();
+
+export const sheetsAppendRowsArgs = z.object({
+  spreadsheetId: googleResourceId,
+  range: z.string().trim().min(1).max(200),
+  values: sheetValuesMatrix,
+  valueInputOption: sheetValueInputOption,
+}).strict();
+
+export const CONNECTOR_WRITE_TOOL_NAMES = new Set<string>([
+  'drive__create_folder',
+  'drive__create_text_file',
+  'drive__update_file_metadata',
+  'docs__create_document',
+  'docs__append_text',
+  'docs__replace_text',
+  'sheets__create_spreadsheet',
+  'sheets__update_range',
+  'sheets__append_rows',
+  'figma__post_comment',
+]);
