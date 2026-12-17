@@ -1,4 +1,4 @@
-import { ArrowLeft, CheckCircle2, CircleAlert, Search } from 'lucide-react';
+import { ArrowLeft, Search } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { connectorList, connectorView } from '../../../packages/contracts/connectors.ts';
@@ -103,10 +103,6 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
   const totalConnected = useMemo(
     () => (connectors ?? []).filter((item) => item.connection.status !== 'disconnected').length,
     [connectors],
-  );
-  const featuredItems = useMemo(
-    () => filtered.filter((item) => item.featured),
-    [filtered],
   );
   const selected = useMemo(
     () => (connectors ?? []).find((item) => item.id === selectedId) ?? null,
@@ -389,82 +385,50 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
         <div className="connectors-panel-body">
           {filtered.length === 0 ? (
             <p className="settings-empty">{t('没有匹配的连接器')}</p>
-          ) : <>
-            {featuredItems.length > 0 && <section className="settings-section" aria-labelledby="connectors-featured-heading">
-              <h3 id="connectors-featured-heading">{t('精选')}</h3>
-              <div className="connectors-featured-grid">
-                {featuredItems.map((item) => {
+          ) : categoryOrder.map((category) => {
+            const items = filtered.filter((item) => item.category === category);
+            if (!items.length) return null;
+            return <section key={category} className="settings-section" aria-labelledby={`connectors-cat-${category}`}>
+              <h3 id={`connectors-cat-${category}`}>{t(categoryTitles[category])}</h3>
+              <div className="settings-card">
+                {items.map((item) => {
                   const connected = item.connection.status !== 'disconnected';
                   const isBusy = busyId === item.id;
-                  return <button
-                    key={item.id}
-                    type="button"
-                    className="connector-featured-card"
-                    disabled={!!busyId && !isBusy}
-                    aria-busy={isBusy}
-                    onClick={() => {
-                      if (connected || !item.configured) setSelectedId(item.id);
-                      else void startConnect(item);
-                    }}
-                  >
-                    <div className="connector-featured-top">
-                      <span className="connector-icon-box"><ConnectorIcon icon={item.icon} /></span>
-                      {connected && (item.connection.status === 'error'
-                        ? <CircleAlert size={16} className="settings-danger" aria-label={t('连接异常')} />
-                        : <CheckCircle2 size={16} className="connector-connected-mark" aria-label={t('已连接')} />)}
+                  const canCancel = isBusy && busyAction === 'connect' && item.interactionMode === 'popup';
+                  return <div className="settings-row settings-connection-row" key={item.id}>
+                    <div className="connector-list-info">
+                      <span className="connector-icon-box small"><ConnectorIcon icon={item.icon} /></span>
+                      <div className="connector-list-text">
+                        <span className="connector-list-name">{item.name}</span>
+                        <span className="muted connector-list-sub">
+                          {item.connection.status !== 'disconnected'
+                            ? item.connection.status === 'error'
+                              ? `${item.connection.accountLabel} · ${t('连接异常')}`
+                              : item.connection.accountLabel
+                            : !item.configured && item.unavailableReason
+                              ? t(item.unavailableReason)
+                              : t(item.description)}
+                        </span>
+                      </div>
                     </div>
-                    <strong>{item.name}</strong>
-                    <span className="muted connector-featured-desc">{t(item.description)}</span>
-                  </button>;
+                    <div className="settings-connection-actions">
+                      {canCancel ? (
+                        <button type="button" className="button subtle" onClick={() => authorization.current?.abort()}>{t('取消连接')}</button>
+                      ) : connected ? (
+                        <button type="button" className="button subtle" disabled={!!busyId} onClick={() => setSelectedId(item.id)}>{t('查看')}</button>
+                      ) : item.configured ? (
+                        <button type="button" className="button connector-connect-btn" disabled={!!busyId} aria-busy={isBusy} onClick={() => void startConnect(item)}>
+                          {t(isBusy ? '正在连接…' : '连接')}
+                        </button>
+                      ) : (
+                        <button type="button" className="button subtle" disabled={!!busyId} onClick={() => setSelectedId(item.id)}>{t('查看')}</button>
+                      )}
+                    </div>
+                  </div>;
                 })}
               </div>
-            </section>}
-
-            {categoryOrder.map((category) => {
-              const items = filtered.filter((item) => item.category === category);
-              if (!items.length) return null;
-              return <section key={category} className="settings-section" aria-labelledby={`connectors-cat-${category}`}>
-                <h3 id={`connectors-cat-${category}`}>{t(categoryTitles[category])}</h3>
-                <div className="settings-card">
-                  {items.map((item) => {
-                    const connected = item.connection.status !== 'disconnected';
-                    const isBusy = busyId === item.id;
-                    const canCancel = isBusy && busyAction === 'connect' && item.interactionMode === 'popup';
-                    return <div className="settings-row settings-connection-row" key={item.id}>
-                      <div className="connector-list-info">
-                        <span className="connector-icon-box small"><ConnectorIcon icon={item.icon} /></span>
-                        <div className="connector-list-text">
-                          <span className="connector-list-name">{item.name}</span>
-                          <span className="muted connector-list-sub">
-                            {item.connection.status !== 'disconnected'
-                              ? item.connection.status === 'error'
-                                ? `${item.connection.accountLabel} · ${t('连接异常')}`
-                                : item.connection.accountLabel
-                              : !item.configured && item.unavailableReason
-                                ? t(item.unavailableReason)
-                                : t(item.description)}
-                          </span>
-                        </div>
-                      </div>
-                      <div className="settings-connection-actions">
-                        {canCancel ? (
-                          <button type="button" className="button subtle" onClick={() => authorization.current?.abort()}>{t('取消连接')}</button>
-                        ) : connected ? (
-                          <button type="button" className="button subtle" disabled={!!busyId} onClick={() => setSelectedId(item.id)}>{t('查看')}</button>
-                        ) : item.configured ? (
-                          <button type="button" className="button connector-connect-btn" disabled={!!busyId} aria-busy={isBusy} onClick={() => void startConnect(item)}>
-                            {t(isBusy ? '正在连接…' : '连接')}
-                          </button>
-                        ) : (
-                          <button type="button" className="button subtle" disabled={!!busyId} onClick={() => setSelectedId(item.id)}>{t('查看')}</button>
-                        )}
-                      </div>
-                    </div>;
-                  })}
-                </div>
-              </section>;
-            })}
-          </>}
+            </section>;
+          })}
         </div>
       </div>
 
