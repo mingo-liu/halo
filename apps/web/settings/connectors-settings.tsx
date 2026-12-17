@@ -11,7 +11,7 @@ import {
   githubAuthorizationMessages,
   googleAuthorizationMessages,
 } from './connector-authorization.ts';
-import { GitHubIcon, GmailIcon, GoogleCalendarIcon } from './connector-icons.tsx';
+import { GitHubIcon, GmailIcon, GoogleCalendarIcon, GoogleDocsIcon, GoogleDriveIcon, GoogleSheetsIcon } from './connector-icons.tsx';
 
 type DirectoryTab = 'available' | 'connected';
 
@@ -32,6 +32,9 @@ function ConnectorIcon({ icon }: { icon: ConnectorView['icon'] }) {
     case 'github': return <GitHubIcon />;
     case 'gmail': return <GmailIcon />;
     case 'calendar': return <GoogleCalendarIcon />;
+    case 'drive': return <GoogleDriveIcon />;
+    case 'docs': return <GoogleDocsIcon />;
+    case 'sheets': return <GoogleSheetsIcon />;
   }
 }
 
