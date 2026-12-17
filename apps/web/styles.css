@@ -99,6 +99,8 @@ img, svg { flex-shrink: 0; }
 .blank h2, .cards h2, .run-summary h2, .selected-run h2 { font-size: 1.05rem; line-height: 1.45; }
 .blank p { color: var(--muted); margin-top: .6rem; }
 .entry-list { display: grid; gap: .55rem; }
+.inbox-list { gap: .8rem; }
+.approval-card + .inbox-list:not(:empty) { margin-top: .8rem; }
 .entry { width: 100%; display: flex; align-items: center; gap: .85rem; background: var(--surface); padding: .8rem 1rem; color: var(--ink); text-align: left; border: 1px solid var(--line); border-radius: .8rem; }
 .entry:hover, .entry[aria-current] { text-decoration: none; border-color: #a399de; }
 .entry-text { flex: 1; min-width: 0; }

@@ -52,7 +52,7 @@ export function Inbox({
       {items.length === 0 && mail.length === 0 && !requests.some((item) => item.status === 'pending') ? (
         <Blank title={t('收件箱已清空')} text={t('需要你确认的操作和后台任务结果会汇集在这里。')} />
       ) : (
-        <ul className="entry-list">
+        <ul className="entry-list inbox-list">
           {items.map((item) => (
             <li key={item.id}>
               {item.kind === 'reminder' ? (
