@@ -2,7 +2,7 @@ import { t } from '../i18n/index.ts';
 import { Archive, Bell, CalendarClock, CheckCircle2, ListTodo, Menu, MessageSquare, PanelRight, Plus, Search, Settings as SettingsIcon, ShieldCheck, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { accessRequest, inboxItem, isTerminal, preferences, run as runSchema, schedule as scheduleSchema, thread as threadSchema } from '../../../packages/contracts/index.ts';
-import type { AccessRequest, InboxItem, Preferences, Run, Schedule, Thread } from '../../../packages/contracts/index.ts';
+import type { AccessRequest, InboxItem, Preferences, Run, Schedule, Thread, WatchInboxItem } from '../../../packages/contracts/index.ts';
 import { api, errorMessage } from '../shared/api.ts';
 import { startVisibilityPolling } from '../shared/polling.ts';
 import { Link, navigate, useLocation } from '../shared/navigation.tsx';
@@ -55,12 +55,27 @@ export function Workspace({ demo }: { demo: boolean }) {
   const [contextTab, setContextTab] = useState<'activity' | 'approvals'>('activity');
   const [keyboardFocus, setKeyboardFocus] = useState(true);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>();
+  const [pendingDraft, setPendingDraft] = useState<{ id: string; text: string } | null>(null);
   const previousThreadRef = useRef<string | undefined>(undefined);
   useEffect(() => { setSettingsSection(undefined); }, [url.pathname, url.search]);
   function openSettings(section: SettingsSection = 'general') {
     setMobileThreads(false);
     setContextOpen(false);
     setSettingsSection(section);
+  }
+  function continueWatchInMainChat(item: WatchInboxItem) {
+    const lines = [
+      `${t('持续关注通知')}：${item.title}`,
+      item.body,
+      `${t('观测时间')}：${dateText(item.time)}`,
+      ...(item.sourceUrl ? [`${t('来源')}：${item.sourceUrl}`] : []),
+      '',
+      t('请帮我处理这项变化：'),
+    ];
+    setPendingDraft({ id: item.id, text: lines.join('\n') });
+    setMobileThreads(false);
+    setContextOpen(false);
+    navigate('/');
   }
   const refresh = useCallback(async ({ signal, includePreferences = true }: { signal?: AbortSignal; includePreferences?: boolean } = {}) => {
     try {
@@ -172,11 +187,13 @@ export function Workspace({ demo }: { demo: boolean }) {
         {url.pathname === '/runs' ? <Tasks runs={data.runs} selected={selectedRun} refresh={reload} showApprovals={showApprovals}
           mail={mailCards(data.mail.drafts.filter((draft) => draft.runId === selectedRun))} />
           : url.pathname === '/inbox' ? <Inbox items={data.inbox} runs={data.runs} requests={data.requests} refresh={reload}
-            mail={mailCards(data.mail.drafts)} />
-          : url.pathname === '/schedules' ? <Schedules items={data.schedules} origin={itemFrom} refresh={reload} />
+            mail={mailCards(data.mail.drafts)} onContinueWatch={continueWatchInMainChat} />
+          : url.pathname === '/schedules' ? <Schedules items={data.schedules} origin={itemFrom} refresh={reload} demo={demo} openSettings={openSettings} />
           : !newChat && !thread ? <p className="loading" role="status">{!prefsLoaded ? t('正在加载对话…') : t('找不到这个会话，请从侧栏选择其他对话。')}</p>
           : <Chat key={threadId ?? 'new'} selected={thread} runs={data.runs} refresh={reload} showApprovals={showApprovals}
-            mail={{ drafts: data.mail.drafts.filter((draft) => draft.threadId === threadId), reviewEnabled: data.mail.reviewEnabled }} />}
+            mail={{ drafts: data.mail.drafts.filter((draft) => draft.threadId === threadId), reviewEnabled: data.mail.reviewEnabled }}
+            incomingDraft={thread?.kind === 'main' ? pendingDraft : null}
+            onConsumeDraft={() => setPendingDraft(null)} />}
       </div>
     </main>
     <aside className="context-panel" aria-label={t('助理面板')}>

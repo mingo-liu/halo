@@ -38,9 +38,11 @@ function mergeTimeline(base: TimelineItem[], live: TimelineItem[]): TimelineItem
   });
 }
 
-export function Chat({ selected, runs, refresh, showApprovals, mail }: {
+export function Chat({ selected, runs, refresh, showApprovals, mail, incomingDraft, onConsumeDraft }: {
   selected?: Thread; runs: Run[]; refresh: () => void; showApprovals: () => void;
   mail: { drafts: MailDraft[]; reviewEnabled: boolean };
+  incomingDraft?: { id: string; text: string } | null;
+  onConsumeDraft?: () => void;
 }) {
   const latest = selected && runs.find((item) => item.threadId === selected.id);
   const [children, setChildren] = useState<Subagent[]>([]);
@@ -49,6 +51,19 @@ export function Chat({ selected, runs, refresh, showApprovals, mail }: {
   const initialized = useRef(false);
   const [localRun, setLocalRun] = useState<Run>();
   const [message, setMessage] = useState('');
+  const [draftConflict, setDraftConflict] = useState<{ id: string; text: string } | null>(null);
+  const consumedDraftId = useRef<string | null>(null);
+  useEffect(() => {
+    if (!incomingDraft || consumedDraftId.current === incomingDraft.id) return;
+    consumedDraftId.current = incomingDraft.id;
+    if (!message.trim()) {
+      setMessage(incomingDraft.text);
+      onConsumeDraft?.();
+      requestAnimationFrame(() => composer.current?.focus());
+    } else {
+      setDraftConflict(incomingDraft);
+    }
+  }, [incomingDraft, message, onConsumeDraft]);
   const [files, setFiles] = useState<File[]>([]);
   const [preparingFiles, setPreparingFiles] = useState(false);
   const [state, setState] = useState<History>({ items: [], cursor: null });
@@ -232,6 +247,29 @@ export function Chat({ selected, runs, refresh, showApprovals, mail }: {
         && <div className="chat-run-actions"><RunControls item={view.run} refresh={refresh} /></div>}
     </div>
     <div className="composer-layer" ref={composerLayer}>
+    {draftConflict && (
+      <div className="chat-draft-banner" role="status">
+        <span>{t('输入框已有未发送草稿，要如何载入关注摘要？')}</span>
+        <div className="actions">
+          <button type="button" className="button secondary" onClick={() => {
+            setMessage((prev) => `${prev.trimEnd()}\n\n${draftConflict.text}`);
+            setDraftConflict(null);
+            onConsumeDraft?.();
+            requestAnimationFrame(() => composer.current?.focus());
+          }}>{t('追加到末尾')}</button>
+          <button type="button" className="button primary" onClick={() => {
+            setMessage(draftConflict.text);
+            setDraftConflict(null);
+            onConsumeDraft?.();
+            requestAnimationFrame(() => composer.current?.focus());
+          }}>{t('替换草稿')}</button>
+          <button type="button" className="button subtle" onClick={() => {
+            setDraftConflict(null);
+            onConsumeDraft?.();
+          }}>{t('忽略')}</button>
+        </div>
+      </div>
+    )}
     <form className={`composer followup${speech.active ? ' speech-active' : ''}`} onSubmit={(event) => void submit(event)}>
       {speech.active ? <SpeechInputSession speech={speech} /> : <>
       {preparingFiles && <p className="attachment-upload-status" role="status">{t('正在准备原消息附件…')}</p>}

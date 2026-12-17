@@ -5,6 +5,7 @@ import { MAX_MEMORY_IMPORT_BYTES, memoryArchive, memoryImport } from '../../../p
 import type { AgentRuntime } from '../agent/runtime.ts';
 import type { ConnectorManager } from '../connectors/manager.ts';
 import { HttpError } from '../errors.ts';
+import type { WatchWorker } from '../watches/worker.ts';
 import { commitWorkspace, recoverWorkspace, stageWorkspace } from './data-files.ts';
 import type { Store } from './store.ts';
 
@@ -15,6 +16,7 @@ export type WorkspaceHandles = {
   store: Store;
   runtime: AgentRuntime;
   connectors: ConnectorManager;
+  watchWorker: WatchWorker;
 };
 
 export type DataRouteContext = {
@@ -28,7 +30,7 @@ export type DataRouteContext = {
   reportResetCleanup: (error: unknown) => void;
   closeStreams: () => void;
   openWorkspace: () => Promise<WorkspaceHandles>;
-  closeWorkspace: (opened: { runtime: AgentRuntime; connectors: ConnectorManager; store: Store }) => Promise<void>;
+  closeWorkspace: (opened: WorkspaceHandles) => Promise<void>;
   setWorkspaceOpen: (open: boolean) => void;
   assignWorkspace: (next: WorkspaceHandles) => void;
   watchRuntime: (runtime: AgentRuntime) => void;
@@ -99,14 +101,16 @@ export function registerDataRoutes(server: FastifyInstance, context: DataRouteCo
       context.closeStreams();
       context.setWorkspaceOpen(false);
       const previous = context.current();
-      try { await context.closeWorkspace({ runtime: previous.runtime, connectors: previous.connectors, store: previous.store }); }
+      try { await context.closeWorkspace(previous); }
       catch (error) { failReset(error); }
       let replacement: WorkspaceHandles | undefined;
       try {
         const staged = await stageWorkspace(context.dataDir);
         replacement = await context.openWorkspace();
         await replacement.runtime.pauseAdmission();
+        await replacement.watchWorker.pauseAndDrain();
         await replacement.runtime.start();
+        replacement.watchWorker.start();
         await commitWorkspace(context.dataDir, staged);
       } catch (error) {
         let recovery: Awaited<ReturnType<typeof recoverWorkspace>>;
@@ -116,7 +120,9 @@ export function registerDataRoutes(server: FastifyInstance, context: DataRouteCo
           const recovered = await context.openWorkspace();
           context.assignWorkspace(recovered);
           await recovered.runtime.pauseAdmission();
+          await recovered.watchWorker.pauseAndDrain();
           await recovered.runtime.start();
+          recovered.watchWorker.start();
           context.watchRuntime(recovered.runtime);
         } catch (cause) { failReset(cause); }
         if (recovery === 'committed') {

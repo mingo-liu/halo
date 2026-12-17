@@ -1,13 +1,24 @@
 import { t } from '../i18n/index.ts';
-import { Bell } from 'lucide-react';
+import { Bell, ExternalLink } from 'lucide-react';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { schedule } from '../../../packages/contracts/index.ts';
-import type { AccessRequest, InboxItem, Run } from '../../../packages/contracts/index.ts';
+import type { AccessRequest, InboxItem, Run, WatchEventKind, WatchInboxItem } from '../../../packages/contracts/index.ts';
 import { api, errorMessage, success } from '../shared/api.ts';
 import { navigate } from '../shared/navigation.tsx';
 import { Blank, dateText, Notice, PageTitle } from '../shared/ui.tsx';
 import { AccessRequestCard } from '../conversation/access-request-card.tsx';
+
+const watchEventLabels: Record<WatchEventKind, string> = {
+  reply: '新来信',
+  late_reply: '截止后新来信',
+  timeout: '截止未回复',
+  issue_state: 'Issue 状态变更',
+  rescheduled: '日程改期',
+  cancelled: '日程已取消',
+  blocked: '关注已阻塞',
+  degraded: '检查暂时异常',
+};
 
 export function Inbox({
   items,
@@ -15,16 +26,19 @@ export function Inbox({
   requests,
   refresh,
   mail,
+  onContinueWatch,
 }: {
   items: InboxItem[];
   runs: Run[];
   requests: AccessRequest[];
   refresh: () => void;
   mail: ReactNode[];
+  onContinueWatch: (item: WatchInboxItem) => void;
 }) {
   const [error, setError] = useState('');
   const labels: Record<InboxItem['kind'], string> = {
     reminder: '提醒',
+    watch: '持续关注',
     approval: '等待你确认',
     result: '任务已完成',
     failure: '任务未完成',
@@ -34,7 +48,25 @@ export function Inbox({
     try {
       if (!item.read) await api(`/inbox/${item.id}`, success, { method: 'PATCH' });
       refresh();
-      if (item.kind !== 'reminder') navigate(`/runs?run=${item.runId}`);
+      if (item.kind !== 'reminder' && item.kind !== 'watch') navigate(`/runs?run=${item.runId}`);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
+  }
+  async function openWatch(item: WatchInboxItem) {
+    try {
+      if (!item.read) await api(`/inbox/${item.id}`, success, { method: 'PATCH' });
+      refresh();
+      navigate(`/schedules?tab=watches&watch=${item.watchId}`);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
+  }
+  async function continueWatch(item: WatchInboxItem) {
+    try {
+      if (!item.read) await api(`/inbox/${item.id}`, success, { method: 'PATCH' });
+      refresh();
+      onContinueWatch(item);
     } catch (cause) {
       setError(errorMessage(cause));
     }
@@ -69,7 +101,7 @@ export function Inbox({
                   </small>
                   <div className="actions">
                     {!item.read && (
-                      <button className="button primary" onClick={() => void read(item)}>
+                      <button type="button" className="button primary" onClick={() => void read(item)}>
                         {t('知道了')}
                       </button>
                     )}
@@ -78,6 +110,7 @@ export function Inbox({
                     ) : (
                       [10, 30, 60, 0].map((n) => (
                         <button
+                          type="button"
                           className="button subtle"
                           key={n}
                           onClick={async () => {
@@ -100,8 +133,40 @@ export function Inbox({
                     )}
                   </div>
                 </article>
+              ) : item.kind === 'watch' ? (
+                <article className="schedule-card">
+                  <h2>
+                    {item.title} {!item.read && <span className="unread" aria-label={t('未读')} />}
+                  </h2>
+                  <p className="preserve">{item.body}</p>
+                  <small>
+                    {t(watchEventLabels[item.eventKind])} · {t('观测时间')} {dateText(item.time)}
+                    {item.sourceAt !== null && <> · {t('来源时间')} {dateText(item.sourceAt)}</>}
+                    {item.sourceUrl && (
+                      <>
+                        {' · '}
+                        <a href={item.sourceUrl} target="_blank" rel="noreferrer noopener" className="watch-source-link">
+                          <ExternalLink size={12} aria-hidden /> {t('来源')}
+                        </a>
+                      </>
+                    )}
+                  </small>
+                  <div className="actions">
+                    <button type="button" className="button primary" onClick={() => void continueWatch(item)}>
+                      {t('继续处理')}
+                    </button>
+                    <button type="button" className="button secondary" onClick={() => void openWatch(item)}>
+                      {t('查看关注')}
+                    </button>
+                    {!item.read && (
+                      <button type="button" className="button subtle" onClick={() => void read(item)}>
+                        {t('标为已读')}
+                      </button>
+                    )}
+                  </div>
+                </article>
               ) : (
-                <button className="entry" onClick={() => void read(item)}>
+                <button type="button" className="entry" onClick={() => void read(item)}>
                   <span className="entry-icon">
                     <Bell size={18} aria-hidden />
                   </span>

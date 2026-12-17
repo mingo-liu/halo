@@ -1,10 +1,12 @@
 import { z } from 'zod';
 import { attachment } from './attachments.ts';
 import { accessRequest } from './permissions.ts';
+import { watchInboxItem } from './watches.ts';
 export * from './attachments.ts';
 export * from './connectors.ts';
 export * from './google.ts';
 export * from './permissions.ts';
+export * from './watches.ts';
 
 export const id = z.uuid();
 export const prompt = z.string().trim().min(1).max(12_000);
@@ -59,7 +61,7 @@ export const reminderItem = z.object({
   id, runId: z.null(), approvalId: z.null(), kind: z.literal('reminder'), scheduleId: id, title, body: prompt,
   dueAt: z.number(), time: z.number(), read: z.boolean(), snoozed: z.boolean(),
 });
-export const inboxItem = z.union([runInboxItem, reminderItem]);
+export const inboxItem = z.union([runInboxItem, reminderItem, watchInboxItem]);
 export const preferences = z.object({
   language: z.string().trim().max(60), format: z.string().trim().max(400), topics: z.string().trim().max(400),
 });

@@ -11,5 +11,6 @@ export const memoryImport = z.object({ key: z.uuid(), memory: memoryArchive.exte
 export const memoryImportResult = z.object({ preferences: z.boolean() });
 export const dataSummary = z.object({
   threads: z.number().int().nonnegative(), runs: z.number().int().nonnegative(),
-  attachments: z.number().int().nonnegative(), schedules: z.number().int().nonnegative(), activeRuns: z.number().int().nonnegative(),
+  attachments: z.number().int().nonnegative(), schedules: z.number().int().nonnegative(),
+  watches: z.number().int().nonnegative().default(0), activeRuns: z.number().int().nonnegative(),
 });
