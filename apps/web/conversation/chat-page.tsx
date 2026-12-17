@@ -128,7 +128,7 @@ export function Chat({ selected, runs, refresh, showApprovals, mail }: {
       }
       const submission = pending.current;
       const item = await api(`/threads/${submission.threadId}/runs`, runSubmission, {
-        method: 'POST', body: { key: submission.key, prompt: text, files: await Promise.all(files.map(encodeFile)) },
+        method: 'POST', body: { key: submission.key, prompt: text, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, files: await Promise.all(files.map(encodeFile)) },
       });
       setLocalRun(item);
       setState((previous) => ({ ...previous, items: mergeTimeline(previous.items.map((entry) =>

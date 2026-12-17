@@ -1,3 +1,5 @@
+import { dispatchPush, endpoint, keys, subscription, unsubscribe } from './push.ts';
+import { preview, absoluteTime } from './schedules.ts';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,7 +35,7 @@ import { slackCallbackPath } from './connectors/auth/slack-oauth.ts';
 
 const clientDirectory = fileURLToPath(new URL('../../dist/web', import.meta.url));
 const routeId = z.object({ id });
-const manualInput = z.object({ prompt, key: id, files: uploadFile.array().max(MAX_FILES).default([]) });
+const manualInput = z.object({ prompt, timezone: scheduleInput.shape.timezone.optional(), key: id, files: uploadFile.array().max(MAX_FILES).default([]) });
 const keyed = z.object({ key: id });
 const historyQuery = z.object({ before: z.coerce.number().int().positive().optional() });
 const scheduleParams = z.object({ scheduleId: id });
@@ -98,7 +100,13 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     }
   }
   server.addHook('preClose', async () => { for (const stop of streams) stop(); });
+  const pushTimer = setInterval(() => {
+    if (workspaceOpen) {
+      try { dispatchPush(store); } catch { server.log.warn('Push delivery failed'); }
+    }
+  }, 5000);
   server.addHook('onClose', async () => {
+    clearInterval(pushTimer);
     try { if (workspaceOpen) await closeWorkspace({ runtime, connectors, store }); }
     finally { release(); }
   });
@@ -297,7 +305,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     const selection = active ? runtime.modelService.selectionForRun(active).chat : runtime.modelService.defaults().chat;
     if (!selection) throw new HttpError(409, '请先在设置的“模型与提供商”中连接服务并选择默认模型。');
     if (!runtime.modelService.model(selection).input.includes('image') && files.some((file) => file.mediaType.startsWith('image/'))) throw new HttpError(415, '当前模型不支持图片，请配置支持图片的模型后重试。');
-    const item = store.createRun({ threadId, prompt: input.prompt, requestKey: input.key, trigger: 'manual', files, afterEntry });
+    const item = store.createRun({ threadId, prompt: input.prompt, timezone: input.timezone, requestKey: input.key, trigger: 'manual', files, afterEntry });
     runtime.notifyRun(item.id);
     void runtime.tick();
     return reply.code(202).send({ ...run.parse(item), message: runtime.inputMessage(required(store.getInput(input.key))) });
@@ -453,21 +461,56 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     void runtime.tick();
     return mailDraft.parse(result);
   });
+  server.get('/api/push', async () => ({ key: keys(store).publicKey }));
+  server.post('/api/push', async request => {
+    const sub = subscription.parse(request.body);
+    store.plans.db.prepare('INSERT OR REPLACE INTO devices VALUES(?,?)').run(sub.endpoint, JSON.stringify(sub));
+    return empty;
+  });
+  server.delete('/api/push', async request => {
+    unsubscribe(store, z.object({ endpoint }).parse(request.body).endpoint);
+    return empty;
+  });
+  server.post('/api/inbox/:id/snooze', async request => store.plans.snooze(routeId.parse(request.params).id,
+    z.object({ minutes: z.number().int() }).parse(request.body).minutes));
   server.get('/api/schedules', async () => store.listSchedules());
-  server.post('/api/schedules', async (request, reply) => reply.code(201).send(store.writeSchedule(scheduleInput.parse(request.body))));
-  server.patch('/api/schedules/:id', async (request) => {
+  server.get('/api/schedules/:id', async request => required(store.getSchedule(routeId.parse(request.params).id)));
+  server.get('/api/schedules/:id/occurrences', async request => store.plans.history(routeId.parse(request.params).id));
+  const versioned = z.object({ expectedVersion: z.number().int() });
+  const planRequest = scheduleInput.extend({
+    period: z.union([scheduleInput.shape.period, z.object({kind: z.literal('local'), date: z.iso.date()})]),
+    through: z.iso.date().optional(),
+  });
+  function planInput(body: unknown) {
+    const data = planRequest.parse(body);
+    if (data.period.kind === 'local') {
+      data.period = { kind: 'once', at: absoluteTime(data.period.date, data.time, data.timezone) };
+    }
+    if (data.through) data.endAt = absoluteTime(data.through, '23:59:59.999', data.timezone);
+    return scheduleInput.parse(data);
+  }
+  server.post('/api/schedules/preview', async request => preview(planInput(request.body), Date.now()));
+  server.post('/api/schedules', async (request, reply) => reply.code(201).send(store.plans.create(planInput(request.body),
+    { key: z.object({ key: id.optional() }).parse(request.body).key })));
+  server.patch('/api/schedules/:id', async request => {
     const value = routeId.parse(request.params).id;
     const original = required(store.getSchedule(value));
-    const updates = scheduleInput.partial().parse(request.body);
-    return store.writeSchedule(scheduleInput.parse({ ...original, ...updates }), value);
+    const updates = planRequest.partial().parse(request.body);
+    return store.plans.change(value, versioned.parse(request.body).expectedVersion, planInput({ ...original, ...updates }));
   });
-  server.delete('/api/schedules/:id', async (request) => {
-    store.deleteSchedule(routeId.parse(request.params).id);
+  server.post('/api/schedules/:id/cancel', async request =>
+    store.plans.change(routeId.parse(request.params).id, versioned.parse(request.body).expectedVersion, {}, 'cancel'));
+  server.delete('/api/schedules/:id', async request => {
+    const value = routeId.parse(request.params).id;
+    const item = required(store.getSchedule(value));
+    if (item.status !== 'completed' && item.status !== 'cancelled') throw new HttpError(409, '请先取消计划。');
+    store.deleteSchedule(value);
     return empty;
   });
   server.post('/api/schedules/:scheduleId/runs', async (request, reply) => {
     const { scheduleId } = scheduleParams.parse(request.params);
     const scheduled = required(store.getSchedule(scheduleId));
+    if (scheduled.kind !== 'agent') throw new HttpError(400, '提醒无需试跑。');
     const { key } = keyed.parse(request.body);
     const item = store.createRun({ prompt: scheduled.prompt, requestKey: key, trigger: 'trial', scheduleId });
     runtime.notifyRun(item.id);

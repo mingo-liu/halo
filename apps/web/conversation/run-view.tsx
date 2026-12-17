@@ -1,12 +1,13 @@
 import { t } from '../i18n/index.ts';
 import { ArrowDownToLine, ExternalLink, FileText, RotateCcw, Square } from 'lucide-react';
-import { Fragment, useEffect, useId, useRef, useState } from 'react';
+import { createContext, useContext, Fragment, useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { isTerminal, run, runView } from '../../../packages/contracts/index.ts';
-import type { Attachment, Run, RunView, TimelineItem } from '../../../packages/contracts/index.ts';
+import type { Schedule, Attachment, Run, RunView, TimelineItem } from '../../../packages/contracts/index.ts';
 import { api, errorMessage } from '../shared/api.ts';
 import { Link, navigate } from '../shared/navigation.tsx';
 import { dateText, Markdown, Notice, Status } from '../shared/ui.tsx';
+import { schedule } from '../../../packages/contracts/index.ts';
 import { ToolCall } from './tool-call.tsx';
 import { UserMessage } from './user-message.tsx';
 import { MessageActions } from './message-actions.tsx';
@@ -101,7 +102,7 @@ export function Timeline({ items, partial, onEdit, afterItem, afterPartial }: {
               onEdit={onEdit ? (text) => { onEdit(text, item.attachments); setExpanded(undefined); } : undefined} />
             : <AssistantMessage text={item.text} backgroundTask={item.backgroundTask} expanded={expanded === key}
               toggle={() => setExpanded((previous) => previous === key ? undefined : key)} />
-          : <ToolCall item={item} />}
+          : <><ToolCall item={item} /><PlanReceipt name={item.name} text={item.text}/></>}
         {afterItem?.(item, index)}
       </Fragment>;
     })}
@@ -170,4 +171,22 @@ export function RunSummary({ view, refresh }: { view: RunView; refresh: () => vo
     <Notice error={view.run.status === 'retry_wait' ? '' : view.run.error ?? ''} />
     {view.artifacts.map((item) => <ReportCard key={item.id} item={item} />)}
   </section>;
+}
+
+export const CurrentSchedules = createContext<Schedule[]>([]);
+
+function PlanReceipt({ name, text }: { name: string; text: string }) {
+  const plans = useContext(CurrentSchedules);
+  if (!['create_schedule', 'update_schedule', 'snooze_reminder', 'cancel_schedule'].includes(name)) return null;
+  let receipt: Schedule;
+  try { receipt = schedule.parse(JSON.parse(text)); }
+  catch { return null; }
+  const plan = plans.find(item => item.id === receipt.id);
+  if (!plan) return null;
+  const labels = { pending: '等待确认', paused: '已暂停', cancelled: '已取消', active: '已启用', completed: '已完成' };
+  return <article className="schedule-card">
+    <strong>{plan.title}</strong>
+    <p>{plan.nextRunAt ? new Date(plan.nextRunAt).toLocaleString(undefined, { timeZone: plan.timezone }) : t(labels[plan.status])}</p>
+    <Link href={'/schedules?plan=' + plan.id}>{t('查看计划')}</Link>
+  </article>;
 }

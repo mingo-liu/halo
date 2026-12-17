@@ -23,6 +23,15 @@ function commandPurpose(command: string): string {
   }
 }
 
+function scheduleDetails(key: string, value: unknown) {
+  return key === 'timezone' ? undefined : value;
+}
+
+function scheduleOutput(text: string) {
+  try { return JSON.stringify(JSON.parse(text), scheduleDetails, 2); }
+  catch { return text; }
+}
+
 export function ToolCall({ item }: { item: ToolItem }) {
   const [open, setOpen] = useState(item.state === 'error');
   const [feedback, setFeedback] = useState('');
@@ -31,6 +40,7 @@ export function ToolCall({ item }: { item: ToolItem }) {
   const commandId = useId();
   const commandBlock = useRef<HTMLPreElement>(null);
   const command = item.shell?.command ?? (typeof item.arguments?.command === 'string' ? item.arguments.command : undefined);
+  const plan = ['list_schedules', 'create_schedule', 'update_schedule', 'cancel_schedule', 'snooze_reminder'].includes(item.name);
   const shell = item.name === 'bash';
   const purpose = t(command ? commandPurpose(command) : '执行命令');
   const copy = useCallback(async () => {
@@ -74,11 +84,11 @@ export function ToolCall({ item }: { item: ToolItem }) {
         </div>
         <pre ref={commandBlock} id={commandId} tabIndex={0} aria-label={t('完整命令')}><code>{command ?? t('此历史记录未保存完整命令。')}</code></pre>
       </> : item.arguments && <>
-        <p>{t('调用参数')}</p><pre tabIndex={0} aria-label={t('调用参数')}><code>{JSON.stringify(item.arguments, null, 2)}</code></pre>
+        <p>{t('调用参数')}</p><pre tabIndex={0} aria-label={t('调用参数')}><code>{JSON.stringify(item.arguments, plan ? scheduleDetails : undefined, 2)}</code></pre>
       </>}
       <p>{shell ? t('命令输出') : t('执行输出')}</p>
       <pre className="tool-call-output" tabIndex={0} aria-label={shell ? t('命令输出') : t('执行输出')}><code>
-        {item.text || (item.state === 'running' || item.state === 'waiting' ? t('等待输出…') : t('无输出'))}
+        {(plan ? scheduleOutput(item.text) : item.text) || (item.state === 'running' || item.state === 'waiting' ? t('等待输出…') : t('无输出'))}
       </code></pre>
       {item.outputTruncated && <p className="muted">{t('输出较长，仅显示保留的部分。')}
         {item.shell?.fullOutputPath && <> {t('完整输出文件：')}<code>{item.shell.fullOutputPath}</code></>}

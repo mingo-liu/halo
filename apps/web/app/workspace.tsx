@@ -6,6 +6,7 @@ import type { AccessRequest, InboxItem, Preferences, Run, Schedule, Thread } fro
 import { api, errorMessage } from '../shared/api.ts';
 import { startVisibilityPolling } from '../shared/polling.ts';
 import { Link, navigate, useLocation } from '../shared/navigation.tsx';
+import { CurrentSchedules } from '../conversation/run-view.tsx';
 import { Chat } from '../conversation/chat-page.tsx';
 import { Inbox } from '../pages/inbox-page.tsx';
 import { Schedules } from '../pages/schedules-page.tsx';
@@ -25,7 +26,7 @@ const nav = [
   { href: '/', title: '对话', icon: MessageSquare },
   { href: '/runs', title: '任务', icon: ListTodo },
   { href: '/inbox', title: '收件箱', icon: Bell },
-  { href: '/schedules', title: '定时任务', icon: CalendarClock },
+  { href: '/schedules', title: '提醒与计划', icon: CalendarClock },
   { href: '/settings', title: '设置', icon: SettingsIcon },
 ];
 const defaultPreferences: Preferences = { language: '简体中文', format: '', topics: '' };
@@ -117,7 +118,7 @@ export function Workspace({ demo }: { demo: boolean }) {
   const mailCards = (drafts: MailDraft[]) => drafts.map((draft) => <MailDraftCard key={`${draft.id}:${draft.version}`}
     draft={draft} reviewEnabled={data.mail.reviewEnabled} refresh={reload} />);
 
-  return <div className={`workspace${mobileThreads ? ' threads-open' : ''}${contextOpen ? ' context-open' : ''}${keyboardFocus ? ' keyboard-focus' : ''}`}
+  return <CurrentSchedules value={data.schedules}><div className={`workspace${mobileThreads ? ' threads-open' : ''}${contextOpen ? ' context-open' : ''}${keyboardFocus ? ' keyboard-focus' : ''}`}
     onPointerDownCapture={() => setKeyboardFocus(false)}
     onKeyDownCapture={(event) => { if (event.key === 'Tab') setKeyboardFocus(true); }}>
     <a className="skip-link" href="#main">{t('跳到主要内容')}</a>
@@ -161,7 +162,6 @@ export function Workspace({ demo }: { demo: boolean }) {
         <button className="icon-button threads-toggle" aria-label={t('打开会话列表')} aria-expanded={mobileThreads} onClick={() => { setMobileThreads(!mobileThreads); setContextOpen(false); }}><Menu size={20} /></button>
         <div className="topbar-title">
           {url.pathname !== '/settings' && (thread || url.pathname !== '/') && <strong>{url.pathname === '/' ? thread?.kind === 'main' ? t('主会话') : thread?.title : page && t(page.title)}</strong>}
-          {url.pathname !== '/' && url.pathname !== '/settings' && <span>{t('个人空间')}</span>}
         </div>
         {demo && <span className="demo-label">{t('演示模式')}</span>}
         <div className="topbar-actions">
@@ -225,5 +225,5 @@ export function Workspace({ demo }: { demo: boolean }) {
     {(settingsSection !== undefined || url.pathname === '/settings') && <SettingsDialog initialSection={settingsSection ?? (url.searchParams.get('section') === 'connectors' ? 'connectors' : url.searchParams.get('section') === 'models' ? 'models' : 'general')}
       value={data.prefs} requests={data.requests} loaded={prefsLoaded} loadError={error} refresh={reload}
       onClose={() => { setSettingsSection(undefined); if (url.pathname === '/settings') navigate('/'); }} />}
-  </div>;
+  </div></CurrentSchedules>;
 }

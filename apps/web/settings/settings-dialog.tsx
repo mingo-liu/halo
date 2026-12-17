@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { preferences } from '../../../packages/contracts/index.ts';
 import type { AccessRequest, Preferences } from '../../../packages/contracts/index.ts';
 import { api, errorMessage } from '../shared/api.ts';
+import { NotificationSettings } from './notification-settings.tsx';
 import { LanguageSettings } from './language-settings.tsx';
 import { AppearanceSettings } from './appearance-settings.tsx';
 import { ConnectorsSettings } from './connectors-settings.tsx';
@@ -107,6 +108,7 @@ export function SettingsDialog({ value, requests, loaded, loadError, initialSect
             <div id="settings-general" hidden={section !== 'general'}>
               <LanguageSettings />
               <AppearanceSettings />
+              <NotificationSettings />
               <section className="settings-section" aria-labelledby="preferences-heading"><h3 id="preferences-heading">{t('回答偏好')}</h3>
                 <form ref={preferenceForm} key={JSON.stringify(value)} aria-labelledby="preferences-heading" onChange={() => setPreferencesDirty(true)} onSubmit={(event) => event.preventDefault()}>
                   <div className="settings-card">
