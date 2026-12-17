@@ -15,7 +15,7 @@ Halo is a personal AI assistant built on [Pi Durable](https://github.com/earendi
 | Understand a file | PDF, Word, text, code, and image attachments; analysis of PDF charts and scanned pages, depending on model capabilities |
 | Work with local files and commands | Read, edit, and write files, run shell commands, and inspect tool calls and their results |
 | Advance independent tasks at the same time | Delegate research and attachment analysis to foreground or background subagents with isolated context, then combine their results |
-| Organize information from your services | Read authorized GitHub repositories and issues, Gmail messages and threads, Google calendars and events, and Slack channels, history, threads, and message search; optionally send plain-text Gmail drafts or Slack messages after explicit approval |
+| Organize information from your services | Read authorized GitHub repositories and issues, Gmail messages and threads, Google calendars and events, Google Drive, Docs, and Sheets, Figma files, nodes, comments, and rendered node images, and Slack channels, history, threads, and message search; optionally draft and send plain-text Gmail messages or execute Drive/Docs/Sheets/Figma/Slack write actions after explicit per-call approval |
 | Receive regular updates | Daily or weekly schedules with explicit time zones, immediate trial runs, pausing and editing, and delivery to the built-in inbox |
 | Continue working later | Persistent conversations, approvals, and task state, plus editable personality and long-term memory |
 
@@ -86,7 +86,7 @@ Create a schedule under **Schedules** and enter the task instructions, daily or 
 
 ### Read approvals
 
-Under **Settings → Permissions**, choose **Allow**, **Ask every time**, or **Deny** separately for public web search, GitHub, Gmail, Google Calendar, and Slack. Public web search is allowed by default; reads from private services require approval each time by default. External write tools (such as sending a Slack message) always require explicit per-call approval in a user-initiated main conversation, even when the connector's read policy is set to **Allow**, and are blocked when set to **Deny**.
+Under **Settings → Permissions**, choose **Allow**, **Ask every time**, or **Deny** separately for public web search, GitHub, Gmail, Google Calendar, Google Drive, Google Docs, Google Sheets, Figma, and Slack. Public web search is allowed by default; reads from private services require approval each time by default, and external write tools (Drive, Docs, Sheets, Figma comments, and Slack messages) always require explicit one-shot approval per call in a user-initiated main conversation even when reads are allowed, and are blocked when set to **Deny**.
 
 When approval is needed, open the **Approvals** tab in the right-hand assistant panel or click **View approvals** in the conversation. On narrow screens, use the panel button in the top-right corner. Review the scope, then choose **Allow reading** or **Reject**. Approval applies only to that read, and its status is retained. The **Activity** tab shows the execution plan and conversation activity.
 
@@ -150,16 +150,26 @@ The GitHub App callback URL must match `HALO_ORIGIN`. If you change the domain u
 
 </details>
 
-### Gmail and Google Calendar
+### Google Workspace (Gmail, Calendar, Drive, Docs, and Sheets)
 
-Each workspace connects to one Google account, with Gmail read, optional Gmail send, and Google Calendar enabled separately. Supported operations include email search, reading messages and threads, optional plain-text email drafting and sending after explicit human approval in the authorized browser, listing calendars, and querying events. Email attachments and modifying calendar events are not supported.
+Each workspace connects to one Google account, with Gmail read, optional Gmail send, Google Calendar, Google Drive, Google Docs, and Google Sheets enabled separately through incremental OAuth. Supported operations include email search and reading, optional plain-text email drafting and sending after explicit human approval in the authorized browser, listing calendars and querying events, searching/reading/creating/updating Drive files and folders, reading/creating/appending/replacing text in Google Docs, and reading/creating/updating/appending Google Sheets ranges. Permanent deletion, trashing, email attachments, and modifying calendar events are not supported. All external write operations in Drive, Docs, and Sheets are restricted to user-initiated main conversations and require explicit one-shot approval per call.
 
-1. Enable the **Gmail API** and **Google Calendar API** in [Google Cloud Console](https://console.cloud.google.com/) and configure the OAuth consent screen. Add test users when using External Testing mode.
-2. Configure these scopes: `openid`, `email`, `https://www.googleapis.com/auth/gmail.readonly`, `https://www.googleapis.com/auth/calendar.calendarlist.readonly`, and `https://www.googleapis.com/auth/calendar.events.readonly`. Add `https://www.googleapis.com/auth/gmail.send` as well if you plan to enable Gmail sending.
+1. Enable the APIs you plan to use in [Google Cloud Console](https://console.cloud.google.com/) (**Gmail API**, **Google Calendar API**, **Google Drive API**, **Google Docs API**, and **Google Sheets API**) and configure the OAuth consent screen. Add test users when using External Testing mode.
+2. Configure the scopes needed for the services you enable: `openid`, `email`, `https://www.googleapis.com/auth/gmail.readonly`, `https://www.googleapis.com/auth/calendar.calendarlist.readonly`, `https://www.googleapis.com/auth/calendar.events.readonly`, `https://www.googleapis.com/auth/drive`, `https://www.googleapis.com/auth/documents`, and `https://www.googleapis.com/auth/spreadsheets`. Add `https://www.googleapis.com/auth/gmail.send` as well if you plan to enable Gmail sending.
 3. Create a **Web application** OAuth client with a callback URL of `HALO_ORIGIN` plus `/api/connectors/google/oauth/callback`.
-4. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `.env`, restart, and connect. Authorize the other service with the same account when needed.
+4. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `.env`, restart, and connect. Authorize additional Google services incrementally with the same account when needed.
 
-Read results are sent to the current model service. Disconnect both services before switching Google accounts. In Testing mode, refresh tokens usually expire after seven days. Before a public launch, check [OAuth token expiration](https://developers.google.com/identity/protocols/oauth2#expiration) and [Gmail scope verification requirements](https://developers.google.com/workspace/gmail/api/auth/scopes).
+Read results are sent to the current model service. Disconnect all Google services (or revoke the full Google authorization) before switching Google accounts. In Testing mode, refresh tokens usually expire after seven days. Before a public launch, check [OAuth token expiration](https://developers.google.com/identity/protocols/oauth2#expiration) and [Google Workspace OAuth scope verification requirements](https://developers.google.com/workspace/gmail/api/auth/scopes).
+
+### Figma
+
+Connect a Figma account via OAuth 2.0 to inspect summarized file structures and node subtrees, list comments, export PNG/SVG node images, and post comments or replies after explicit one-shot approval.
+
+1. Create an OAuth app in [Figma Developer Apps](https://www.figma.com/developers/apps) and set the callback URL to `HALO_ORIGIN` plus `/api/connectors/figma/oauth/callback`.
+2. Configure these granular scopes: `current_user:read`, `file_content:read`, `file_comments:read`, and `file_comments:write`.
+3. Set `FIGMA_CLIENT_ID` and `FIGMA_CLIENT_SECRET` in `.env`, restart, and connect under **Settings → Connections**.
+
+Figma file and node responses are structurally summarized and bounded before being returned to the model. Posting comments (`figma__post_comment`) is restricted to user-initiated main conversations and always requires explicit per-call approval even when Figma reads are set to **Allow**.
 
 ### Slack
 
@@ -209,6 +219,7 @@ Local `npm start` and `npm run dev` commands read `.env` from the repository roo
 | `HALO_DOMAIN` | Domain used by Compose; `halo.localhost` by default |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | Optional; set both when using your own GitHub App |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Web OAuth client credentials for Google services |
+| `FIGMA_CLIENT_ID` / `FIGMA_CLIENT_SECRET` | Optional; OAuth 2.0 client credentials for Figma |
 | `SLACK_CLIENT_ID` / `SLACK_CLIENT_SECRET` | Optional; OAuth v2 client credentials for Slack (requires an HTTPS `HALO_ORIGIN`) |
 
 Compose explicitly passes a subset of these variables. See [compose.yaml](compose.yaml) for the complete configuration. Keep client secrets on the server and out of Git.
@@ -237,7 +248,7 @@ If direct Node.js connections to OpenAI frequently time out or disconnect and yo
 - **Local tool sandbox.** Pi Durable's `read`, `write`, `edit`, and `bash` run in Anthropic SRT, including when Halo runs in Docker. They use `~/.halo/workspace/` as the working directory. Outbound access is disabled by default and follows the deployment policy. The sandbox blocks access to Halo's data directory, `SOUL.md`, `MEMORY.md`, and `memories/`. Local tools are unavailable if the SRT startup check fails. Native macOS uses Seatbelt and requires `ripgrep`. Linux requires `bubblewrap`, `socat`, and `ripgrep`; the service image includes them. The Docker host must allow bubblewrap to create its namespaces inside the service container.
 - **Data boundaries**: Self-hosting keeps application state on your machine. Cloud models still receive conversations and the materials used by tasks. Encrypted connection credentials do not mean that the database, attachments, or entire workspace are encrypted.
 - **Recovery boundaries**: Conversations, approvals, and task state are persisted. Recovery reuses receipts for completed operations. If a file write or command has an uncertain outcome, automatic replay stops; verify the result before starting a task manually.
-- **Capabilities**: GitHub and Google Calendar connections are read-only; Gmail supports optional plain-text sending after explicit user approval of each draft in the authorized browser; Slack supports reading channels, history, threads, and message search plus one-shot approval-gated message sending in user-initiated main conversations. Search, image understanding, and PDF visual analysis depend on model capabilities. Subagents have their own tool restrictions, and scheduled tasks cannot modify long-term memory or perform external writes.
+- **Capabilities**: GitHub and Google Calendar connections are read-only; Gmail supports optional plain-text sending after explicit user approval of each draft in the authorized browser; Google Drive, Google Docs, Google Sheets, Figma, and Slack support read operations (including Figma node image exports) and non-destructive write operations that always require explicit one-shot approval per call in user-initiated main conversations. Search, image understanding, and PDF visual analysis depend on model capabilities. Subagents have their own tool restrictions, and scheduled tasks cannot modify long-term memory or perform external writes.
 
 ## Deployment and backups
 

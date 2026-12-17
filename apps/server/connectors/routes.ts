@@ -4,6 +4,7 @@ import { connectorAuthorizeCancel, connectorId } from '../../../packages/contrac
 import { googleOAuthState } from '../../../packages/contracts/google.ts';
 import type { AgentRuntime } from '../agent/runtime.ts';
 import { HttpError } from '../errors.ts';
+import { figmaCallbackPath } from './auth/figma-oauth.ts';
 import { githubCallbackPath } from './auth/github-oauth.ts';
 import { githubInstalledPath, githubRegistrationPath } from './auth/github-registration.ts';
 import { googleCallbackPath } from './auth/google-oauth.ts';
@@ -105,6 +106,21 @@ export function registerConnectorRoutes(
     }
     if (connectors.githubOAuth) reply.header('set-cookie', connectors.githubOAuth.cookie('', 0));
     return reply.code(303).redirect(`/settings?section=connectors&github=${result}`);
+  });
+
+  server.get(figmaCallbackPath, { logLevel: 'silent' }, async (request, reply) => {
+    const { connectors, runtime } = current();
+    let result = 'connected';
+    try {
+      await connectors.completeFigmaAuthorization(request.query, request.headers.cookie);
+      runtime.notifyAllRuns();
+      void runtime.tick();
+    } catch (error) {
+      result = error instanceof HttpError && error.statusCode === 403 ? 'denied'
+        : error instanceof HttpError && error.statusCode === 400 ? 'expired' : 'failed';
+    }
+    if (connectors.figmaOAuth) reply.header('set-cookie', connectors.figmaOAuth.cookie('', 0));
+    return reply.code(303).redirect(`/settings?section=connectors&figma=${result}`);
   });
 
   server.get(googleCallbackPath, { logLevel: 'silent' }, async (request, reply) => {

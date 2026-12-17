@@ -25,6 +25,7 @@ import { registerDataRoutes } from './storage/data-routes.ts';
 import { memorySettingsUpdate, topicSlug, uncertainBatchResolution, workspaceFileName, workspaceFileUpdate } from '../../packages/contracts/workspace.ts';
 import { contentHash, MemoryMutationService, readMemoryFileState, readWorkspaceFile, replaceWorkspaceFile, topicFilePath, workspaceDirectory } from './agent/workspace-memory.ts';
 import { modelUpdate } from '../../packages/contracts/model.ts';
+import { figmaCallbackPath } from './connectors/auth/figma-oauth.ts';
 import { githubCallbackPath } from './connectors/auth/github-oauth.ts';
 import { githubInstalledPath, githubRegistrationPath } from './connectors/auth/github-registration.ts';
 import { slackCallbackPath } from './connectors/auth/slack-oauth.ts';
@@ -56,6 +57,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
       nextConnectors = new ConnectorManager(nextStore, config.dataDir, {
         github: config.github,
         google: config.google,
+        figma: config.figma,
         slack: config.slack,
         origin: config.origin ?? `http://${config.host}:${config.port}`,
         mailEnabled: !!config.google && !config.demo,
@@ -125,7 +127,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     if (!path?.startsWith('/api/')) return;
     reply.header('cache-control', 'no-store');
     if (maintenance) throw new HttpError(503, '正在导出或重置工作台，请稍后重试。');
-    if ([githubCallbackPath, githubRegistrationPath, githubInstalledPath, googleCallbackPath, slackCallbackPath].includes(path)) mutations.add(request.id);
+    if ([githubCallbackPath, githubRegistrationPath, githubInstalledPath, googleCallbackPath, figmaCallbackPath, slackCallbackPath].includes(path)) mutations.add(request.id);
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       const expectedOrigin = config.origin ?? `${request.protocol}://${request.host}`;
       const origin = request.headers.origin;

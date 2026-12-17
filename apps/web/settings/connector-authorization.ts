@@ -20,6 +20,12 @@ export const githubAuthorizationMessages: Record<string, string> = {
   failed: 'GitHub 授权失败，请重新连接。',
 };
 
+export const figmaAuthorizationMessages: Record<string, string> = {
+  denied: 'Figma 授权已取消。',
+  expired: 'Figma 授权已过期或校验失败，请重新连接。',
+  failed: 'Figma 授权失败，请重新连接。',
+};
+
 export const slackAuthorizationMessages: Record<string, string> = {
   denied: 'Slack 授权已取消。',
   expired: 'Slack 授权已过期或校验失败，请重新连接。',

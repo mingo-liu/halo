@@ -542,16 +542,13 @@ test('slack__send_message enforces mandatory one-shot approval even under allow 
 
   let requestedTool = 'slack__list_channels';
   let requestedArgs: Record<string, unknown> = {};
-  const offeredToolsPerCall: string[][] = [];
 
   const model = createModelServer(async (request, response) => {
     let text = '';
     for await (const chunk of request) text += chunk;
     const body = z.object({
       messages: z.object({ role: z.string() }).array(),
-      tools: z.array(z.object({ function: z.object({ name: z.string() }) })).optional(),
     }).parse(JSON.parse(text));
-    offeredToolsPerCall.push((body.tools ?? []).map((item) => item.function.name));
     const finished = body.messages.some((item) => item.role === 'tool');
     const delta = finished
       ? { role: 'assistant', content: '操作已完成。' }
@@ -676,17 +673,16 @@ test('slack__send_message enforces mandatory one-shot approval even under allow 
       inspectStore.close();
     }
 
-    // 2. Scheduled / trial run cannot use slack__send_message.
-    offeredToolsPerCall.length = 0;
-    requestedTool = 'slack__list_channels';
-    requestedArgs = {};
+    // 2. Scheduled / trial run blocks slack__send_message in beforeTool.
+    requestedTool = 'slack__send_message';
+    requestedArgs = { channelId: 'C100', text: 'Scheduled message should be blocked' };
     const createdSchedule = schedule.parse((await server.inject({
       method: 'POST',
       url: '/api/schedules',
       headers,
       payload: {
-        title: 'Slack 定时检查',
-        prompt: '检查 Slack 频道',
+        title: 'Slack 定时发送',
+        prompt: '定时发送 Slack 消息',
         time: '09:00',
         period: { kind: 'daily' },
         timezone: 'Asia/Singapore',
@@ -699,11 +695,13 @@ test('slack__send_message enforces mandatory one-shot approval even under allow 
       headers,
       payload: { key: randomUUID() },
     })).json());
-    await waitFor(trialRun.id, (view) => view.run.status === 'succeeded');
-    assert.ok(offeredToolsPerCall.length > 0);
-    for (const offered of offeredToolsPerCall) {
-      assert.ok(!offered.includes('slack__send_message'), 'Scheduled/trial runs must not be offered slack__send_message');
-    }
+    const trialDone = await waitFor(trialRun.id, (view) => view.run.status === 'succeeded');
+    assert.equal(trialDone.accessRequests.length, 0);
+    assert.equal(postedMessages.length, 1);
+    const blockedTool = trialDone.items.find((item) => item.kind === 'tool' && item.name === 'slack__send_message');
+    assert.equal(blockedTool?.kind, 'tool');
+    assert.equal(blockedTool?.state, 'error');
+    assert.match(blockedTool?.text ?? '', /只有用户发起的主对话可以执行外部写入操作/);
 
     // 3. Deny policy blocks slack__send_message without creating an approval request.
     await server.inject({ method: 'PUT', url: '/api/permissions', headers, payload: { slack: 'deny' } });
