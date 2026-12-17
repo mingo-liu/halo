@@ -790,5 +790,6 @@ export const english: Readonly<Record<string, string>> = {
   "读取 Gmail 邮件正文": "Read Gmail message",
   "读取 Gmail 邮件会话": "Read Gmail thread",
   "读取 Google 日历列表": "List Google calendars",
+  "前面有 {count} 封邮件待审批": "Earlier email approvals pending ({count})",
   "{name} 读取": "{name} read access",
 };

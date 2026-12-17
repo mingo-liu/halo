@@ -1,9 +1,10 @@
 import { t } from '../i18n/index.ts';
 import { ArrowUp } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
+import type { FormEvent, KeyboardEvent } from 'react';
 import { history, isTerminal, runSubmission, subagent, thread } from '../../../packages/contracts/index.ts';
 import type { Attachment, History, Run, Subagent, Thread, TimelineItem } from '../../../packages/contracts/index.ts';
+import type { MailDraft } from '../../../packages/contracts/mail.ts';
 import { api, errorMessage } from '../shared/api.ts';
 import { navigate } from '../shared/navigation.tsx';
 import { Notice } from '../shared/ui.tsx';
@@ -13,6 +14,8 @@ import { encodeFile, FilePicker } from './file-picker.tsx';
 import { MESSAGE_LIMIT, useSpeechInput } from '../speech/use-speech-input.ts';
 import { SpeechInputButton, SpeechInputSession } from '../speech/speech-input-button.tsx';
 import { ComposerModelInfo } from './model-info.tsx';
+import { MailDraftCard } from './mail-draft-card.tsx';
+import { placeMailDrafts } from './mail-timeline.ts';
 import { threadSyncKey } from './thread-sync.ts';
 
 export { threadSyncKey };
@@ -36,7 +39,8 @@ function mergeTimeline(base: TimelineItem[], live: TimelineItem[]): TimelineItem
 }
 
 export function Chat({ selected, runs, refresh, showApprovals, mail }: {
-  selected?: Thread; runs: Run[]; refresh: () => void; showApprovals: () => void; mail: ReactNode[];
+  selected?: Thread; runs: Run[]; refresh: () => void; showApprovals: () => void;
+  mail: { drafts: MailDraft[]; reviewEnabled: boolean };
 }) {
   const latest = selected && runs.find((item) => item.threadId === selected.id);
   const [children, setChildren] = useState<Subagent[]>([]);
@@ -48,6 +52,7 @@ export function Chat({ selected, runs, refresh, showApprovals, mail }: {
   const [files, setFiles] = useState<File[]>([]);
   const [preparingFiles, setPreparingFiles] = useState(false);
   const [state, setState] = useState<History>({ items: [], cursor: null });
+  const [historyLoaded, setHistoryLoaded] = useState(false);
   const [sending, setSending] = useState(false);
   const [modelSaving, setModelSaving] = useState(false);
   const submitting = useRef(false);
@@ -70,6 +75,7 @@ export function Chat({ selected, runs, refresh, showApprovals, mail }: {
     if (!selected) return;
     const abort = new AbortController();
     void api(`/threads/${selected.id}/messages`, history, { signal: abort.signal }).then((incoming) => {
+      setHistoryLoaded(true);
       setState((previous) => ({ items: mergeTimeline(previous.items, incoming.items), cursor: previous.cursor ?? incoming.cursor }));
     }).catch((cause: unknown) => { if (!abort.signal.aborted) setError(errorMessage(cause)); });
     return () => abort.abort();
@@ -90,6 +96,7 @@ export function Chat({ selected, runs, refresh, showApprovals, mail }: {
       for (const child of children) if (child.delivered) delivered.current.add(child.childRunId);
       initialized.current = true;
       setChildren(children);
+      setHistoryLoaded(true);
       setState((previous) => ({ items: mergeTimeline(previous.items, incoming.items), cursor: previous.cursor ?? incoming.cursor }));
     }).catch((cause: unknown) => { if (!abort.signal.aborted) setError(errorMessage(cause)); });
     return () => abort.abort();
@@ -145,10 +152,15 @@ export function Chat({ selected, runs, refresh, showApprovals, mail }: {
   const items = mergeTimeline(state.items, view?.items ?? []);
   const messages = items.filter((item) => item.kind === 'message').map((item) =>
     adjusting && item.kind === 'message' && item.role === 'assistant' && item.runId === current?.id ? { ...item, superseded: true } : item);
+  const mailPlacement = placeMailDrafts(messages, mail.drafts, {
+    activeRunId: current?.id, hasPartial: Boolean(partial), historyLoaded,
+  });
+  const renderMailDrafts = (drafts: readonly MailDraft[] | undefined) => drafts?.map((draft) => <MailDraftCard key={`${draft.id}:${draft.version}`}
+    draft={draft} reviewEnabled={mail.reviewEnabled} refresh={refresh} />);
   useEffect(() => {
     const area = conversation.current;
     if (area && followBottom.current) area.scrollTop = area.scrollHeight;
-  }, [view?.partial, view?.items, state.items, waiting, mail.length]);
+  }, [view?.partial, view?.items, state.items, waiting, mail.drafts.length]);
   useEffect(() => {
     const area = conversation.current;
     const layer = composerLayer.current;
@@ -185,7 +197,10 @@ export function Chat({ selected, runs, refresh, showApprovals, mail }: {
     }}>
       {state.cursor && <button className="button subtle" disabled={loadingEarlier} onClick={() => void loadEarlier()}>{t('加载较早消息')}</button>}
       <div className="sr-only" role="status" aria-live="polite">{backgroundNotice.length > 0 && t('{titles}的后台结果已送达。', { titles: backgroundNotice.join(', ') })}</div>
-      <Timeline items={messages} partial={partial} onEdit={async (text, attachments: Attachment[] = []) => {
+      <Timeline items={messages} partial={partial}
+        afterItem={(_item, index) => renderMailDrafts(mailPlacement.afterIndex.get(index))}
+        afterPartial={renderMailDrafts(mailPlacement.afterPartial)}
+        onEdit={async (text, attachments: Attachment[] = []) => {
         if (sending || preparingFiles) return;
         speech.cancel();
         setError('');
@@ -210,10 +225,11 @@ export function Chat({ selected, runs, refresh, showApprovals, mail }: {
           <span className="typing-dots" aria-hidden="true"><span /><span /><span /></span></>}
       </div>}
       {view?.run.status === 'waiting_approval' && <div className="chat-approval-notice" role="status"><span>{t('等待你确认')}</span><button type="button" className="button subtle" onClick={showApprovals}>{t('查看审批')}</button></div>}
+      {view?.run.status !== 'waiting_approval' && mailPlacement.earlierPendingCount > 0
+        && <div className="chat-approval-notice" role="status"><span>{t('前面有 {count} 封邮件待审批', { count: mailPlacement.earlierPendingCount })}</span><button type="button" className="button subtle" onClick={showApprovals}>{t('查看审批')}</button></div>}
       {view && (!busy || view.run.status === 'waiting_approval' || view.run.status === 'retry_wait') && (view.artifacts.length > 0 || view.run.error || view.run.retryCount > 0) && <RunSummary view={view} refresh={refresh} />}
       {view && !busy && view.artifacts.length === 0 && !view.run.error && view.run.retryCount === 0
         && <div className="chat-run-actions"><RunControls item={view.run} refresh={refresh} /></div>}
-      {mail}
     </div>
     <div className="composer-layer" ref={composerLayer}>
     <form className={`composer followup${speech.active ? ' speech-active' : ''}`} onSubmit={(event) => void submit(event)}>

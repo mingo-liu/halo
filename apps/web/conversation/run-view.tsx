@@ -1,6 +1,7 @@
 import { t } from '../i18n/index.ts';
 import { ArrowDownToLine, ExternalLink, FileText, RotateCcw, Square } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { isTerminal, run, runView } from '../../../packages/contracts/index.ts';
 import type { Attachment, Run, RunView, TimelineItem } from '../../../packages/contracts/index.ts';
 import { api, errorMessage } from '../shared/api.ts';
@@ -73,7 +74,10 @@ function AssistantMessage({ text, expanded, toggle, backgroundTask }: { text: st
   </article>;
 }
 
-export function Timeline({ items, partial, onEdit }: { items: TimelineItem[]; partial: string; onEdit?: (text: string, attachments?: Attachment[]) => void }) {
+export function Timeline({ items, partial, onEdit, afterItem, afterPartial }: {
+  items: TimelineItem[]; partial: string; onEdit?: (text: string, attachments?: Attachment[]) => void;
+  afterItem?: (item: TimelineItem, index: number) => ReactNode; afterPartial?: ReactNode;
+}) {
   const [expanded, setExpanded] = useState<string>();
   useEffect(() => {
     if (expanded === undefined) return;
@@ -84,21 +88,25 @@ export function Timeline({ items, partial, onEdit }: { items: TimelineItem[]; pa
     return () => document.removeEventListener('pointerdown', closeOutside);
   }, [expanded]);
   return <div className="timeline">
-    {items.map((item) => {
-      const key = item.kind === 'message' && item.input ? `input:${item.input.id}` : `message:${item.id}`;
-      return item.kind === 'message'
-      && item.superseded ? <details className="superseded-message" key={key}>
-        <summary>{t('已被新要求替换的回复')}</summary><Markdown>{item.text}</Markdown>
-      </details> : item.kind === 'message'
-      ? item.role === 'user'
-        ? <UserMessage key={key} text={item.text} attachments={item.attachments} expanded={expanded === key}
-          toggle={() => setExpanded((previous) => previous === key ? undefined : key)}
-          onEdit={onEdit ? (text) => { onEdit(text, item.attachments); setExpanded(undefined); } : undefined} />
-        : <AssistantMessage key={key} text={item.text} backgroundTask={item.backgroundTask} expanded={expanded === key}
-          toggle={() => setExpanded((previous) => previous === key ? undefined : key)} />
-      : <ToolCall key={`tool:${item.callId}`} item={item} />;
+    {items.map((item, index) => {
+      const key = item.kind === 'tool' ? `tool:${item.callId}` : item.input ? `input:${item.input.id}` : `message:${item.id}`;
+      return <Fragment key={key}>
+        {item.kind === 'message'
+          && item.superseded ? <details className="superseded-message">
+            <summary>{t('已被新要求替换的回复')}</summary><Markdown>{item.text}</Markdown>
+          </details> : item.kind === 'message'
+          ? item.role === 'user'
+            ? <UserMessage text={item.text} attachments={item.attachments} expanded={expanded === key}
+              toggle={() => setExpanded((previous) => previous === key ? undefined : key)}
+              onEdit={onEdit ? (text) => { onEdit(text, item.attachments); setExpanded(undefined); } : undefined} />
+            : <AssistantMessage text={item.text} backgroundTask={item.backgroundTask} expanded={expanded === key}
+              toggle={() => setExpanded((previous) => previous === key ? undefined : key)} />
+          : <ToolCall item={item} />}
+        {afterItem?.(item, index)}
+      </Fragment>;
     })}
     {partial && <article className="message assistant"><h2 className="sr-only">Halo</h2><Markdown>{partial}</Markdown></article>}
+    {afterPartial}
   </div>;
 }
 

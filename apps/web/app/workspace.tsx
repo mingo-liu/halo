@@ -176,7 +176,7 @@ export function Workspace({ demo }: { demo: boolean }) {
           : url.pathname === '/schedules' ? <Schedules items={data.schedules} origin={itemFrom} refresh={reload} />
           : !newChat && !thread ? <p className="loading" role="status">{!prefsLoaded ? t('正在加载对话…') : t('找不到这个会话，请从侧栏选择其他对话。')}</p>
           : <Chat key={threadId ?? 'new'} selected={thread} runs={data.runs} refresh={reload} showApprovals={showApprovals}
-            mail={mailCards(data.mail.drafts.filter((draft) => draft.threadId === threadId))} />}
+            mail={{ drafts: data.mail.drafts.filter((draft) => draft.threadId === threadId), reviewEnabled: data.mail.reviewEnabled }} />}
       </div>
     </main>
     <aside className="context-panel" aria-label={t('助理面板')}>
