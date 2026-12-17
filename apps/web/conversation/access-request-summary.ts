@@ -2,6 +2,15 @@ import { z } from 'zod';
 import {
   calendarListCalendarsArgs,
   calendarListEventsArgs,
+  docsAppendTextArgs,
+  docsCreateDocumentArgs,
+  docsGetDocumentArgs,
+  docsReplaceTextArgs,
+  driveCreateFolderArgs,
+  driveCreateTextFileArgs,
+  driveGetFileArgs,
+  driveListFilesArgs,
+  driveUpdateFileMetadataArgs,
   feishuGetDocumentArgs,
   feishuListChatsArgs,
   feishuListMessagesArgs,
@@ -9,24 +18,41 @@ import {
   feishuListWikiSpacesArgs,
   feishuSearchDocumentsArgs,
   feishuSendMessageArgs,
+  figmaExportNodeImageArgs,
+  figmaGetFileSummaryArgs,
+  figmaGetNodeArgs,
+  figmaListCommentsArgs,
+  figmaPostCommentArgs,
   githubListIssuesArgs,
   githubListRepositoriesArgs,
   gmailGetMessageArgs,
   gmailGetThreadArgs,
   gmailSearchMessagesArgs,
+  isConnectorWriteTool,
+  sheetsAppendRowsArgs,
+  sheetsCreateSpreadsheetArgs,
+  sheetsGetSpreadsheetArgs,
+  sheetsReadRangeArgs,
+  sheetsUpdateRangeArgs,
+  slackGetChannelHistoryArgs,
+  slackGetThreadRepliesArgs,
+  slackListChannelsArgs,
+  slackSearchMessagesArgs,
+  slackSendMessageArgs,
 } from '../../../packages/contracts/connectors.ts';
 import type { AccessRequest, TimelineItem } from '../../../packages/contracts/index.ts';
 import { pdfAccessScope, sandboxAccessScope } from '../../../packages/contracts/permissions.ts';
 import { t } from '../i18n/index.ts';
 
 const webScope = z.object({ query: z.string().optional(), url: z.string().optional() });
-export const writeConnectorTools = new Set(['feishu__send_message']);
 const mailMetadata = z.object({ id: z.string(), subject: z.string().default(''), from: z.string().default('') });
 const mailResult = z.discriminatedUnion('resource', [
   z.object({ resource: z.literal('search'), items: mailMetadata.array() }),
   mailMetadata.extend({ resource: z.literal('message') }),
 ]);
 export type GmailMessageMetadata = z.infer<typeof mailMetadata>;
+
+export { isConnectorWriteTool };
 
 export function gmailMessageId(item: Pick<AccessRequest, 'tool' | 'scope'>): string | undefined {
   if (item.tool !== 'gmail__get_message') return;
@@ -97,6 +123,131 @@ export function accessRequestSummary(item: Pick<AccessRequest, 'tool' | 'scope'>
     case 'calendar__list_events': {
       const parsed = calendarListEventsArgs.safeParse(scope);
       return parsed.success ? t('日历：{id}', { id: parsed.data.calendarId }) : fallback;
+    }
+    case 'drive__list_files': {
+      const parsed = driveListFilesArgs.safeParse(scope);
+      if (!parsed.success) return fallback;
+      if (parsed.data.query) return t('搜索云端硬盘：{query}', { query: parsed.data.query });
+      if (parsed.data.folderId) return t('查看云端硬盘文件夹：{id}', { id: parsed.data.folderId });
+      return t('查看云端硬盘文件列表');
+    }
+    case 'drive__get_file': {
+      const parsed = driveGetFileArgs.safeParse(scope);
+      return parsed.success ? t('读取云端硬盘文件：{id}', { id: parsed.data.fileId }) : fallback;
+    }
+    case 'drive__create_folder': {
+      const parsed = driveCreateFolderArgs.safeParse(scope);
+      return parsed.success ? t('新建云端硬盘文件夹：{name}', { name: parsed.data.name }) : fallback;
+    }
+    case 'drive__create_text_file': {
+      const parsed = driveCreateTextFileArgs.safeParse(scope);
+      return parsed.success ? t('新建云端硬盘文件：{name}', { name: parsed.data.name }) : fallback;
+    }
+    case 'drive__update_file_metadata': {
+      const parsed = driveUpdateFileMetadataArgs.safeParse(scope);
+      if (!parsed.success) return fallback;
+      return parsed.data.name
+        ? t('更新云端硬盘文件：{name}', { name: parsed.data.name })
+        : t('更新云端硬盘文件信息：{id}', { id: parsed.data.fileId });
+    }
+    case 'docs__get_document': {
+      const parsed = docsGetDocumentArgs.safeParse(scope);
+      return parsed.success ? t('读取 Google Docs 文档：{id}', { id: parsed.data.documentId }) : fallback;
+    }
+    case 'docs__create_document': {
+      const parsed = docsCreateDocumentArgs.safeParse(scope);
+      return parsed.success ? t('新建 Google Docs 文档：{title}', { title: parsed.data.title }) : fallback;
+    }
+    case 'docs__append_text': {
+      const parsed = docsAppendTextArgs.safeParse(scope);
+      return parsed.success ? t('向 Google Docs 文档追加内容：{id}', { id: parsed.data.documentId }) : fallback;
+    }
+    case 'docs__replace_text': {
+      const parsed = docsReplaceTextArgs.safeParse(scope);
+      return parsed.success ? t('替换 Google Docs 文档内容：{id}', { id: parsed.data.documentId }) : fallback;
+    }
+    case 'sheets__get_spreadsheet': {
+      const parsed = sheetsGetSpreadsheetArgs.safeParse(scope);
+      return parsed.success ? t('读取 Google Sheets 表格信息：{id}', { id: parsed.data.spreadsheetId }) : fallback;
+    }
+    case 'sheets__read_range': {
+      const parsed = sheetsReadRangeArgs.safeParse(scope);
+      return parsed.success ? t('读取表格范围：{range}', { range: parsed.data.range }) : fallback;
+    }
+    case 'sheets__create_spreadsheet': {
+      const parsed = sheetsCreateSpreadsheetArgs.safeParse(scope);
+      return parsed.success ? t('新建 Google Sheets 表格：{title}', { title: parsed.data.title }) : fallback;
+    }
+    case 'sheets__update_range': {
+      const parsed = sheetsUpdateRangeArgs.safeParse(scope);
+      return parsed.success ? t('更新表格范围：{range}', { range: parsed.data.range }) : fallback;
+    }
+    case 'sheets__append_rows': {
+      const parsed = sheetsAppendRowsArgs.safeParse(scope);
+      return parsed.success ? t('向表格追加数据：{range}', { range: parsed.data.range }) : fallback;
+    }
+    case 'figma__get_file_summary': {
+      const parsed = figmaGetFileSummaryArgs.safeParse(scope);
+      return parsed.success ? t('Figma 文件：{fileKey}', { fileKey: parsed.data.fileKey }) : fallback;
+    }
+    case 'figma__get_node': {
+      const parsed = figmaGetNodeArgs.safeParse(scope);
+      return parsed.success ? t('Figma 节点：{fileKey} · {nodeId}', { fileKey: parsed.data.fileKey, nodeId: parsed.data.nodeId }) : fallback;
+    }
+    case 'figma__list_comments': {
+      const parsed = figmaListCommentsArgs.safeParse(scope);
+      return parsed.success ? t('Figma 评论列表：{fileKey}', { fileKey: parsed.data.fileKey }) : fallback;
+    }
+    case 'figma__export_node_image': {
+      const parsed = figmaExportNodeImageArgs.safeParse(scope);
+      return parsed.success
+        ? t('导出 Figma 图片：{fileKey} · {nodeId}（{format}）', {
+          fileKey: parsed.data.fileKey,
+          nodeId: parsed.data.nodeId,
+          format: parsed.data.format.toUpperCase(),
+        })
+        : fallback;
+    }
+    case 'figma__post_comment': {
+      const parsed = figmaPostCommentArgs.safeParse(scope);
+      if (!parsed.success) return fallback;
+      const preview = parsed.data.message.length > 80 ? `${parsed.data.message.slice(0, 80)}…` : parsed.data.message;
+      if (parsed.data.commentId) {
+        return t('回复 Figma 评论（{fileKey}）：{message}', { fileKey: parsed.data.fileKey, message: preview });
+      }
+      if (parsed.data.nodeId) {
+        return t('在 Figma 节点评论（{fileKey} · {nodeId}）：{message}', {
+          fileKey: parsed.data.fileKey,
+          nodeId: parsed.data.nodeId,
+          message: preview,
+        });
+      }
+      return t('发布 Figma 评论（{fileKey}）：{message}', { fileKey: parsed.data.fileKey, message: preview });
+    }
+    case 'slack__list_channels': {
+      const parsed = slackListChannelsArgs.safeParse(scope);
+      return parsed.success ? t('查看 Slack 频道列表') : fallback;
+    }
+    case 'slack__get_channel_history': {
+      const parsed = slackGetChannelHistoryArgs.safeParse(scope);
+      return parsed.success ? t('频道：{channelId}', { channelId: parsed.data.channelId }) : fallback;
+    }
+    case 'slack__get_thread_replies': {
+      const parsed = slackGetThreadRepliesArgs.safeParse(scope);
+      return parsed.success ? t('频道 {channelId} · 线索回复', { channelId: parsed.data.channelId }) : fallback;
+    }
+    case 'slack__search_messages': {
+      const parsed = slackSearchMessagesArgs.safeParse(scope);
+      return parsed.success ? t('搜索 Slack 消息：{query}', { query: parsed.data.query }) : fallback;
+    }
+    case 'slack__send_message': {
+      const parsed = slackSendMessageArgs.safeParse(scope);
+      if (!parsed.success) return fallback;
+      const preview = parsed.data.text.replace(/\s+/g, ' ').trim();
+      const clipped = preview.length > 80 ? `${preview.slice(0, 80)}…` : preview;
+      return parsed.data.threadTs
+        ? t('向频道 {channelId} 线索回复：{text}', { channelId: parsed.data.channelId, text: clipped })
+        : t('向频道 {channelId} 发送消息：{text}', { channelId: parsed.data.channelId, text: clipped });
     }
     case 'feishu__search_documents': {
       const parsed = feishuSearchDocumentsArgs.safeParse(scope);

@@ -39,6 +39,11 @@ export const DEFAULT_PERMISSION_POLICIES: Readonly<Record<string, PermissionMode
   github: 'ask',
   gmail: 'ask',
   calendar: 'ask',
+  drive: 'ask',
+  docs: 'ask',
+  sheets: 'ask',
+  figma: 'ask',
+  slack: 'ask',
   feishu: 'ask',
 };
 

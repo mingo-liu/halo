@@ -29,7 +29,74 @@ export async function githubApiRequest<T>(path: string, token: string, schema: z
   }
 }
 
-export async function googleApiRequest<T>(url: string, token: string, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
+export type GoogleRequestOptions = {
+  method?: 'GET' | 'POST' | 'PATCH' | 'PUT';
+  body?: unknown;
+  rawBody?: string;
+  contentType?: string;
+  signal?: AbortSignal;
+};
+
+function googleErrorForStatus(status: number): HttpError {
+  if (status === 401) return new HttpError(401, 'Google 授权已失效，请重新连接。');
+  if (status === 403) return new HttpError(403, 'Google 拒绝访问，请检查授权范围、API 配置或配额。');
+  if (status === 429) return new HttpError(429, 'Google 请求过于频繁，请稍后重试。');
+  if (status === 404) return new HttpError(404, '找不到请求的 Google 资源，或当前账号没有访问权限。');
+  if (status === 400) return new HttpError(400, 'Google 请求参数或分页标记无效，请检查后重试。');
+  return new HttpError(502, 'Google 暂时无法完成请求。');
+}
+
+function normalizeGoogleOptions(signalOrOptions?: AbortSignal | GoogleRequestOptions): GoogleRequestOptions {
+  if (!signalOrOptions) return {};
+  if (signalOrOptions instanceof AbortSignal) return { signal: signalOrOptions };
+  return signalOrOptions;
+}
+
+export async function googleApiRequest<T>(
+  url: string,
+  token: string,
+  schema: z.ZodType<T>,
+  signalOrOptions?: AbortSignal | GoogleRequestOptions,
+): Promise<T> {
+  const options = normalizeGoogleOptions(signalOrOptions);
+  const { signal, method = 'GET', body, rawBody, contentType } = options;
+  const headers: Record<string, string> = { authorization: `Bearer ${token}` };
+  let serializedBody: string | undefined;
+  if (rawBody !== undefined) {
+    if (contentType) headers['content-type'] = contentType;
+    serializedBody = rawBody;
+  } else if (body !== undefined) {
+    headers['content-type'] = contentType ?? 'application/json; charset=utf-8';
+    serializedBody = JSON.stringify(body);
+  }
+  try {
+    const response = await fetch(url, {
+      method,
+      headers,
+      ...(serializedBody !== undefined ? { body: serializedBody } : {}),
+      redirect: 'error',
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw googleErrorForStatus(response.status);
+    }
+    const parsed = schema.safeParse(await response.json());
+    if (!parsed.success) throw new HttpError(502, 'Google 返回了无法识别的数据。');
+    return parsed.data;
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    if (signal?.aborted) throw new HttpError(409, 'Google 请求已取消。');
+    throw new HttpError(502, '无法连接 Google，请检查网络后重试。');
+  }
+}
+
+export async function googleTextRequest(
+  url: string,
+  token: string,
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<{ text: string; truncated: boolean }> {
   try {
     const response = await fetch(url, {
       headers: { authorization: `Bearer ${token}` },
@@ -38,20 +105,178 @@ export async function googleApiRequest<T>(url: string, token: string, schema: z.
     });
     if (!response.ok) {
       await response.body?.cancel();
-      if (response.status === 401) throw new HttpError(401, 'Google 授权已失效，请重新连接。');
-      if (response.status === 403) throw new HttpError(403, 'Google 拒绝访问，请检查授权范围、API 配置或配额。');
-      if (response.status === 429) throw new HttpError(429, 'Google 请求过于频繁，请稍后重试。');
-      if (response.status === 404) throw new HttpError(404, '找不到邮件或日历，或当前账号没有读取权限。');
-      if (response.status === 400) throw new HttpError(400, 'Google 查询参数或分页标记无效，请重新查询。');
-      throw new HttpError(502, 'Google 暂时无法完成请求。');
+      throw googleErrorForStatus(response.status);
     }
-    const parsed = schema.safeParse(await response.json());
-    if (!parsed.success) throw new HttpError(502, 'Google 返回了无法识别的数据。');
-    return parsed.data;
+    if (!response.body) {
+      const full = await response.text();
+      const buffer = Buffer.from(full, 'utf8');
+      if (buffer.byteLength <= maxBytes) return { text: full, truncated: false };
+      return { text: new TextDecoder('utf-8', { fatal: false }).decode(buffer.subarray(0, maxBytes)), truncated: true };
+    }
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    let truncated = false;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        if (total + value.byteLength > maxBytes) {
+          const remaining = maxBytes - total;
+          if (remaining > 0) chunks.push(value.subarray(0, remaining));
+          truncated = true;
+          await reader.cancel();
+          break;
+        }
+        chunks.push(value);
+        total += value.byteLength;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const text = new TextDecoder('utf-8', { fatal: false }).decode(Buffer.concat(chunks));
+    return { text, truncated };
   } catch (error) {
     if (error instanceof HttpError) throw error;
     if (signal?.aborted) throw new HttpError(409, 'Google 读取已取消。');
     throw new HttpError(502, '无法连接 Google，请检查网络后重试。');
+  }
+}
+
+const slackApiEnvelope = z.object({
+  ok: z.boolean(),
+  error: z.string().optional(),
+});
+
+function mapSlackApiError(errorCode: string | undefined): HttpError {
+  switch (errorCode) {
+    case 'invalid_auth':
+    case 'token_revoked':
+    case 'token_expired':
+    case 'not_authed':
+    case 'account_inactive':
+      return new HttpError(401, 'Slack 授权已失效，请重新连接。');
+    case 'missing_scope':
+    case 'not_in_channel':
+    case 'is_archived':
+    case 'restricted_action':
+    case 'cant_post_general':
+    case 'ekm_access_denied':
+      return new HttpError(403, 'Slack 拒绝访问，请检查授权范围或频道权限。');
+    case 'channel_not_found':
+    case 'thread_not_found':
+    case 'message_not_found':
+    case 'user_not_found':
+      return new HttpError(404, '找不到指定的 Slack 频道或消息。');
+    case 'ratelimited':
+      return new HttpError(429, 'Slack 请求过于频繁，请稍后重试。');
+    case 'invalid_arguments':
+    case 'invalid_cursor':
+    case 'msg_too_long':
+    case 'no_text':
+      return new HttpError(400, 'Slack 请求参数无效，请检查后重试。');
+    default:
+      return new HttpError(502, 'Slack 暂时无法完成请求。');
+  }
+}
+
+export async function slackApiRequest<T>(
+  apiMethod: string,
+  token: string,
+  schema: z.ZodType<T>,
+  options: {
+    method?: 'GET' | 'POST';
+    params?: Record<string, string>;
+    body?: Record<string, unknown>;
+    signal?: AbortSignal;
+  } = {},
+): Promise<T> {
+  const httpMethod = options.method ?? 'GET';
+  const url = new URL(`https://slack.com/api/${apiMethod}`);
+  if (options.params) {
+    for (const [key, value] of Object.entries(options.params)) {
+      url.searchParams.set(key, value);
+    }
+  }
+  const headers: Record<string, string> = {
+    accept: 'application/json',
+    authorization: `Bearer ${token}`,
+  };
+  let body: string | undefined;
+  if (httpMethod === 'POST' && options.body !== undefined) {
+    headers['content-type'] = 'application/json; charset=utf-8';
+    body = JSON.stringify(options.body);
+  }
+  try {
+    const response = await fetch(url.href, {
+      method: httpMethod,
+      headers,
+      ...(body !== undefined ? { body } : {}),
+      redirect: 'error',
+      signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      if (response.status === 401) throw new HttpError(401, 'Slack 授权已失效，请重新连接。');
+      if (response.status === 403) throw new HttpError(403, 'Slack 拒绝访问，请检查授权范围或频道权限。');
+      if (response.status === 404) throw new HttpError(404, '找不到指定的 Slack 频道或消息。');
+      if (response.status === 429) throw new HttpError(429, 'Slack 请求过于频繁，请稍后重试。');
+      throw new HttpError(502, 'Slack 暂时无法完成请求。');
+    }
+    const value: unknown = await response.json();
+    const envelope = slackApiEnvelope.safeParse(value);
+    if (!envelope.success) throw new HttpError(502, 'Slack 返回了无法识别的数据。');
+    if (!envelope.data.ok) throw mapSlackApiError(envelope.data.error);
+    const parsed = schema.safeParse(value);
+    if (!parsed.success) throw new HttpError(502, 'Slack 返回了无法识别的数据。');
+    return parsed.data;
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    if (options.signal?.aborted) throw new HttpError(409, 'Slack 操作已取消。');
+    throw new HttpError(502, '无法连接 Slack，请检查网络后重试。');
+  }
+}
+
+export async function figmaApiRequest<T>(
+  path: string,
+  token: string,
+  schema: z.ZodType<T>,
+  options: { method?: 'GET' | 'POST'; body?: unknown; signal?: AbortSignal } = {},
+): Promise<T> {
+  const method = options.method ?? 'GET';
+  try {
+    const headers: Record<string, string> = {
+      accept: 'application/json',
+      authorization: `Bearer ${token}`,
+    };
+    const init: RequestInit = {
+      method,
+      headers,
+      redirect: 'error',
+      signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
+    };
+    if (options.body !== undefined) {
+      headers['content-type'] = 'application/json';
+      init.body = JSON.stringify(options.body);
+    }
+    const response = await fetch(`https://api.figma.com${path}`, init);
+    if (!response.ok) {
+      await response.body?.cancel();
+      if (response.status === 401) throw new HttpError(401, 'Figma 授权已失效，请重新连接。');
+      if (response.status === 403) throw new HttpError(403, 'Figma 拒绝访问，请检查账号权限或授权范围。');
+      if (response.status === 404) throw new HttpError(404, '找不到指定的 Figma 文件、节点或评论，或当前账号没有访问权限。');
+      if (response.status === 429) throw new HttpError(429, 'Figma 请求过于频繁，请稍后重试。');
+      if (response.status === 400) throw new HttpError(400, 'Figma 请求参数无效，请检查文件或节点信息。');
+      throw new HttpError(502, 'Figma 暂时无法完成请求。');
+    }
+    const parsed = schema.safeParse(await response.json());
+    if (!parsed.success) throw new HttpError(502, 'Figma 返回了无法识别的数据。');
+    return parsed.data;
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    if (options.signal?.aborted) throw new HttpError(409, 'Figma 请求已取消。');
+    throw new HttpError(502, '无法连接 Figma，请检查网络后重试。');
   }
 }
 

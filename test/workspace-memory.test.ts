@@ -135,7 +135,17 @@ test('model requests use durable snapshots, memory tools and private context bou
   const model = createModelServer(async (request, response) => {
     let raw = '';
     for await (const chunk of request) raw += chunk;
-    const body = bodySchema.parse(JSON.parse(raw));
+    // The combined connector schemas can trigger a separate, tool-free Pi summary request.
+    const body = bodySchema.partial({ tools: true }).parse(JSON.parse(raw));
+    if (!body.tools) {
+      const first = body.messages[0];
+      assert.equal(first?.role, 'system');
+      assert.match(String(first.content), /^You are a context summarization assistant/);
+      const delta = { role: 'assistant', content: 'Earlier deployment discussion completed.' };
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.end(`data: ${JSON.stringify({ id: 'summary', object: 'chat.completion.chunk', created: 1, model: 'memory-model', choices: [{ index: 0, delta, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
+      return;
+    }
     const system = body.messages.filter((message) => message.role === 'system').map((message) => String(message.content)).join('\n');
     systems.push(system);
     const offered = body.tools.map((tool) => tool.function.name);

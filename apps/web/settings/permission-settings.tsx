@@ -14,6 +14,11 @@ const builtInGroupLabels: Record<string, string> = {
   github: 'GitHub 读取',
   gmail: 'Gmail 读取',
   calendar: 'Google Calendar 读取',
+  drive: 'Google Drive 读取',
+  docs: 'Google Docs 读取',
+  sheets: 'Google Sheets 读取',
+  figma: 'Figma 读取（写入始终询问）',
+  slack: 'Slack 读取',
   feishu: '飞书读取（写入始终需审批）',
 };
 

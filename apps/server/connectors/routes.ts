@@ -5,9 +5,11 @@ import { googleOAuthState } from '../../../packages/contracts/google.ts';
 import type { AgentRuntime } from '../agent/runtime.ts';
 import { HttpError } from '../errors.ts';
 import { feishuCallbackPath } from './auth/feishu-oauth.ts';
+import { figmaCallbackPath } from './auth/figma-oauth.ts';
 import { githubCallbackPath } from './auth/github-oauth.ts';
 import { githubInstalledPath, githubRegistrationPath } from './auth/github-registration.ts';
 import { googleCallbackPath } from './auth/google-oauth.ts';
+import { slackCallbackPath } from './auth/slack-oauth.ts';
 import type { ConnectorManager } from './manager.ts';
 
 const empty = { ok: true };
@@ -107,6 +109,21 @@ export function registerConnectorRoutes(
     return reply.code(303).redirect(`/settings?section=connectors&github=${result}`);
   });
 
+  server.get(figmaCallbackPath, { logLevel: 'silent' }, async (request, reply) => {
+    const { connectors, runtime } = current();
+    let result = 'connected';
+    try {
+      await connectors.completeFigmaAuthorization(request.query, request.headers.cookie);
+      runtime.notifyAllRuns();
+      void runtime.tick();
+    } catch (error) {
+      result = error instanceof HttpError && error.statusCode === 403 ? 'denied'
+        : error instanceof HttpError && error.statusCode === 400 ? 'expired' : 'failed';
+    }
+    if (connectors.figmaOAuth) reply.header('set-cookie', connectors.figmaOAuth.cookie('', 0));
+    return reply.code(303).redirect(`/settings?section=connectors&figma=${result}`);
+  });
+
   server.get(googleCallbackPath, { logLevel: 'silent' }, async (request, reply) => {
     const { connectors, runtime } = current();
     let result = 'connected';
@@ -124,6 +141,21 @@ export function registerConnectorRoutes(
     const parsed = z.object({ state: googleOAuthState }).safeParse(request.query);
     const fragment = new URLSearchParams({ googleOAuth: parsed.success ? parsed.data.state : '', result });
     return reply.code(303).redirect(`/settings?section=connectors#${fragment}`);
+  });
+
+  server.get(slackCallbackPath, { logLevel: 'silent' }, async (request, reply) => {
+    const { connectors, runtime } = current();
+    let result = 'connected';
+    try {
+      await connectors.completeSlackAuthorization(request.query, request.headers.cookie);
+      runtime.notifyAllRuns();
+      void runtime.tick();
+    } catch (error) {
+      result = error instanceof HttpError && error.statusCode === 403 ? 'denied'
+        : error instanceof HttpError && error.statusCode === 400 ? 'expired' : 'failed';
+    }
+    if (connectors.slackOAuth) reply.header('set-cookie', connectors.slackOAuth.cookie('', 0));
+    return reply.code(303).redirect(`/settings?section=connectors&slack=${result}`);
   });
 
   server.get(feishuCallbackPath, { logLevel: 'silent' }, async (request, reply) => {

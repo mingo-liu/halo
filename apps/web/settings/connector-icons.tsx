@@ -31,6 +31,54 @@ export function GoogleCalendarIcon() {
   </svg>;
 }
 
+export function GoogleDriveIcon() {
+  return <svg width="24" height="24" viewBox="0 0 87.3 78" aria-hidden="true" focusable="false">
+    <path d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z" fill="#0066DA"/>
+    <path d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0 -1.2 4.5h27.5z" fill="#00AC47"/>
+    <path d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z" fill="#EA4335"/>
+    <path d="m43.65 25 13.75-23.8c-1.35-.8-2.9-1.2-4.5-1.2h-18.5c-1.6 0-3.15.45-4.5 1.2z" fill="#00832D"/>
+    <path d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" fill="#2684FC"/>
+    <path d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z" fill="#FFBA00"/>
+  </svg>;
+}
+
+export function GoogleDocsIcon() {
+  return <svg width="24" height="24" viewBox="0 0 192 192" aria-hidden="true" focusable="false">
+    <path d="M116,16H44c-6.63,0-12,5.37-12,12v136c0,6.63,5.37,12,12,12h104c6.63,0,12-5.37,12-12V60L116,16z" fill="#4285F4"/>
+    <path d="M116,16v44h44L116,16z" fill="#1967D2"/>
+    <rect x="56" y="88" width="80" height="10" rx="2" fill="#FFFFFF"/>
+    <rect x="56" y="110" width="80" height="10" rx="2" fill="#FFFFFF"/>
+    <rect x="56" y="132" width="52" height="10" rx="2" fill="#FFFFFF"/>
+  </svg>;
+}
+
+export function GoogleSheetsIcon() {
+  return <svg width="24" height="24" viewBox="0 0 192 192" aria-hidden="true" focusable="false">
+    <path d="M116,16H44c-6.63,0-12,5.37-12,12v136c0,6.63,5.37,12,12,12h104c6.63,0,12-5.37,12-12V60L116,16z" fill="#34A853"/>
+    <path d="M116,16v44h44L116,16z" fill="#188038"/>
+    <path d="M56,84v60h80V84H56z M92,134H66v-12h26V134z M92,114H66v-12h26V114z M126,134h-26v-12h26V134z M126,114h-26v-12h26V114z M126,94H66v-2h60V94z" fill="#FFFFFF"/>
+  </svg>;
+}
+
+export function FigmaIcon() {
+  return <svg width="24" height="24" viewBox="0 0 38 57" fill="none" aria-hidden="true" focusable="false">
+    <path d="M9.5 57C14.7467 57 19 52.7467 19 47.5V38H9.5C4.25329 38 0 42.2533 0 47.5C0 52.7467 4.25329 57 9.5 57Z" fill="#0ACF83"/>
+    <path d="M0 28.5C0 23.2533 4.25329 19 9.5 19H19V38H9.5C4.25329 38 0 33.7467 0 28.5Z" fill="#A259FF"/>
+    <path d="M0 9.5C0 4.25329 4.25329 0 9.5 0H19V19H9.5C4.25329 19 0 14.7467 0 9.5Z" fill="#F24E1E"/>
+    <path d="M19 0H28.5C33.7467 0 38 4.25329 38 9.5C38 14.7467 33.7467 19 28.5 19H19V0Z" fill="#FF7262"/>
+    <path d="M38 28.5C38 33.7467 33.7467 38 28.5 38C23.2533 38 19 33.7467 19 28.5C19 23.2533 23.2533 19 28.5 19C33.7467 19 38 23.2533 38 28.5Z" fill="#1ABCFE"/>
+  </svg>;
+}
+
+export function SlackIcon() {
+  return <svg width="24" height="24" viewBox="0 0 128 128" aria-hidden="true" focusable="false">
+    <path d="M27.2 80c0 7.3-5.9 13.2-13.2 13.2C6.7 93.2.8 87.3.8 80c0-7.3 5.9-13.2 13.2-13.2h13.2V80zm6.6 0c0-7.3 5.9-13.2 13.2-13.2 7.3 0 13.2 5.9 13.2 13.2v33c0 7.3-5.9 13.2-13.2 13.2-7.3 0-13.2-5.9-13.2-13.2V80z" fill="#E01E5A"/>
+    <path d="M47 27c-7.3 0-13.2-5.9-13.2-13.2C33.8 6.5 39.7.6 47 .6c7.3 0 13.2 5.9 13.2 13.2V27H47zm0 6.7c7.3 0 13.2 5.9 13.2 13.2 0 7.3-5.9 13.2-13.2 13.2H14C6.7 60.1.8 54.2.8 46.9c0-7.3 5.9-13.2 13.2-13.2h33z" fill="#36C5F0"/>
+    <path d="M99.9 46.9c0-7.3 5.9-13.2 13.2-13.2 7.3 0 13.2 5.9 13.2 13.2 0 7.3-5.9 13.2-13.2 13.2H99.9V46.9zm-6.6 0c0 7.3-5.9 13.2-13.2 13.2-7.3 0-13.2-5.9-13.2-13.2V13.8C66.9 6.5 72.8.6 80.1.6c7.3 0 13.2 5.9 13.2 13.2v33.1z" fill="#2EB67D"/>
+    <path d="M80.1 99.8c7.3 0 13.2 5.9 13.2 13.2 0 7.3-5.9 13.2-13.2 13.2-7.3 0-13.2-5.9-13.2-13.2V99.8h13.2zm0-6.6c-7.3 0-13.2-5.9-13.2-13.2 0-7.3 5.9-13.2 13.2-13.2h33.1c7.3 0 13.2 5.9 13.2 13.2 0 7.3-5.9 13.2-13.2 13.2H80.1z" fill="#ECB22E"/>
+  </svg>;
+}
+
 export function FeishuIcon() {
   return <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
     <path d="M4.2 3.2c-.3-.2-.7 0-.7.4v6.7c0 1.4.7 2.7 1.9 3.4l5.8 3.6 3.5-2.6-10.5-11.5z" fill="#00D6B9"/>

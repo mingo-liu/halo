@@ -571,9 +571,7 @@ test('feishu__send_message enforces mandatory one-shot approval even when read p
     let delta: Record<string, unknown>;
     let finishReason = 'stop';
 
-    if (promptText.includes('定时检查')) {
-      delta = { role: 'assistant', content: '定时任务已完成。' };
-    } else if (promptText.includes('先搜再发')) {
+    if (promptText.includes('先搜再发')) {
       if (toolResults === 0) {
         finishReason = 'tool_calls';
         delta = {
@@ -602,7 +600,7 @@ test('feishu__send_message enforces mandatory one-shot approval even when read p
       } else {
         delta = { role: 'assistant', content: '已搜索并发送飞书消息。' };
       }
-    } else if (promptText.includes('测试拒绝') || promptText.includes('测试禁止')) {
+    } else if (promptText.includes('测试拒绝') || promptText.includes('测试禁止') || promptText.includes('定时检查')) {
       if (toolResults === 0) {
         finishReason = 'tool_calls';
         delta = {
@@ -762,7 +760,7 @@ test('feishu__send_message enforces mandatory one-shot approval even when read p
     assert.equal(sendCalls, 1);
     assert.equal(afterDeny.accessRequests.length, 0);
 
-    // 5. Scheduled/trial run is never offered feishu__send_message.
+    // 5. A trial run cannot send messages even with read permission.
     assert.equal((await server.inject({
       method: 'PUT',
       url: '/api/permissions',
@@ -788,10 +786,15 @@ test('feishu__send_message enforces mandatory one-shot approval even when read p
       headers,
       payload: { key: randomUUID() },
     })).json());
-    await waitFor(trialRun.id, (view) => view.run.status === 'succeeded');
+    const trialDone = await waitFor(trialRun.id, (view) => view.run.status === 'succeeded');
     const trialTools = [...offeredByPrompt.entries()].find(([prompt]) => prompt.includes('定时检查'))?.[1] ?? [];
     assert.ok(trialTools.includes('feishu__search_documents'));
-    assert.ok(!trialTools.includes('feishu__send_message'));
+    assert.equal(trialDone.accessRequests.length, 0);
+    assert.equal(sendCalls, 1);
+    const blocked = trialDone.items.find((item) => item.kind === 'tool' && item.name === 'feishu__send_message');
+    assert.equal(blocked?.kind, 'tool');
+    assert.equal(blocked.state, 'error');
+    assert.match(blocked.text, /只有用户发起的主对话可以执行外部写入操作/);
   } finally {
     await server.close();
     modelServer.close();

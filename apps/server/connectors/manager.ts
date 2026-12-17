@@ -8,16 +8,25 @@ import type { MailSender } from '../storage/mail-drafts.ts';
 import type { Store } from '../storage/store.ts';
 import { FeishuOAuth, feishuCredential } from './auth/feishu-oauth.ts';
 import type { FeishuOAuthConfig } from './auth/feishu-oauth.ts';
+import { FigmaOAuth, figmaCredential } from './auth/figma-oauth.ts';
+import type { FigmaOAuthConfig } from './auth/figma-oauth.ts';
 import { GitHubOAuth, refreshableCredential } from './auth/github-oauth.ts';
 import type { GitHubOAuthConfig } from './auth/github-oauth.ts';
 import { GitHubRegistration, registeredGitHubApp } from './auth/github-registration.ts';
 import { GoogleOAuth, googleCredential, googleScopes, grantsGmailSend } from './auth/google-oauth.ts';
 import type { GoogleOAuthConfig } from './auth/google-oauth.ts';
+import { SlackOAuth, slackCredential } from './auth/slack-oauth.ts';
+import type { SlackOAuthConfig } from './auth/slack-oauth.ts';
 import { catalogService, catalogTool, VISIBLE_CONNECTOR_CATALOG } from './catalog.ts';
 import { ConnectorCredentials } from './connector-credentials.ts';
 import { McpConnectorHost } from './mcp-host.ts';
-import { feishuApiRequest, githubApiRequest, googleApiRequest } from './servers/helpers.ts';
+import { feishuApiRequest, figmaApiRequest, githubApiRequest, googleApiRequest, slackApiRequest } from './servers/helpers.ts';
 
+const figmaUser = z.object({
+  id: z.string().min(1),
+  handle: z.string().optional(),
+  email: z.string().optional(),
+});
 const githubUser = z.object({ login: z.string().min(1) });
 const feishuUserInfo = z.object({
   open_id: z.string().min(1),
@@ -26,21 +35,33 @@ const feishuUserInfo = z.object({
   email: z.string().optional(),
 });
 const googleAccountInfo = z.object({ sub: z.string().min(1), email: z.email(), email_verified: z.literal(true) });
+const slackAuthTest = z.object({
+  user_id: z.string().min(1),
+  team_id: z.string().min(1),
+  user: z.string().optional(),
+  team: z.string().optional(),
+});
 const reviewerState = z.object({
   reviewer: z.object({ digest: z.string().regex(/^[a-f0-9]{64}$/), expiresAt: z.number() }).optional(),
 });
 
-const googleServicesAvailable = ['gmail', 'calendar', 'gmailSend'] satisfies GoogleService[];
+const googleServicesAvailable = ['gmail', 'calendar', 'gmailSend', 'drive', 'docs', 'sheets'] satisfies GoogleService[];
 const gmailServices: GmailPermission[] = ['gmail', 'gmailSend'];
+type GoogleMcpService = 'gmail' | 'calendar' | 'drive' | 'docs' | 'sheets';
+const isGmailPermission = (name: GoogleService): name is GmailPermission => name === 'gmail' || name === 'gmailSend';
 const reviewLifetime = 30 * 24 * 60 * 60;
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
 
 export const googleOAuthNotConfigured = 'Google 连接尚未配置 OAuth 客户端。';
+export const figmaOAuthNotConfigured = 'Figma 连接尚未配置 OAuth 客户端。';
+export const slackOAuthNotConfigured = 'Slack 连接尚未配置 OAuth 客户端（需同时配置 HTTPS 的 HALO_ORIGIN）。';
 export const feishuOAuthNotConfigured = '飞书连接尚未配置 OAuth 应用凭据。';
 
 export type ConnectorManagerOptions = {
   github?: GitHubOAuthConfig;
   google?: GoogleOAuthConfig;
+  figma?: FigmaOAuthConfig;
+  slack?: SlackOAuthConfig;
   feishu?: FeishuOAuthConfig;
   origin?: string;
   mailEnabled?: boolean;
@@ -56,16 +77,22 @@ export class ConnectorManager {
   #githubApp: z.infer<typeof registeredGitHubApp> | undefined;
   readonly githubRegistration: GitHubRegistration;
   readonly googleOAuth: GoogleOAuth | undefined;
+  readonly figmaOAuth: FigmaOAuth | undefined;
+  readonly slackOAuth: SlackOAuth | undefined;
   readonly feishuOAuth: FeishuOAuth | undefined;
   readonly #mailEnabled: boolean;
   #githubGeneration = 0;
   #googleGeneration = 0;
+  #figmaGeneration = 0;
+  #slackGeneration = 0;
   #feishuGeneration = 0;
   #googleAuthorizationState: string | undefined;
   #googleProtectUntil = 0;
   #googleRevoking = false;
   #githubRefresh: { encryptedCredential: string; promise: Promise<string> } | undefined;
   #googleRefresh: { encryptedCredential: string; promise: Promise<string> } | undefined;
+  #figmaRefresh: { encryptedCredential: string; promise: Promise<string> } | undefined;
+  #slackRefresh: { encryptedCredential: string; promise: Promise<string> } | undefined;
   #feishuRefresh: { encryptedCredential: string; promise: Promise<string> } | undefined;
 
   constructor(store: Store, dataDir: string, options: ConnectorManagerOptions = {}) {
@@ -78,6 +105,8 @@ export class ConnectorManager {
     const origin = options.origin ?? 'http://127.0.0.1:8788';
     this.githubRegistration = new GitHubRegistration(configuredGitHub ? new URL(configuredGitHub.callbackUrl).origin : origin);
     this.googleOAuth = options.google ? new GoogleOAuth(options.google) : undefined;
+    this.figmaOAuth = options.figma ? new FigmaOAuth(options.figma) : undefined;
+    this.slackOAuth = options.slack ? new SlackOAuth(options.slack) : undefined;
     this.feishuOAuth = options.feishu ? new FeishuOAuth(options.feishu) : undefined;
     this.#mailEnabled = options.mailEnabled ?? options.google !== undefined;
     this.#mcp = new McpConnectorHost((serviceId, action) => this.withAccessToken(serviceId, action));
@@ -135,6 +164,31 @@ export class ConnectorManager {
       });
     }
 
+    if (spec.id === 'slack') {
+      const account = this.#store.connectors.getAccount('slack');
+      const service = this.#store.connectors.getService('slack');
+      const configured = this.slackOAuth !== undefined;
+      const message = !configured ? slackOAuthNotConfigured : service?.message ?? '';
+      const connection: ConnectorStatus = account && service
+        ? { status: message ? 'error' : 'connected', accountLabel: account.label, checkedAt: service.checkedAt, message }
+        : { status: 'disconnected' };
+      return connectorView.parse({
+        id: spec.id,
+        providerId: spec.providerId,
+        name: spec.name,
+        description: spec.description,
+        category: spec.category,
+        featured: spec.featured,
+        icon: spec.icon,
+        configured,
+        ...(configured ? {} : { unavailableReason: slackOAuthNotConfigured }),
+        interactionMode: spec.interactionMode,
+        connection,
+        tools: spec.tools.map((tool) => ({ name: tool.haloName, mode: tool.mode, description: tool.summary })),
+        supportsTokenAuth: spec.supportsTokenAuth,
+      });
+    }
+
     if (spec.id === 'feishu') {
       const configured = this.feishuOAuth !== undefined;
       const account = this.#store.connectors.getAccount('feishu');
@@ -157,6 +211,31 @@ export class ConnectorManager {
         icon: spec.icon,
         configured,
         ...(configured ? {} : { unavailableReason: feishuOAuthNotConfigured }),
+        interactionMode: spec.interactionMode,
+        connection,
+        tools: spec.tools.map((tool) => ({ name: tool.haloName, mode: tool.mode, description: tool.summary })),
+        supportsTokenAuth: spec.supportsTokenAuth,
+      });
+    }
+
+    if (spec.id === 'figma') {
+      const account = this.#store.connectors.getAccount('figma');
+      const service = this.#store.connectors.getService('figma');
+      const configured = this.figmaOAuth !== undefined;
+      const message = !configured && service ? figmaOAuthNotConfigured : service?.message ?? '';
+      const connection: ConnectorStatus = account && service
+        ? { status: message ? 'error' : 'connected', accountLabel: account.label, checkedAt: service.checkedAt, message }
+        : { status: 'disconnected' };
+      return connectorView.parse({
+        id: spec.id,
+        providerId: spec.providerId,
+        name: spec.name,
+        description: spec.description,
+        category: spec.category,
+        featured: spec.featured,
+        icon: spec.icon,
+        configured,
+        ...(configured ? {} : { unavailableReason: figmaOAuthNotConfigured }),
         interactionMode: spec.interactionMode,
         connection,
         tools: spec.tools.map((tool) => ({ name: tool.haloName, mode: tool.mode, description: tool.summary })),
@@ -218,7 +297,7 @@ export class ConnectorManager {
       configured,
       ...(configured ? {} : { unavailableReason: googleOAuthNotConfigured }),
       interactionMode: spec.interactionMode,
-      connection: googleServiceStatus('calendar'),
+      connection: googleServiceStatus(spec.id),
       tools: spec.tools.map((tool) => ({ name: tool.haloName, mode: tool.mode, description: tool.summary })),
       supportsTokenAuth: spec.supportsTokenAuth,
     });
@@ -238,6 +317,23 @@ export class ConnectorManager {
       if (!this.#githubOAuth) return this.githubRegistration.begin(generation);
       if (this.#githubApp && !this.#githubApp.installed) return this.githubRegistration.install(this.#githubApp.slug, generation);
       return { kind: 'redirect', ...this.#githubOAuth.begin(generation) };
+    }
+
+    if (spec.providerId === 'slack') {
+      if (!this.slackOAuth) throw new HttpError(503, slackOAuthNotConfigured);
+      if (new URL(this.slackOAuth.config.callbackUrl).origin !== origin) {
+        throw new HttpError(400, '请使用配置的 Halo 地址连接 Slack。');
+      }
+      return { kind: 'redirect', ...this.slackOAuth.begin(++this.#slackGeneration) };
+    }
+
+    if (spec.providerId === 'figma') {
+      if (!this.figmaOAuth) throw new HttpError(503, figmaOAuthNotConfigured);
+      if (new URL(this.figmaOAuth.config.callbackUrl).origin !== origin) {
+        throw new HttpError(400, '请使用配置的 Halo 地址连接 Figma。');
+      }
+      const generation = ++this.#figmaGeneration;
+      return { kind: 'redirect', ...this.figmaOAuth.begin(generation) };
     }
 
     if (spec.providerId === 'feishu') {
@@ -264,10 +360,10 @@ export class ConnectorManager {
     } else if (spec.id === 'gmail') {
       selection = 'gmail';
       chooseOnGoogle = parsed?.granular ?? true;
-    } else if (spec.id === 'gmailSend') {
-      selection = 'gmailSend';
+    } else if (spec.id === 'gmailSend' || spec.id === 'calendar' || spec.id === 'drive' || spec.id === 'docs' || spec.id === 'sheets') {
+      selection = spec.id;
     } else {
-      selection = 'calendar';
+      throw new HttpError(404, '找不到该连接器。');
     }
     return this.#beginGoogleAuthorization(selection, chooseOnGoogle);
   }
@@ -287,7 +383,7 @@ export class ConnectorManager {
     const replaceGmail = granularGmail || typeof selection !== 'string';
     const enabled = googleServicesAvailable.filter((name) => existingServices.has(name));
     const requested = googleServicesAvailable.filter(
-      (name) => selected.includes(name) || (enabled.includes(name) && (!replaceGmail || name === 'calendar')),
+      (name) => selected.includes(name) || (enabled.includes(name) && (!replaceGmail || !isGmailPermission(name))),
     );
     const authorization = this.googleOAuth.begin(
       selected,
@@ -493,6 +589,91 @@ export class ConnectorManager {
     return reviewToken ? oauth.reviewCookie(reviewToken, reviewLifetime) : undefined;
   }
 
+  async completeSlackAuthorization(query: unknown, cookies: string | undefined): Promise<void> {
+    if (!this.slackOAuth) throw new HttpError(503, slackOAuthNotConfigured);
+    const { credential, teamName, generation } = await this.slackOAuth.complete(query, cookies);
+    if (generation !== this.#slackGeneration) throw new HttpError(409, '连接操作已被新的操作取代。');
+    const identity = await slackApiRequest('auth.test', credential.accessToken, slackAuthTest, { method: 'POST' });
+    if (generation !== this.#slackGeneration) throw new HttpError(409, '连接操作已被新的操作取代。');
+    const resolvedTeam = identity.team ?? teamName;
+    const resolvedUser = identity.user;
+    const label = resolvedTeam && resolvedUser
+      ? `${resolvedTeam} (${resolvedUser})`
+      : resolvedTeam || resolvedUser || `${identity.team_id}:${identity.user_id}`;
+    const savedCredential = slackCredential.parse({
+      ...credential,
+      teamId: identity.team_id,
+      userId: identity.user_id,
+    });
+    const now = Date.now();
+    this.#store.connectors.saveAccountAndServices(
+      {
+        providerId: 'slack',
+        accountKey: 'default',
+        subject: `${identity.team_id}:${identity.user_id}`,
+        label,
+        encryptedCredential: this.#credentials.encrypt(JSON.stringify(savedCredential)),
+        metadata: {
+          teamId: identity.team_id,
+          userId: identity.user_id,
+          ...(resolvedTeam ? { teamName: resolvedTeam } : {}),
+          ...(resolvedUser ? { userName: resolvedUser } : {}),
+        },
+        updatedAt: now,
+      },
+      [{
+        serviceId: 'slack',
+        providerId: 'slack',
+        accountKey: 'default',
+        revision: randomUUID(),
+        checkedAt: now,
+        message: '',
+        state: {},
+      }],
+      [],
+      ['slack'],
+    );
+  }
+
+  async completeFigmaAuthorization(query: unknown, cookies: string | undefined): Promise<void> {
+    if (!this.figmaOAuth) throw new HttpError(503, figmaOAuthNotConfigured);
+    const oauth = this.figmaOAuth;
+    const { token, generation } = await oauth.complete(query, cookies);
+    if (generation !== this.#figmaGeneration) throw new HttpError(409, '连接操作已被新的操作取代。');
+    const account = await figmaApiRequest('/v1/me', token.access_token, figmaUser);
+    if (generation !== this.#figmaGeneration) throw new HttpError(409, '连接操作已被新的操作取代。');
+    const label = account.handle?.trim() || account.email?.trim() || account.id;
+    const credential = figmaCredential.parse({
+      accessToken: token.access_token,
+      refreshToken: token.refresh_token,
+      expiresAt: Date.now() + token.expires_in * 1000,
+      clientId: oauth.config.clientId,
+    });
+    const now = Date.now();
+    this.#store.connectors.saveAccountAndServices(
+      {
+        providerId: 'figma',
+        accountKey: 'default',
+        subject: account.id,
+        label,
+        encryptedCredential: this.#credentials.encrypt(JSON.stringify(credential)),
+        metadata: { authKind: 'oauth' },
+        updatedAt: now,
+      },
+      [{
+        serviceId: 'figma',
+        providerId: 'figma',
+        accountKey: 'default',
+        revision: randomUUID(),
+        checkedAt: now,
+        message: '',
+        state: {},
+      }],
+      [],
+      ['figma'],
+    );
+  }
+
   async completeFeishuAuthorization(query: unknown, cookies: string | undefined): Promise<void> {
     if (!this.feishuOAuth) throw new HttpError(503, feishuOAuthNotConfigured);
     const oauth = this.feishuOAuth;
@@ -546,6 +727,16 @@ export class ConnectorManager {
       this.#store.connectors.deleteAccount('github');
       return this.view('github');
     }
+    if (spec.id === 'slack') {
+      this.#slackGeneration += 1;
+      this.#store.connectors.deleteAccount('slack');
+      return this.view('slack');
+    }
+    if (spec.id === 'figma') {
+      this.#figmaGeneration += 1;
+      this.#store.connectors.deleteAccount('figma');
+      return this.view('figma');
+    }
     if (spec.id === 'feishu') {
       this.#feishuGeneration += 1;
       this.#store.connectors.deleteAccount('feishu');
@@ -564,6 +755,14 @@ export class ConnectorManager {
       this.disconnectService('github');
       return this.listViews();
     }
+    if (providerId === 'slack') {
+      this.disconnectService('slack');
+      return this.listViews();
+    }
+    if (providerId === 'figma') {
+      this.disconnectService('figma');
+      return this.listViews();
+    }
     if (providerId === 'feishu') {
       this.disconnectService('feishu');
       return this.listViews();
@@ -573,7 +772,7 @@ export class ConnectorManager {
     this.#googleGeneration += 1;
     this.#googleAuthorizationState = undefined;
     this.#googleProtectUntil = 0;
-    this.#store.connectors.deleteServices(['gmail', 'calendar', 'gmailSend']);
+    this.#store.connectors.deleteServices(googleServicesAvailable);
     const saved = this.#store.connectors.getAccount('google');
     if (!saved) return this.listViews();
     this.#googleRevoking = true;
@@ -606,6 +805,14 @@ export class ConnectorManager {
       await this.withAccessToken('github', (token) => githubApiRequest('/user', token, githubUser));
       return this.view('github');
     }
+    if (spec.id === 'slack') {
+      await this.withAccessToken('slack', (token) => slackApiRequest('auth.test', token, slackAuthTest, { method: 'POST' }));
+      return this.view('slack');
+    }
+    if (spec.id === 'figma') {
+      await this.withAccessToken('figma', (token) => figmaApiRequest('/v1/me', token, figmaUser));
+      return this.view('figma');
+    }
     if (spec.id === 'feishu') {
       await this.withAccessToken('feishu', (token) => feishuApiRequest('/open-apis/authen/v1/user_info', token, feishuUserInfo));
       return this.view('feishu');
@@ -626,18 +833,153 @@ export class ConnectorManager {
       if (hasSend && this.#mailEnabled) await this.mailToken(this.mailSender());
       return this.view('gmail');
     }
-    await this.withAccessToken('calendar', (token) =>
-      googleApiRequest('https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=1', token, z.object({ items: z.unknown().array().optional() })).then(() => undefined));
-    return this.view('calendar');
+    if (spec.id === 'calendar') {
+      await this.withAccessToken('calendar', (token) =>
+        googleApiRequest('https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=1', token, z.object({ items: z.unknown().array().optional() })).then(() => undefined));
+      return this.view('calendar');
+    }
+    if (spec.id === 'drive') {
+      await this.withAccessToken('drive', (token) =>
+        googleApiRequest('https://www.googleapis.com/drive/v3/files?pageSize=1&fields=files(id)', token, z.object({ files: z.unknown().array().optional() })).then(() => undefined));
+      return this.view('drive');
+    }
+    if (spec.id === 'docs' || spec.id === 'sheets') {
+      await this.withAccessToken(spec.id, (token) =>
+        googleApiRequest('https://openidconnect.googleapis.com/v1/userinfo', token, googleAccountInfo).then(() => undefined));
+      return this.view(spec.id);
+    }
+    throw new HttpError(404, '找不到该连接器。');
   }
 
   // --- Token supply & refresh ---
 
   async withAccessToken<T>(serviceId: string, action: (token: string) => Promise<T>): Promise<T> {
     if (serviceId === 'github') return this.#withGitHubToken(action);
+    if (serviceId === 'slack') return this.#withSlackToken(action);
+    if (serviceId === 'figma') return this.#withFigmaToken(action);
     if (serviceId === 'feishu') return this.#withFeishuToken(action);
-    if (serviceId === 'gmail' || serviceId === 'calendar') return this.#withGoogleToken(serviceId, action);
+    if (serviceId === 'gmail' || serviceId === 'calendar' || serviceId === 'drive' || serviceId === 'docs' || serviceId === 'sheets') {
+      return this.#withGoogleToken(serviceId, action);
+    }
     throw new HttpError(404, '找不到该连接器服务。');
+  }
+
+  async #withSlackToken<T>(action: (token: string) => Promise<T>): Promise<T> {
+    const initialService = required(this.#store.connectors.getService('slack'), '请先在设置中连接 Slack。');
+    const revision = initialService.revision;
+    const updateStatus = (message: string) => {
+      const current = this.#store.connectors.getService('slack');
+      if (current?.revision === revision) {
+        this.#store.connectors.saveService({ ...current, checkedAt: Date.now(), message });
+      }
+    };
+    try {
+      const token = await this.#currentSlackToken();
+      if (this.serviceRevision('slack') !== revision) throw new HttpError(409, 'Slack 连接已更改，请重试。');
+      const result = await action(token);
+      if (this.serviceRevision('slack') !== revision) throw new HttpError(409, 'Slack 连接已更改，请重试。');
+      updateStatus('');
+      return result;
+    } catch (error) {
+      updateStatus(error instanceof HttpError ? error.message : 'Slack 操作失败。');
+      throw error;
+    }
+  }
+
+  async #currentSlackToken(): Promise<string> {
+    const saved = required(this.#store.connectors.getAccount('slack'), '请先在设置中连接 Slack。');
+    const credential = slackCredential.parse(JSON.parse(this.#credentials.decrypt(saved.encryptedCredential)));
+    if (!this.slackOAuth || credential.clientId !== this.slackOAuth.config.clientId) {
+      throw new HttpError(401, 'Slack 授权配置已更改，请重新连接。');
+    }
+    if (credential.expiresAt === null || credential.expiresAt > Date.now() + 60_000) return credential.accessToken;
+    if (this.#slackRefresh?.encryptedCredential === saved.encryptedCredential) return this.#slackRefresh.promise;
+    const promise = this.#refreshSlackToken(saved.encryptedCredential, credential);
+    this.#slackRefresh = { encryptedCredential: saved.encryptedCredential, promise };
+    try { return await promise; }
+    finally { if (this.#slackRefresh?.promise === promise) this.#slackRefresh = undefined; }
+  }
+
+  async #refreshSlackToken(encryptedCredential: string, credential: z.infer<typeof slackCredential>): Promise<string> {
+    if (!this.slackOAuth || !credential.refreshToken) {
+      throw new HttpError(401, 'Slack 授权已过期，请重新连接。');
+    }
+    const refreshed = await this.slackOAuth.refresh(credential.refreshToken);
+    const saved = this.#store.connectors.getAccount('slack');
+    if (!saved || saved.encryptedCredential !== encryptedCredential) {
+      throw new HttpError(409, 'Slack 连接已更改，请重试。');
+    }
+    const next = slackCredential.parse({
+      ...credential,
+      accessToken: refreshed.accessToken,
+      refreshToken: refreshed.refreshToken ?? credential.refreshToken,
+      expiresAt: refreshed.expiresAt,
+      scopes: refreshed.scopes ?? credential.scopes,
+    });
+    this.#store.connectors.saveAccount({
+      ...saved,
+      encryptedCredential: this.#credentials.encrypt(JSON.stringify(next)),
+      updatedAt: Date.now(),
+    });
+    return next.accessToken;
+  }
+
+  async #withFigmaToken<T>(action: (token: string) => Promise<T>): Promise<T> {
+    const initialService = required(this.#store.connectors.getService('figma'), '请先在设置中连接 Figma。');
+    const revision = initialService.revision;
+    const updateStatus = (message: string) => {
+      const current = this.#store.connectors.getService('figma');
+      if (current?.revision === revision) {
+        this.#store.connectors.saveService({ ...current, checkedAt: Date.now(), message });
+      }
+    };
+    try {
+      const token = await this.#currentFigmaToken();
+      if (this.serviceRevision('figma') !== revision) throw new HttpError(409, 'Figma 连接已更改，请重试。');
+      const result = await action(token);
+      if (this.serviceRevision('figma') !== revision) throw new HttpError(409, 'Figma 连接已更改，请重试。');
+      updateStatus('');
+      return result;
+    } catch (error) {
+      updateStatus(error instanceof HttpError ? error.message : 'Figma 请求失败。');
+      throw error;
+    }
+  }
+
+  async #currentFigmaToken(): Promise<string> {
+    const saved = required(this.#store.connectors.getAccount('figma'), '请先在设置中连接 Figma。');
+    const credential = figmaCredential.parse(JSON.parse(this.#credentials.decrypt(saved.encryptedCredential)));
+    if (!this.figmaOAuth || credential.clientId !== this.figmaOAuth.config.clientId) {
+      throw new HttpError(401, 'Figma 授权配置已更改，请重新连接。');
+    }
+    if (credential.expiresAt > Date.now() + 60_000) return credential.accessToken;
+    if (this.#figmaRefresh?.encryptedCredential === saved.encryptedCredential) return this.#figmaRefresh.promise;
+    const promise = this.#refreshFigmaToken(saved.encryptedCredential, credential);
+    this.#figmaRefresh = { encryptedCredential: saved.encryptedCredential, promise };
+    try { return await promise; }
+    finally { if (this.#figmaRefresh?.promise === promise) this.#figmaRefresh = undefined; }
+  }
+
+  async #refreshFigmaToken(encryptedCredential: string, credential: z.infer<typeof figmaCredential>): Promise<string> {
+    if (!this.figmaOAuth) throw new HttpError(401, 'Figma 授权已失效，请重新连接。');
+    const token = await this.figmaOAuth.exchange({
+      grant_type: 'refresh_token',
+      refresh_token: credential.refreshToken,
+    });
+    const saved = this.#store.connectors.getAccount('figma');
+    if (!saved || saved.encryptedCredential !== encryptedCredential) throw new HttpError(409, 'Figma 连接已更改，请重试。');
+    const next = figmaCredential.parse({
+      accessToken: token.access_token,
+      refreshToken: token.refresh_token ?? credential.refreshToken,
+      expiresAt: Date.now() + token.expires_in * 1000,
+      clientId: credential.clientId,
+    });
+    this.#store.connectors.saveAccount({
+      ...saved,
+      encryptedCredential: this.#credentials.encrypt(JSON.stringify(next)),
+      updatedAt: Date.now(),
+    });
+    return next.accessToken;
   }
 
   async #withGitHubToken<T>(action: (token: string) => Promise<T>): Promise<T> {
@@ -689,7 +1031,7 @@ export class ConnectorManager {
     return encrypted;
   }
 
-  async #withGoogleToken<T>(service: 'gmail' | 'calendar', action: (token: string) => Promise<T>): Promise<T> {
+  async #withGoogleToken<T>(service: GoogleMcpService, action: (token: string) => Promise<T>): Promise<T> {
     const revision = this.serviceRevision(service);
     if (!revision) throw new HttpError(409, '请先在设置中连接所需 Google 服务。');
     const updateStatus = (message: string) => {
@@ -704,14 +1046,14 @@ export class ConnectorManager {
       const saved = required(this.#store.connectors.getAccount('google'));
       const credential = googleCredential.parse(JSON.parse(this.#credentials.decrypt(saved.encryptedCredential)));
       if (!googleScopes[service].every((scope) => credential.scopes.includes(scope))) {
-        throw new HttpError(403, 'Google 未授予所需读取权限，请重新连接并允许所选服务。');
+        throw new HttpError(403, 'Google 未授予所需权限，请重新连接并允许所选服务。');
       }
       const result = await action(token);
       if (this.serviceRevision(service) !== revision) throw new HttpError(409, 'Google 连接已更改，请重试。');
       updateStatus('');
       return result;
     } catch (error) {
-      updateStatus(error instanceof HttpError ? error.message : 'Google 读取失败。');
+      updateStatus(error instanceof HttpError ? error.message : 'Google 请求失败。');
       throw error;
     }
   }

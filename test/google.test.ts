@@ -331,7 +331,7 @@ test('old databases upgrade cleanly to v5 unified connector tables and safe perm
   old.close();
   const store = new Store(path);
   try {
-    assert.deepEqual(store.getPermissions(), { web: 'deny', github: 'ask', gmail: 'ask', calendar: 'ask', feishu: 'ask' });
+    assert.deepEqual(store.getPermissions(), { web: 'deny', github: 'ask', gmail: 'ask', calendar: 'ask', drive: 'ask', docs: 'ask', sheets: 'ask', figma: 'ask', slack: 'ask', feishu: 'ask' });
     store.setPermissions({ gmail: 'deny', calendar: 'allow' });
     store.setPermissions({ web: 'allow', github: 'ask' });
     assert.equal(store.getPermissions().gmail, 'deny');

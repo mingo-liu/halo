@@ -25,6 +25,25 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
   assert.deepEqual(gmailTools.map((tool) => tool.name).sort(), ['get_message', 'get_thread', 'search_messages']);
   const calendarTools = await connectors.listMcpTools('calendar');
   assert.deepEqual(calendarTools.map((tool) => tool.name).sort(), ['list_calendars', 'list_events']);
+  const driveTools = await connectors.listMcpTools('drive');
+  assert.deepEqual(driveTools.map((tool) => tool.name).sort(), ['create_folder', 'create_text_file', 'get_file', 'list_files', 'update_file_metadata']);
+  const docsTools = await connectors.listMcpTools('docs');
+  assert.deepEqual(docsTools.map((tool) => tool.name).sort(), ['append_text', 'create_document', 'get_document', 'replace_text']);
+  const sheetsTools = await connectors.listMcpTools('sheets');
+  assert.deepEqual(sheetsTools.map((tool) => tool.name).sort(), ['append_rows', 'create_spreadsheet', 'get_spreadsheet', 'read_range', 'update_range']);
+  const figmaTools = await connectors.listMcpTools('figma');
+  assert.deepEqual(
+    figmaTools.map((tool) => tool.name).sort(),
+    ['export_node_image', 'get_file_summary', 'get_node', 'list_comments', 'post_comment'],
+  );
+  const slackTools = await connectors.listMcpTools('slack');
+  assert.deepEqual(slackTools.map((tool) => tool.name).sort(), [
+    'get_channel_history',
+    'get_thread_replies',
+    'list_channels',
+    'search_messages',
+    'send_message',
+  ]);
   const feishuTools = await connectors.listMcpTools('feishu');
   assert.deepEqual(feishuTools.map((tool) => tool.name).sort(), [
     'get_document',
@@ -44,6 +63,19 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
     'gmail__get_thread',
     'calendar__list_calendars',
     'calendar__list_events',
+    'drive__list_files',
+    'drive__get_file',
+    'docs__get_document',
+    'sheets__get_spreadsheet',
+    'sheets__read_range',
+    'figma__get_file_summary',
+    'figma__get_node',
+    'figma__list_comments',
+    'figma__export_node_image',
+    'slack__list_channels',
+    'slack__get_channel_history',
+    'slack__get_thread_replies',
+    'slack__search_messages',
     'feishu__search_documents',
     'feishu__get_document',
     'feishu__list_wiki_spaces',
@@ -55,10 +87,27 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
     assert.equal(hasSideEffect(name), false);
     assert.ok(connectors.toolBinding(name));
   }
-  assert.equal(replayPolicy('feishu__send_message'), 'unsafe');
-  assert.equal(hasSideEffect('feishu__send_message'), true);
-  assert.equal(connectors.toolBinding('feishu__send_message')?.mode, 'write');
-  assert.equal(connectors.toolBinding('feishu__send_message')?.childAllowed, false);
+  for (const name of [
+    'drive__create_folder',
+    'drive__create_text_file',
+    'drive__update_file_metadata',
+    'docs__create_document',
+    'docs__append_text',
+    'docs__replace_text',
+    'sheets__create_spreadsheet',
+    'sheets__update_range',
+    'sheets__append_rows',
+    'figma__post_comment',
+    'slack__send_message',
+    'feishu__send_message',
+  ]) {
+    assert.equal(replayPolicy(name), 'unsafe');
+    assert.equal(hasSideEffect(name), true);
+    const binding = connectors.toolBinding(name);
+    assert.ok(binding);
+    assert.equal(binding.mode, 'write');
+    assert.equal(binding.childAllowed, false);
+  }
   assert.equal(replayPolicy('github_read'), 'unsafe');
   assert.equal(replayPolicy('unlisted__write_tool'), 'unsafe');
 
@@ -66,8 +115,13 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
   assert.deepEqual(views.map((item) => ({ id: item.id, category: item.category, featured: item.featured })), [
     { id: 'gmail', category: 'productivity', featured: true },
     { id: 'calendar', category: 'productivity', featured: true },
-    { id: 'feishu', category: 'communication', featured: true },
+    { id: 'drive', category: 'productivity', featured: true },
+    { id: 'docs', category: 'productivity', featured: true },
+    { id: 'sheets', category: 'productivity', featured: true },
     { id: 'github', category: 'developer', featured: true },
+    { id: 'slack', category: 'communication', featured: true },
+    { id: 'feishu', category: 'communication', featured: true },
+    { id: 'figma', category: 'design', featured: true },
   ]);
 });
 
