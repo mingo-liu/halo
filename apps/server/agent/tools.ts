@@ -41,9 +41,21 @@ function pdfApproval(run: { id: string; revision: number }, callId: string, file
       endpoint.openai.baseUrl, endpoint.model])).digest('hex'),
   };
 }
+function connectorWriteDigest(
+  run: { id: string; revision: number },
+  callId: string,
+  toolName: string,
+  args: unknown,
+  serviceRevision: string,
+): string {
+  return createHash('sha256')
+    .update(JSON.stringify([run.id, run.revision, callId, toolName, args, serviceRevision]))
+    .digest('hex');
+}
+
 const pdfArguments = z.object({ id: z.uuid(), question: z.string().max(2000) });
 
-export function haloTools(store: Store, config: Config, connectors = new ConnectorManager(store, config.dataDir, { github: config.github, google: config.google, origin: config.origin ?? `http://${config.host}:${config.port}`, mailEnabled: !!config.google && !config.demo }), models?: ModelService, sandboxPolicy?: (run: StoredRun) => SandboxPolicy) {
+export function haloTools(store: Store, config: Config, connectors = new ConnectorManager(store, config.dataDir, { github: config.github, google: config.google, slack: config.slack, origin: config.origin ?? `http://${config.host}:${config.port}`, mailEnabled: !!config.google && !config.demo }), models?: ModelService, sandboxPolicy?: (run: StoredRun) => SandboxPolicy) {
   const memory = new WorkspaceMemory(workspaceDirectory(config.workspaceDir), store);
   async function permitted<T>(group: string, taskId: number, action: () => Promise<T>): Promise<T> {
     if (store.getPermission(group) === 'deny') throw new HttpError(403, '权限中心已禁止此操作。');
@@ -152,7 +164,28 @@ export function haloTools(store: Store, config: Config, connectors = new Connect
       return result(JSON.stringify({ name: file.name, mode: 'provider-pdf-analysis', text: await analyzePdfWithModel(endpoint, file, question, context.abortSignal) }));
     },
   });
-  const connectorTools = buildConnectorTools(connectors, (conversationId) => { currentRun(conversationId); }, permitted);
+  const connectorTools = buildConnectorTools(
+    connectors,
+    (conversationId) => { currentRun(conversationId); },
+    permitted,
+    (spec, args, api) => {
+      const run = currentRun(api.conversationId);
+      if (run.trigger !== 'manual' || run.scheduleId !== null || store.subagentForRun(run.id)) {
+        throw new HttpError(403, '只有用户发起的主对话可以执行外部写入操作。');
+      }
+      if (store.getPermission(spec.permissionGroup) === 'deny') {
+        throw new HttpError(403, '权限中心已禁止此操作。');
+      }
+      const revision = connectors.serviceRevision(spec.serviceId);
+      if (revision === null) {
+        throw new HttpError(409, spec.serviceId === 'slack' ? '请先在设置中连接 Slack。' : '请先在设置中连接所需服务。');
+      }
+      const digest = connectorWriteDigest(run, api.callId, spec.haloName, args, revision);
+      if (!store.claimAccess(api.taskId, spec.permissionGroup, digest)) {
+        throw new HttpError(403, '本次写入授权无效或已被使用。');
+      }
+    },
+  );
 
   const reuse = defineTool({
     name: 'reuse_operation', replay: 'safe',
@@ -252,12 +285,12 @@ export function haloTools(store: Store, config: Config, connectors = new Connect
           });
           return undefined;
         }
-        function ask(group: AccessRequest['group'], tool: AccessRequest['tool'], scope: string, digest: string) {
+        function ask(group: AccessRequest['group'], tool: AccessRequest['tool'], scope: string, digest: string, oneShot = false) {
           const decision = existing ?? store.createAccessRequest({
             runId: run.id, taskId: api.taskId, group, tool, scope, digest, expiresAt: Date.now() + 86_400_000,
           });
           if (decision.digest !== digest || decision.expiresAt <= Date.now()) return { block: '此授权已失效，请重新发起任务。' };
-          if (decision.status === 'approved' || (decision.status === 'applied' && group !== 'sandbox' && group !== 'pdf')) return allow();
+          if (decision.status === 'approved' || (!oneShot && decision.status === 'applied' && group !== 'sandbox' && group !== 'pdf')) return allow();
           if (decision.status !== 'pending') return { block: '用户未批准此操作，或本次授权已使用。' };
           return { sleep: { signals: [approvalSignal.key(approvalKey)] } };
         }
@@ -288,12 +321,27 @@ export function haloTools(store: Store, config: Config, connectors = new Connect
         }
         const connectorBinding = connectors.toolBinding(call.name);
         if (connectorBinding) {
+          if (connectorBinding.mode === 'write') {
+            if (run.trigger !== 'manual' || run.scheduleId !== null || store.subagentForRun(run.id)) {
+              return { block: '只有用户发起的主对话可以执行外部写入操作。' };
+            }
+          }
           const revision = connectors.serviceRevision(connectorBinding.serviceId);
           if (revision === null) {
-            return { block: connectorBinding.serviceId === 'github' ? '请先在设置中连接 GitHub。' : '请先在设置中连接所需服务。' };
+            return {
+              block: connectorBinding.serviceId === 'github'
+                ? '请先在设置中连接 GitHub。'
+                : connectorBinding.serviceId === 'slack'
+                  ? '请先在设置中连接 Slack。'
+                  : '请先在设置中连接所需服务。',
+            };
           }
           const policy = store.getPermission(connectorBinding.permissionGroup);
           if (policy === 'deny') return { block: '权限中心已禁止此操作。' };
+          if (connectorBinding.mode === 'write') {
+            const digest = connectorWriteDigest(run, call.id, call.name, call.arguments, revision);
+            return ask(connectorBinding.permissionGroup, call.name, JSON.stringify(call.arguments, null, 2), digest, true);
+          }
           if (policy === 'allow' && !existing) return allow();
           const digest = createHash('sha256').update(JSON.stringify([call.name, call.arguments, revision])).digest('hex');
           return ask(connectorBinding.permissionGroup, call.name, JSON.stringify(call.arguments), digest);

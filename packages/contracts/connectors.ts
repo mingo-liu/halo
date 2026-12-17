@@ -2,8 +2,8 @@ import { z } from 'zod';
 import { gmailPermission, googleAuthorizationOutcome, googleOAuthState } from './google.ts';
 
 export const connectorId = z.string().regex(/^[a-z][a-zA-Z0-9-]{0,47}$/);
-export const connectorCategory = z.enum(['productivity', 'developer']);
-export const connectorIcon = z.enum(['github', 'gmail', 'calendar']);
+export const connectorCategory = z.enum(['productivity', 'communication', 'developer']);
+export const connectorIcon = z.enum(['github', 'gmail', 'calendar', 'slack']);
 export type ConnectorCategory = z.infer<typeof connectorCategory>;
 export type ConnectorIcon = z.infer<typeof connectorIcon>;
 
@@ -71,6 +71,9 @@ const allowedAuthorizeUrl = z.url().refine((value) => {
   if (url.origin === 'https://accounts.google.com') {
     return url.pathname === '/o/oauth2/v2/auth';
   }
+  if (url.origin === 'https://slack.com') {
+    return url.pathname === '/oauth/v2/authorize';
+  }
   return false;
 });
 
@@ -128,3 +131,42 @@ export const calendarListEventsArgs = z.object({
   timezone: ianaTimezone,
   pageToken,
 }).strict().refine((value) => Date.parse(value.timeMax) > Date.parse(value.timeMin), '结束时间必须晚于开始时间。');
+
+const slackChannelId = z.string().regex(/^[A-Za-z0-9_-]+$/).max(64);
+const slackTimestamp = z.string().regex(/^\d+(?:\.\d+)?$/).max(40);
+const slackCursor = z.string().max(2000).default('');
+
+export const slackListChannelsArgs = z.object({
+  types: z.string().trim().min(1).max(200)
+    .regex(/^(public_channel|private_channel|mpim|im)(,(public_channel|private_channel|mpim|im))*$/, '频道类型参数无效。')
+    .default('public_channel,private_channel'),
+  cursor: slackCursor,
+  limit: z.number().int().min(1).max(50).default(30),
+}).strict();
+
+export const slackGetChannelHistoryArgs = z.object({
+  channelId: slackChannelId,
+  cursor: slackCursor,
+  limit: z.number().int().min(1).max(50).default(30),
+  oldest: slackTimestamp.optional(),
+  latest: slackTimestamp.optional(),
+}).strict();
+
+export const slackGetThreadRepliesArgs = z.object({
+  channelId: slackChannelId,
+  threadTs: slackTimestamp,
+  cursor: slackCursor,
+  limit: z.number().int().min(1).max(50).default(30),
+}).strict();
+
+export const slackSearchMessagesArgs = z.object({
+  query: z.string().trim().min(1).max(1000),
+  page: z.number().int().min(1).max(20).default(1),
+  count: z.number().int().min(1).max(20).default(10),
+}).strict();
+
+export const slackSendMessageArgs = z.object({
+  channelId: slackChannelId,
+  text: z.string().trim().min(1).max(4000),
+  threadTs: slackTimestamp.optional(),
+}).strict();

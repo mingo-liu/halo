@@ -14,6 +14,7 @@ const builtInGroupLabels: Record<string, string> = {
   github: 'GitHub 读取',
   gmail: 'Gmail 读取',
   calendar: 'Google Calendar 读取',
+  slack: 'Slack 读取',
 };
 
 export function PermissionSettings({ ref, requests, refresh, onUnsavedChange }: {

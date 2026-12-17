@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { accessRequestSummary, gmailMessageId, gmailMessageMetadata } from '../apps/web/conversation/access-request-summary.ts';
+import { accessRequestSummary, gmailMessageId, gmailMessageMetadata, isConnectorWriteTool } from '../apps/web/conversation/access-request-summary.ts';
 import type { TimelineItem } from '../packages/contracts/index.ts';
 
 test('mail summaries retain the query or target for fine-grained Gmail MCP tools', () => {
@@ -53,4 +53,15 @@ test('unrecognized stored scopes point to the original details instead of guessi
   for (const scope of ['invalid JSON', 'null', '[]', '{}', '{"id":7}', '{"unknown":"x"}']) {
     assert.equal(accessRequestSummary({ tool: 'gmail__get_message', scope }), '展开详情查看操作范围');
   }
+});
+
+test('Slack read and write summaries format channel, query, and message preview', () => {
+  assert.equal(accessRequestSummary({ tool: 'slack__list_channels', scope: '{}' }), '查看 Slack 频道列表');
+  assert.equal(accessRequestSummary({ tool: 'slack__get_channel_history', scope: JSON.stringify({ channelId: 'C123' }) }), '频道：C123');
+  assert.equal(accessRequestSummary({ tool: 'slack__get_thread_replies', scope: JSON.stringify({ channelId: 'C123', threadTs: '1700000000.000100' }) }), '频道 C123 · 线索回复');
+  assert.equal(accessRequestSummary({ tool: 'slack__search_messages', scope: JSON.stringify({ query: 'deploy' }) }), '搜索 Slack 消息：deploy');
+  assert.equal(accessRequestSummary({ tool: 'slack__send_message', scope: JSON.stringify({ channelId: 'C123', text: 'Hello team' }) }), '向频道 C123 发送消息：Hello team');
+  assert.equal(accessRequestSummary({ tool: 'slack__send_message', scope: JSON.stringify({ channelId: 'C123', text: 'Replying in thread', threadTs: '1700000000.000100' }) }), '向频道 C123 线索回复：Replying in thread');
+  assert.equal(isConnectorWriteTool('slack__send_message'), true);
+  assert.equal(isConnectorWriteTool('slack__list_channels'), false);
 });

@@ -10,17 +10,19 @@ import {
   authorizeConnector,
   githubAuthorizationMessages,
   googleAuthorizationMessages,
+  slackAuthorizationMessages,
 } from './connector-authorization.ts';
-import { GitHubIcon, GmailIcon, GoogleCalendarIcon } from './connector-icons.tsx';
+import { GitHubIcon, GmailIcon, GoogleCalendarIcon, SlackIcon } from './connector-icons.tsx';
 
 type DirectoryTab = 'available' | 'connected';
 
 const categoryTitles: Record<ConnectorCategory, string> = {
   productivity: '效率工具',
+  communication: '通讯协作',
   developer: '开发工具',
 };
 
-const categoryOrder: readonly ConnectorCategory[] = ['productivity', 'developer'];
+const categoryOrder: readonly ConnectorCategory[] = ['productivity', 'communication', 'developer'];
 
 const capabilityTitles: Record<string, string> = {
   gmail: '读取邮件（MCP）',
@@ -32,6 +34,7 @@ function ConnectorIcon({ icon }: { icon: ConnectorView['icon'] }) {
     case 'github': return <GitHubIcon />;
     case 'gmail': return <GmailIcon />;
     case 'calendar': return <GoogleCalendarIcon />;
+    case 'slack': return <SlackIcon />;
   }
 }
 
@@ -46,8 +49,9 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
   const [tokenInput, setTokenInput] = useState('');
   const [statusMessage, setStatusMessage] = useState(() => {
     const params = new URLSearchParams(location.search);
-    if (params.get('github') === 'connected') return 'GitHub 已连接。';
-    if (params.get('google') === 'connected') return 'Google 服务已连接。';
+    if (params.get('github') === 'connected') return t('GitHub 已连接。');
+    if (params.get('google') === 'connected') return t('Google 服务已连接。');
+    if (params.get('slack') === 'connected') return t('Slack 已连接。');
     return '';
   });
   const [error, setError] = useState(() => {
@@ -56,6 +60,8 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
     if (Object.hasOwn(githubAuthorizationMessages, github)) return githubAuthorizationMessages[github] ?? '';
     const google = params.get('google') ?? '';
     if (Object.hasOwn(googleAuthorizationMessages, google)) return googleAuthorizationMessages[google] ?? '';
+    const slack = params.get('slack') ?? '';
+    if (Object.hasOwn(slackAuthorizationMessages, slack)) return slackAuthorizationMessages[slack] ?? '';
     return '';
   });
   const authorization = useRef<AbortController | undefined>(undefined);
@@ -77,9 +83,10 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
       .catch((cause: unknown) => { if (!controller.signal.aborted) setError(errorMessage(cause)); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     const url = new URL(location.href);
-    if (url.searchParams.has('github') || url.searchParams.has('google')) {
+    if (url.searchParams.has('github') || url.searchParams.has('google') || url.searchParams.has('slack')) {
       url.searchParams.delete('github');
       url.searchParams.delete('google');
+      url.searchParams.delete('slack');
       history.replaceState(null, '', url.pathname + url.search + url.hash);
     }
     return () => { controller.abort(); authorization.current?.abort(); };

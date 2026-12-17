@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { replayPolicy } from '../apps/server/agent/execution-policy.ts';
+import { hasSideEffect, replayPolicy } from '../apps/server/agent/execution-policy.ts';
 import { ConnectorManager } from '../apps/server/connectors/manager.ts';
 import { Store } from '../apps/server/storage/store.ts';
 
@@ -25,6 +25,14 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
   assert.deepEqual(gmailTools.map((tool) => tool.name).sort(), ['get_message', 'get_thread', 'search_messages']);
   const calendarTools = await connectors.listMcpTools('calendar');
   assert.deepEqual(calendarTools.map((tool) => tool.name).sort(), ['list_calendars', 'list_events']);
+  const slackTools = await connectors.listMcpTools('slack');
+  assert.deepEqual(slackTools.map((tool) => tool.name).sort(), [
+    'get_channel_history',
+    'get_thread_replies',
+    'list_channels',
+    'search_messages',
+    'send_message',
+  ]);
 
   for (const name of [
     'github__list_repositories',
@@ -34,10 +42,19 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
     'gmail__get_thread',
     'calendar__list_calendars',
     'calendar__list_events',
+    'slack__list_channels',
+    'slack__get_channel_history',
+    'slack__get_thread_replies',
+    'slack__search_messages',
   ]) {
     assert.equal(replayPolicy(name), 'safe');
+    assert.equal(hasSideEffect(name), false);
     assert.ok(connectors.toolBinding(name));
   }
+  assert.equal(replayPolicy('slack__send_message'), 'unsafe');
+  assert.equal(hasSideEffect('slack__send_message'), true);
+  assert.equal(connectors.toolBinding('slack__send_message')?.mode, 'write');
+  assert.equal(connectors.toolBinding('slack__send_message')?.childAllowed, false);
   assert.equal(replayPolicy('github_read'), 'unsafe');
   assert.equal(replayPolicy('unlisted__write_tool'), 'unsafe');
 
@@ -46,6 +63,7 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
     { id: 'gmail', category: 'productivity', featured: true },
     { id: 'calendar', category: 'productivity', featured: true },
     { id: 'github', category: 'developer', featured: true },
+    { id: 'slack', category: 'communication', featured: true },
   ]);
 });
 
