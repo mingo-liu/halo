@@ -144,6 +144,48 @@ export async function googleTextRequest(
   }
 }
 
+export async function figmaApiRequest<T>(
+  path: string,
+  token: string,
+  schema: z.ZodType<T>,
+  options: { method?: 'GET' | 'POST'; body?: unknown; signal?: AbortSignal } = {},
+): Promise<T> {
+  const method = options.method ?? 'GET';
+  try {
+    const headers: Record<string, string> = {
+      accept: 'application/json',
+      authorization: `Bearer ${token}`,
+    };
+    const init: RequestInit = {
+      method,
+      headers,
+      redirect: 'error',
+      signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
+    };
+    if (options.body !== undefined) {
+      headers['content-type'] = 'application/json';
+      init.body = JSON.stringify(options.body);
+    }
+    const response = await fetch(`https://api.figma.com${path}`, init);
+    if (!response.ok) {
+      await response.body?.cancel();
+      if (response.status === 401) throw new HttpError(401, 'Figma 授权已失效，请重新连接。');
+      if (response.status === 403) throw new HttpError(403, 'Figma 拒绝访问，请检查账号权限或授权范围。');
+      if (response.status === 404) throw new HttpError(404, '找不到指定的 Figma 文件、节点或评论，或当前账号没有访问权限。');
+      if (response.status === 429) throw new HttpError(429, 'Figma 请求过于频繁，请稍后重试。');
+      if (response.status === 400) throw new HttpError(400, 'Figma 请求参数无效，请检查文件或节点信息。');
+      throw new HttpError(502, 'Figma 暂时无法完成请求。');
+    }
+    const parsed = schema.safeParse(await response.json());
+    if (!parsed.success) throw new HttpError(502, 'Figma 返回了无法识别的数据。');
+    return parsed.data;
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    if (options.signal?.aborted) throw new HttpError(409, 'Figma 请求已取消。');
+    throw new HttpError(502, '无法连接 Figma，请检查网络后重试。');
+  }
+}
+
 export async function runMcpHandler(action: () => Promise<unknown>): Promise<CallToolResult> {
   try {
     const data = await action();

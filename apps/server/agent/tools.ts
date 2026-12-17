@@ -43,7 +43,7 @@ function pdfApproval(run: { id: string; revision: number }, callId: string, file
 }
 const pdfArguments = z.object({ id: z.uuid(), question: z.string().max(2000) });
 
-export function haloTools(store: Store, config: Config, connectors = new ConnectorManager(store, config.dataDir, { github: config.github, google: config.google, origin: config.origin ?? `http://${config.host}:${config.port}`, mailEnabled: !!config.google && !config.demo }), models?: ModelService, sandboxPolicy?: (run: StoredRun) => SandboxPolicy) {
+export function haloTools(store: Store, config: Config, connectors = new ConnectorManager(store, config.dataDir, { github: config.github, google: config.google, figma: config.figma, origin: config.origin ?? `http://${config.host}:${config.port}`, mailEnabled: !!config.google && !config.demo }), models?: ModelService, sandboxPolicy?: (run: StoredRun) => SandboxPolicy) {
   const memory = new WorkspaceMemory(workspaceDirectory(config.workspaceDir), store);
   async function permitted<T>(group: string, taskId: number, action: () => Promise<T>): Promise<T> {
     if (store.getPermission(group) === 'deny') throw new HttpError(403, '权限中心已禁止此操作。');
@@ -295,7 +295,8 @@ export function haloTools(store: Store, config: Config, connectors = new Connect
           }
           const revision = connectors.serviceRevision(connectorBinding.serviceId);
           if (revision === null) {
-            return { block: connectorBinding.serviceId === 'github' ? '请先在设置中连接 GitHub。' : '请先在设置中连接所需服务。' };
+            return { block: connectorBinding.serviceId === 'github' ? '请先在设置中连接 GitHub。'
+              : connectorBinding.serviceId === 'figma' ? '请先在设置中连接 Figma。' : '请先在设置中连接所需服务。' };
           }
           const policy = store.getPermission(connectorBinding.permissionGroup);
           if (policy === 'deny') return { block: '权限中心已禁止此操作。' };

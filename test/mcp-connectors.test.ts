@@ -31,6 +31,11 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
   assert.deepEqual(docsTools.map((tool) => tool.name).sort(), ['append_text', 'create_document', 'get_document', 'replace_text']);
   const sheetsTools = await connectors.listMcpTools('sheets');
   assert.deepEqual(sheetsTools.map((tool) => tool.name).sort(), ['append_rows', 'create_spreadsheet', 'get_spreadsheet', 'read_range', 'update_range']);
+  const figmaTools = await connectors.listMcpTools('figma');
+  assert.deepEqual(
+    figmaTools.map((tool) => tool.name).sort(),
+    ['export_node_image', 'get_file_summary', 'get_node', 'list_comments', 'post_comment'],
+  );
 
   for (const name of [
     'github__list_repositories',
@@ -45,6 +50,10 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
     'docs__get_document',
     'sheets__get_spreadsheet',
     'sheets__read_range',
+    'figma__get_file_summary',
+    'figma__get_node',
+    'figma__list_comments',
+    'figma__export_node_image',
   ]) {
     assert.equal(replayPolicy(name), 'safe');
     assert.equal(hasSideEffect(name), false);
@@ -60,6 +69,7 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
     'sheets__create_spreadsheet',
     'sheets__update_range',
     'sheets__append_rows',
+    'figma__post_comment',
   ]) {
     assert.equal(replayPolicy(name), 'unsafe');
     assert.equal(hasSideEffect(name), true);
@@ -79,6 +89,7 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
     { id: 'docs', category: 'productivity', featured: true },
     { id: 'sheets', category: 'productivity', featured: true },
     { id: 'github', category: 'developer', featured: true },
+    { id: 'figma', category: 'design', featured: true },
   ]);
 });
 

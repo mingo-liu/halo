@@ -32,6 +32,7 @@ export function buildConnectorTools(
   return CONNECTOR_TOOLS.map((spec) => defineTool({
     name: spec.haloName,
     replay: spec.replay,
+    ...(spec.mode === 'write' ? { executionMode: 'sequential' as const } : {}),
     description: spec.modelDescription,
     parameters: spec.parameters,
     async execute(args, api, context) {

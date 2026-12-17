@@ -47,6 +47,13 @@ test('repository, calendar and web summaries identify the requested resource', (
   assert.equal(accessRequestSummary({ tool: 'calendar__list_events', scope: JSON.stringify({ calendarId: 'primary', timeMin: '2026-12-05T00:00:00Z', timeMax: '2026-12-06T00:00:00Z', timezone: 'Asia/Singapore' }) }), '日历：primary');
   assert.equal(accessRequestSummary({ tool: 'search_web', scope: '{"query":"SQLite WAL"}' }), 'SQLite WAL');
   assert.equal(accessRequestSummary({ tool: 'read_source', scope: '{"url":"https://sqlite.org/wal.html"}' }), 'https://sqlite.org/wal.html');
+  assert.equal(accessRequestSummary({ tool: 'figma__get_file_summary', scope: '{"fileKey":"Abc123"}' }), 'Figma 文件：Abc123');
+  assert.equal(accessRequestSummary({ tool: 'figma__get_node', scope: '{"fileKey":"Abc123","nodeId":"1:2"}' }), 'Figma 节点：Abc123 · 1:2');
+  assert.equal(accessRequestSummary({ tool: 'figma__list_comments', scope: '{"fileKey":"Abc123"}' }), 'Figma 评论列表：Abc123');
+  assert.equal(accessRequestSummary({ tool: 'figma__export_node_image', scope: '{"fileKey":"Abc123","nodeId":"1:2","format":"svg","scale":2}' }), '导出 Figma 图片：Abc123 · 1:2（SVG）');
+  assert.equal(accessRequestSummary({ tool: 'figma__post_comment', scope: '{"fileKey":"Abc123","message":"Looks good"}' }), '发布 Figma 评论（Abc123）：Looks good');
+  assert.equal(accessRequestSummary({ tool: 'figma__post_comment', scope: '{"fileKey":"Abc123","nodeId":"1:2","message":"Check spacing"}' }), '在 Figma 节点评论（Abc123 · 1:2）：Check spacing');
+  assert.equal(accessRequestSummary({ tool: 'figma__post_comment', scope: '{"fileKey":"Abc123","commentId":"c99","message":"Done"}' }), '回复 Figma 评论（Abc123）：Done');
 });
 
 test('unrecognized stored scopes point to the original details instead of guessing', () => {
@@ -77,7 +84,9 @@ test('Google Drive, Docs, and Sheets summaries and write-tool detection work acc
   assert.equal(isConnectorWriteTool('drive__create_folder'), true);
   assert.equal(isConnectorWriteTool('docs__append_text'), true);
   assert.equal(isConnectorWriteTool('sheets__update_range'), true);
+  assert.equal(isConnectorWriteTool('figma__post_comment'), true);
   assert.equal(isConnectorWriteTool('drive__list_files'), false);
   assert.equal(isConnectorWriteTool('docs__get_document'), false);
   assert.equal(isConnectorWriteTool('sheets__read_range'), false);
+  assert.equal(isConnectorWriteTool('figma__get_file_summary'), false);
 });

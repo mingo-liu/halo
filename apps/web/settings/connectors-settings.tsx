@@ -8,19 +8,21 @@ import { api, errorMessage } from '../shared/api.ts';
 import { dateText, Notice } from '../shared/ui.tsx';
 import {
   authorizeConnector,
+  figmaAuthorizationMessages,
   githubAuthorizationMessages,
   googleAuthorizationMessages,
 } from './connector-authorization.ts';
-import { GitHubIcon, GmailIcon, GoogleCalendarIcon, GoogleDocsIcon, GoogleDriveIcon, GoogleSheetsIcon } from './connector-icons.tsx';
+import { FigmaIcon, GitHubIcon, GmailIcon, GoogleCalendarIcon, GoogleDocsIcon, GoogleDriveIcon, GoogleSheetsIcon } from './connector-icons.tsx';
 
 type DirectoryTab = 'available' | 'connected';
 
 const categoryTitles: Record<ConnectorCategory, string> = {
   productivity: '效率工具',
   developer: '开发工具',
+  design: '设计工具',
 };
 
-const categoryOrder: readonly ConnectorCategory[] = ['productivity', 'developer'];
+const categoryOrder: readonly ConnectorCategory[] = ['productivity', 'developer', 'design'];
 
 const capabilityTitles: Record<string, string> = {
   gmail: '读取邮件（MCP）',
@@ -35,6 +37,7 @@ function ConnectorIcon({ icon }: { icon: ConnectorView['icon'] }) {
     case 'drive': return <GoogleDriveIcon />;
     case 'docs': return <GoogleDocsIcon />;
     case 'sheets': return <GoogleSheetsIcon />;
+    case 'figma': return <FigmaIcon />;
   }
 }
 
@@ -51,6 +54,7 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
     const params = new URLSearchParams(location.search);
     if (params.get('github') === 'connected') return 'GitHub 已连接。';
     if (params.get('google') === 'connected') return 'Google 服务已连接。';
+    if (params.get('figma') === 'connected') return 'Figma 已连接。';
     return '';
   });
   const [error, setError] = useState(() => {
@@ -59,6 +63,8 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
     if (Object.hasOwn(githubAuthorizationMessages, github)) return githubAuthorizationMessages[github] ?? '';
     const google = params.get('google') ?? '';
     if (Object.hasOwn(googleAuthorizationMessages, google)) return googleAuthorizationMessages[google] ?? '';
+    const figma = params.get('figma') ?? '';
+    if (Object.hasOwn(figmaAuthorizationMessages, figma)) return figmaAuthorizationMessages[figma] ?? '';
     return '';
   });
   const authorization = useRef<AbortController | undefined>(undefined);
@@ -80,9 +86,10 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
       .catch((cause: unknown) => { if (!controller.signal.aborted) setError(errorMessage(cause)); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     const url = new URL(location.href);
-    if (url.searchParams.has('github') || url.searchParams.has('google')) {
+    if (url.searchParams.has('github') || url.searchParams.has('google') || url.searchParams.has('figma')) {
       url.searchParams.delete('github');
       url.searchParams.delete('google');
+      url.searchParams.delete('figma');
       history.replaceState(null, '', url.pathname + url.search + url.hash);
     }
     return () => { controller.abort(); authorization.current?.abort(); };

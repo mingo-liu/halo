@@ -139,6 +139,7 @@ export class AgentRuntime {
   }, connectors = new ConnectorManager(store, config.dataDir, {
     github: config.github,
     google: config.google,
+    figma: config.figma,
     origin: config.origin ?? `http://${config.host}:${config.port}`,
     mailEnabled: !!config.google && !config.demo,
   })) {

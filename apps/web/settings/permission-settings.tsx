@@ -17,6 +17,7 @@ const builtInGroupLabels: Record<string, string> = {
   drive: 'Google Drive 读取',
   docs: 'Google Docs 读取',
   sheets: 'Google Sheets 读取',
+  figma: 'Figma 读取（写入始终询问）',
 };
 
 export function PermissionSettings({ ref, requests, refresh, onUnsavedChange }: {

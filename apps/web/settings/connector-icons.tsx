@@ -59,3 +59,13 @@ export function GoogleSheetsIcon() {
     <path d="M56,84v60h80V84H56z M92,134H66v-12h26V134z M92,114H66v-12h26V114z M126,134h-26v-12h26V134z M126,114h-26v-12h26V114z M126,94H66v-2h60V94z" fill="#FFFFFF"/>
   </svg>;
 }
+
+export function FigmaIcon() {
+  return <svg width="24" height="24" viewBox="0 0 38 57" fill="none" aria-hidden="true" focusable="false">
+    <path d="M9.5 57C14.7467 57 19 52.7467 19 47.5V38H9.5C4.25329 38 0 42.2533 0 47.5C0 52.7467 4.25329 57 9.5 57Z" fill="#0ACF83"/>
+    <path d="M0 28.5C0 23.2533 4.25329 19 9.5 19H19V38H9.5C4.25329 38 0 33.7467 0 28.5Z" fill="#A259FF"/>
+    <path d="M0 9.5C0 4.25329 4.25329 0 9.5 0H19V19H9.5C4.25329 19 0 14.7467 0 9.5Z" fill="#F24E1E"/>
+    <path d="M19 0H28.5C33.7467 0 38 4.25329 38 9.5C38 14.7467 33.7467 19 28.5 19H19V0Z" fill="#FF7262"/>
+    <path d="M38 28.5C38 33.7467 33.7467 38 28.5 38C23.2533 38 19 33.7467 19 28.5C19 23.2533 23.2533 19 28.5 19C33.7467 19 38 23.2533 38 28.5Z" fill="#1ABCFE"/>
+  </svg>;
+}

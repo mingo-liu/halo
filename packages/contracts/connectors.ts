@@ -2,8 +2,8 @@ import { z } from 'zod';
 import { gmailPermission, googleAuthorizationOutcome, googleOAuthState, googleService } from './google.ts';
 
 export const connectorId = z.string().regex(/^[a-z][a-zA-Z0-9-]{0,47}$/);
-export const connectorCategory = z.enum(['productivity', 'developer']);
-export const connectorIcon = z.enum(['github', 'gmail', 'calendar', 'drive', 'docs', 'sheets']);
+export const connectorCategory = z.enum(['productivity', 'developer', 'design']);
+export const connectorIcon = z.enum(['github', 'gmail', 'calendar', 'drive', 'docs', 'sheets', 'figma']);
 export type ConnectorCategory = z.infer<typeof connectorCategory>;
 export type ConnectorIcon = z.infer<typeof connectorIcon>;
 
@@ -71,6 +71,9 @@ const allowedAuthorizeUrl = z.url().refine((value) => {
   if (url.origin === 'https://accounts.google.com') {
     return url.pathname === '/o/oauth2/v2/auth';
   }
+  if (url.origin === 'https://www.figma.com') {
+    return url.pathname === '/oauth';
+  }
   return false;
 });
 
@@ -128,6 +131,39 @@ export const calendarListEventsArgs = z.object({
   timezone: ianaTimezone,
   pageToken,
 }).strict().refine((value) => Date.parse(value.timeMax) > Date.parse(value.timeMin), '结束时间必须晚于开始时间。');
+
+const figmaFileKey = z.string().trim().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/, 'Figma 文件 key 无效。');
+const figmaNodeId = z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9:;_-]+$/, 'Figma 节点 ID 无效。');
+const figmaCommentId = z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/, 'Figma 评论 ID 无效。');
+
+export const figmaGetFileSummaryArgs = z.object({
+  fileKey: figmaFileKey,
+  depth: z.number().int().min(1).max(4).default(2),
+}).strict();
+
+export const figmaGetNodeArgs = z.object({
+  fileKey: figmaFileKey,
+  nodeId: figmaNodeId,
+  depth: z.number().int().min(1).max(6).default(3),
+}).strict();
+
+export const figmaListCommentsArgs = z.object({
+  fileKey: figmaFileKey,
+}).strict();
+
+export const figmaExportNodeImageArgs = z.object({
+  fileKey: figmaFileKey,
+  nodeId: figmaNodeId,
+  format: z.enum(['png', 'svg']).default('png'),
+  scale: z.number().min(1).max(2).default(1),
+}).strict();
+
+export const figmaPostCommentArgs = z.object({
+  fileKey: figmaFileKey,
+  message: z.string().trim().min(1).max(4000),
+  nodeId: figmaNodeId.optional(),
+  commentId: figmaCommentId.optional(),
+}).strict();
 
 const googleResourceId = z.string().regex(/^[A-Za-z0-9_-]+$/).min(1).max(200);
 const mimeTypeFilter = z.string().trim().regex(/^[A-Za-z0-9.+-]+\/[A-Za-z0-9.+_-]+$/).max(200);
@@ -229,4 +265,5 @@ export const CONNECTOR_WRITE_TOOL_NAMES = new Set<string>([
   'sheets__create_spreadsheet',
   'sheets__update_range',
   'sheets__append_rows',
+  'figma__post_comment',
 ]);
