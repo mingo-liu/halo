@@ -663,21 +663,12 @@ html:has(.workspace), .sidebar-history, .main-content { scrollbar-width: none; }
 .connectors-search input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--ink); font-size: .92rem; padding: .45rem 0; }
 .connectors-search input:focus { outline: none; }
 .connectors-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: .2rem; border-radius: 999px; background: var(--hover); }
-.connectors-tabs button { position: relative; min-height: 2.25rem; padding: .35rem .75rem; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--muted); font-size: .9rem; font-weight: 500; text-align: center; }
+.connectors-tabs button { min-height: 2.25rem; padding: .35rem .75rem; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--muted); font-size: .9rem; font-weight: 500; text-align: center; }
 .connectors-tabs button[aria-selected="true"] { background: var(--surface); color: var(--ink); border-color: color-mix(in srgb, var(--ink) 10%, transparent); box-shadow: 0 2px 8px rgb(0 0 0 / .07); }
-.connectors-tabs button[aria-selected="true"]::after { content: ""; position: absolute; inset: auto 28% 2px; border-block-end: 2px solid var(--accent); border-radius: 2px; }
 .connectors-tabs button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .connectors-panel-body { display: grid; gap: 1rem; }
-.connectors-featured-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .65rem; }
-.connector-featured-card { display: grid; align-content: start; gap: .45rem; padding: .9rem; border: 1px solid color-mix(in srgb, var(--ink) 6%, transparent); border-radius: 1rem; background: var(--hover); text-align: start; transition: background-color 140ms ease, border-color 140ms ease; }
-.connector-featured-card:hover:not(:disabled) { background: color-mix(in srgb, var(--hover) 70%, var(--surface)); border-color: color-mix(in srgb, var(--ink) 16%, transparent); }
-.connector-featured-card:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.connector-featured-top { display: flex; align-items: flex-start; justify-content: space-between; gap: .5rem; }
-.connector-featured-card strong { font-size: .95rem; font-weight: 600; color: var(--ink); }
-.connector-featured-desc { font-size: .8rem; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .connector-icon-box { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; flex: 0 0 auto; border-radius: .7rem; background: var(--surface); border: 1px solid color-mix(in srgb, var(--ink) 8%, transparent); }
 .connector-icon-box.small { width: 2.15rem; height: 2.15rem; border-radius: .55rem; }
-.connector-connected-mark { color: light-dark(#1a7f37, #57d182); }
 .connector-list-info { display: flex; align-items: center; gap: .7rem; min-inline-size: 0; }
 .connector-list-text { display: grid; gap: .1rem; min-inline-size: 0; }
 .connector-list-name { font-size: .95rem; font-weight: 500; color: var(--ink); }
@@ -791,8 +782,6 @@ html:has(.workspace), .sidebar-history, .main-content { scrollbar-width: none; }
   .settings-color { width: 1.6rem; height: 1.6rem; }
   .settings-dialog .button { padding-inline: .65rem; font-size: .8rem; }
   .settings-row > .actions { justify-content: flex-end; gap: .3rem; }
-  .connectors-featured-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-
 }
 @media (max-width: 360px) {
   .settings-row:has(> .settings-colors) { flex-wrap: wrap; }
@@ -802,7 +791,6 @@ html:has(.workspace), .sidebar-history, .main-content { scrollbar-width: none; }
 
 @media (forced-colors: active) {
   .context-tabs button[aria-selected=true], .connectors-tabs button[aria-selected=true] { border-color: Highlight; }
-  .connectors-tabs button[aria-selected=true]::after { border-color: Highlight; }
   .settings-row > .memory-switch { border: 1px solid ButtonBorder; background: Canvas; }
   .settings-row > .memory-switch::before { background: ButtonText; }
   .settings-row > .memory-switch:checked { border-color: Highlight; background: Highlight; }
