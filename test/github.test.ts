@@ -86,7 +86,7 @@ test('unified connector API protects mutations and never returns tokens, includi
   const headers = { 'x-halo-request': '1' };
   try {
     const listed = connectorList.parse((await server.inject({ url: '/api/connectors' })).json());
-    assert.deepEqual(listed.map((item) => item.id).sort(), ['calendar', 'github', 'gmail']);
+    assert.deepEqual(listed.map((item) => item.id).sort(), ['calendar', 'feishu', 'github', 'gmail']);
     assert.equal((await server.inject({ method: 'PUT', url: `${url}/token`, payload: { token } })).statusCode, 403);
     assert.equal((await server.inject({ method: 'PUT', url: `${url}/token`, headers, payload: { token: '' } })).statusCode, 400);
     const result = await server.inject({ method: 'PUT', url: `${url}/token`, headers, payload: { token } });

@@ -30,3 +30,11 @@ export function GoogleCalendarIcon() {
     <path d="M172,56V32c0-6.63-5.37-12-12-12h-24v36H172z" fill="#1967D2"/>
   </svg>;
 }
+
+export function FeishuIcon() {
+  return <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+    <path d="M4.2 3.2c-.3-.2-.7 0-.7.4v6.7c0 1.4.7 2.7 1.9 3.4l5.8 3.6 3.5-2.6-10.5-11.5z" fill="#00D6B9"/>
+    <path d="M20.3 7.5c.3-.2.2-.7-.2-.7h-6.4c-.7 0-1.4.3-1.9.8L8.4 11l6.3 3.7 5.6-7.2z" fill="#3370FF"/>
+    <path d="M5.4 13.7l5.8 3.6c1.1.7 2.5.6 3.5-.1l5.6-4.1-5.6-2.4-9.3 3z" fill="#133C9A"/>
+  </svg>;
+}

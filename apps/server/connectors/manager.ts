@@ -6,6 +6,8 @@ import type { GmailPermission, GoogleService } from '../../../packages/contracts
 import { HttpError, required } from '../errors.ts';
 import type { MailSender } from '../storage/mail-drafts.ts';
 import type { Store } from '../storage/store.ts';
+import { FeishuOAuth, feishuCredential } from './auth/feishu-oauth.ts';
+import type { FeishuOAuthConfig } from './auth/feishu-oauth.ts';
 import { GitHubOAuth, refreshableCredential } from './auth/github-oauth.ts';
 import type { GitHubOAuthConfig } from './auth/github-oauth.ts';
 import { GitHubRegistration, registeredGitHubApp } from './auth/github-registration.ts';
@@ -14,9 +16,15 @@ import type { GoogleOAuthConfig } from './auth/google-oauth.ts';
 import { catalogService, catalogTool, VISIBLE_CONNECTOR_CATALOG } from './catalog.ts';
 import { ConnectorCredentials } from './connector-credentials.ts';
 import { McpConnectorHost } from './mcp-host.ts';
-import { githubApiRequest, googleApiRequest } from './servers/helpers.ts';
+import { feishuApiRequest, githubApiRequest, googleApiRequest } from './servers/helpers.ts';
 
 const githubUser = z.object({ login: z.string().min(1) });
+const feishuUserInfo = z.object({
+  open_id: z.string().min(1),
+  name: z.string().optional(),
+  en_name: z.string().optional(),
+  email: z.string().optional(),
+});
 const googleAccountInfo = z.object({ sub: z.string().min(1), email: z.email(), email_verified: z.literal(true) });
 const reviewerState = z.object({
   reviewer: z.object({ digest: z.string().regex(/^[a-f0-9]{64}$/), expiresAt: z.number() }).optional(),
@@ -28,10 +36,12 @@ const reviewLifetime = 30 * 24 * 60 * 60;
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
 
 export const googleOAuthNotConfigured = 'Google 连接尚未配置 OAuth 客户端。';
+export const feishuOAuthNotConfigured = '飞书连接尚未配置 OAuth 应用凭据。';
 
 export type ConnectorManagerOptions = {
   github?: GitHubOAuthConfig;
   google?: GoogleOAuthConfig;
+  feishu?: FeishuOAuthConfig;
   origin?: string;
   mailEnabled?: boolean;
 };
@@ -46,14 +56,17 @@ export class ConnectorManager {
   #githubApp: z.infer<typeof registeredGitHubApp> | undefined;
   readonly githubRegistration: GitHubRegistration;
   readonly googleOAuth: GoogleOAuth | undefined;
+  readonly feishuOAuth: FeishuOAuth | undefined;
   readonly #mailEnabled: boolean;
   #githubGeneration = 0;
   #googleGeneration = 0;
+  #feishuGeneration = 0;
   #googleAuthorizationState: string | undefined;
   #googleProtectUntil = 0;
   #googleRevoking = false;
   #githubRefresh: { encryptedCredential: string; promise: Promise<string> } | undefined;
   #googleRefresh: { encryptedCredential: string; promise: Promise<string> } | undefined;
+  #feishuRefresh: { encryptedCredential: string; promise: Promise<string> } | undefined;
 
   constructor(store: Store, dataDir: string, options: ConnectorManagerOptions = {}) {
     this.#store = store;
@@ -65,6 +78,7 @@ export class ConnectorManager {
     const origin = options.origin ?? 'http://127.0.0.1:8788';
     this.githubRegistration = new GitHubRegistration(configuredGitHub ? new URL(configuredGitHub.callbackUrl).origin : origin);
     this.googleOAuth = options.google ? new GoogleOAuth(options.google) : undefined;
+    this.feishuOAuth = options.feishu ? new FeishuOAuth(options.feishu) : undefined;
     this.#mailEnabled = options.mailEnabled ?? options.google !== undefined;
     this.#mcp = new McpConnectorHost((serviceId, action) => this.withAccessToken(serviceId, action));
   }
@@ -114,6 +128,35 @@ export class ConnectorManager {
         featured: spec.featured,
         icon: spec.icon,
         configured: true,
+        interactionMode: spec.interactionMode,
+        connection,
+        tools: spec.tools.map((tool) => ({ name: tool.haloName, mode: tool.mode, description: tool.summary })),
+        supportsTokenAuth: spec.supportsTokenAuth,
+      });
+    }
+
+    if (spec.id === 'feishu') {
+      const configured = this.feishuOAuth !== undefined;
+      const account = this.#store.connectors.getAccount('feishu');
+      const service = this.#store.connectors.getService('feishu');
+      const connection: ConnectorStatus = account && service
+        ? {
+          status: !configured || service.message ? 'error' : 'connected',
+          accountLabel: account.label,
+          checkedAt: service.checkedAt,
+          message: !configured ? feishuOAuthNotConfigured : service.message,
+        }
+        : { status: 'disconnected' };
+      return connectorView.parse({
+        id: spec.id,
+        providerId: spec.providerId,
+        name: spec.name,
+        description: spec.description,
+        category: spec.category,
+        featured: spec.featured,
+        icon: spec.icon,
+        configured,
+        ...(configured ? {} : { unavailableReason: feishuOAuthNotConfigured }),
         interactionMode: spec.interactionMode,
         connection,
         tools: spec.tools.map((tool) => ({ name: tool.haloName, mode: tool.mode, description: tool.summary })),
@@ -195,6 +238,15 @@ export class ConnectorManager {
       if (!this.#githubOAuth) return this.githubRegistration.begin(generation);
       if (this.#githubApp && !this.#githubApp.installed) return this.githubRegistration.install(this.#githubApp.slug, generation);
       return { kind: 'redirect', ...this.#githubOAuth.begin(generation) };
+    }
+
+    if (spec.providerId === 'feishu') {
+      if (!this.feishuOAuth) throw new HttpError(503, feishuOAuthNotConfigured);
+      if (new URL(this.feishuOAuth.config.callbackUrl).origin !== origin) {
+        throw new HttpError(400, '请使用配置的 Halo 地址连接飞书。');
+      }
+      const generation = ++this.#feishuGeneration;
+      return { kind: 'redirect', ...this.feishuOAuth.begin(generation) };
     }
 
     if (!this.googleOAuth) throw new HttpError(503, googleOAuthNotConfigured);
@@ -441,6 +493,49 @@ export class ConnectorManager {
     return reviewToken ? oauth.reviewCookie(reviewToken, reviewLifetime) : undefined;
   }
 
+  async completeFeishuAuthorization(query: unknown, cookies: string | undefined): Promise<void> {
+    if (!this.feishuOAuth) throw new HttpError(503, feishuOAuthNotConfigured);
+    const oauth = this.feishuOAuth;
+    const { token, generation } = await oauth.complete(query, cookies);
+    if (generation !== this.#feishuGeneration) throw new HttpError(409, '连接操作已被新的操作取代。');
+    if (!token.refreshToken) throw new HttpError(401, '飞书未返回离线访问凭据，请重新授权。');
+    const identity = await feishuApiRequest('/open-apis/authen/v1/user_info', token.accessToken, feishuUserInfo);
+    if (generation !== this.#feishuGeneration) throw new HttpError(409, '连接操作已被新的操作取代。');
+    const accountLabel = identity.name?.trim() || identity.email?.trim() || identity.en_name?.trim() || identity.open_id;
+    const scopes = token.scope?.split(/\s+/).filter(Boolean) ?? [];
+    const now = Date.now();
+    const credential = feishuCredential.parse({
+      accessToken: token.accessToken,
+      refreshToken: token.refreshToken,
+      expiresAt: now + token.expiresIn * 1000,
+      refreshExpiresAt: token.refreshExpiresIn ? now + token.refreshExpiresIn * 1000 : null,
+      scopes,
+      appId: oauth.config.appId,
+    });
+    this.#store.connectors.saveAccountAndServices(
+      {
+        providerId: 'feishu',
+        accountKey: 'default',
+        subject: identity.open_id,
+        label: accountLabel,
+        encryptedCredential: this.#credentials.encrypt(JSON.stringify(credential)),
+        metadata: { authKind: 'oauth' },
+        updatedAt: now,
+      },
+      [{
+        serviceId: 'feishu',
+        providerId: 'feishu',
+        accountKey: 'default',
+        revision: randomUUID(),
+        checkedAt: now,
+        message: '',
+        state: {},
+      }],
+      [],
+      ['feishu'],
+    );
+  }
+
   // --- Disconnect / Check ---
 
   disconnectService(connectorId: string): ConnectorView {
@@ -450,6 +545,11 @@ export class ConnectorManager {
       this.#githubGeneration += 1;
       this.#store.connectors.deleteAccount('github');
       return this.view('github');
+    }
+    if (spec.id === 'feishu') {
+      this.#feishuGeneration += 1;
+      this.#store.connectors.deleteAccount('feishu');
+      return this.view('feishu');
     }
     this.#googleGeneration += 1;
     this.#googleAuthorizationState = undefined;
@@ -462,6 +562,10 @@ export class ConnectorManager {
   async disconnectProvider(providerId: string): Promise<ConnectorView[]> {
     if (providerId === 'github') {
       this.disconnectService('github');
+      return this.listViews();
+    }
+    if (providerId === 'feishu') {
+      this.disconnectService('feishu');
       return this.listViews();
     }
     if (providerId !== 'google') throw new HttpError(404, '找不到该服务提供商。');
@@ -502,6 +606,10 @@ export class ConnectorManager {
       await this.withAccessToken('github', (token) => githubApiRequest('/user', token, githubUser));
       return this.view('github');
     }
+    if (spec.id === 'feishu') {
+      await this.withAccessToken('feishu', (token) => feishuApiRequest('/open-apis/authen/v1/user_info', token, feishuUserInfo));
+      return this.view('feishu');
+    }
     if (spec.id === 'gmailSend') {
       await this.mailToken(this.mailSender());
       return this.view('gmail');
@@ -527,6 +635,7 @@ export class ConnectorManager {
 
   async withAccessToken<T>(serviceId: string, action: (token: string) => Promise<T>): Promise<T> {
     if (serviceId === 'github') return this.#withGitHubToken(action);
+    if (serviceId === 'feishu') return this.#withFeishuToken(action);
     if (serviceId === 'gmail' || serviceId === 'calendar') return this.#withGoogleToken(serviceId, action);
     throw new HttpError(404, '找不到该连接器服务。');
   }
@@ -644,6 +753,73 @@ export class ConnectorManager {
       ...saved,
       encryptedCredential: this.#credentials.encrypt(JSON.stringify(next)),
       updatedAt: Date.now(),
+    });
+    return next.accessToken;
+  }
+
+  async #withFeishuToken<T>(action: (token: string) => Promise<T>): Promise<T> {
+    const initialService = required(this.#store.connectors.getService('feishu'), '请先在设置中连接飞书。');
+    const revision = initialService.revision;
+    const updateStatus = (message: string) => {
+      const current = this.#store.connectors.getService('feishu');
+      if (current?.revision === revision) {
+        this.#store.connectors.saveService({ ...current, checkedAt: Date.now(), message });
+      }
+    };
+    try {
+      const token = await this.#currentFeishuToken();
+      if (this.serviceRevision('feishu') !== revision) throw new HttpError(409, '飞书连接已更改，请重试。');
+      const result = await action(token);
+      if (this.serviceRevision('feishu') !== revision) throw new HttpError(409, '飞书连接已更改，请重试。');
+      updateStatus('');
+      return result;
+    } catch (error) {
+      updateStatus(error instanceof HttpError ? error.message : '飞书操作失败。');
+      throw error;
+    }
+  }
+
+  async #currentFeishuToken(): Promise<string> {
+    const saved = required(this.#store.connectors.getAccount('feishu'), '请先在设置中连接飞书。');
+    const credential = feishuCredential.parse(JSON.parse(this.#credentials.decrypt(saved.encryptedCredential)));
+    if (!this.feishuOAuth || credential.appId !== this.feishuOAuth.config.appId) {
+      throw new HttpError(401, '飞书授权配置已更改，请重新连接。');
+    }
+    if (credential.expiresAt > Date.now() + 60_000) return credential.accessToken;
+    // Feishu refresh tokens are single-use: deduplicate concurrent refreshes in flight.
+    if (this.#feishuRefresh?.encryptedCredential === saved.encryptedCredential) return this.#feishuRefresh.promise;
+    const promise = this.#refreshFeishuToken(saved.encryptedCredential, credential);
+    this.#feishuRefresh = { encryptedCredential: saved.encryptedCredential, promise };
+    try { return await promise; }
+    finally { if (this.#feishuRefresh?.promise === promise) this.#feishuRefresh = undefined; }
+  }
+
+  async #refreshFeishuToken(encryptedCredential: string, credential: z.infer<typeof feishuCredential>): Promise<string> {
+    if (!this.feishuOAuth || (credential.refreshExpiresAt !== null && credential.refreshExpiresAt <= Date.now())) {
+      throw new HttpError(401, '飞书授权已失效，请重新连接。');
+    }
+    const token = await this.feishuOAuth.exchange({
+      grant_type: 'refresh_token',
+      refresh_token: credential.refreshToken,
+    });
+    const saved = this.#store.connectors.getAccount('feishu');
+    if (!saved || saved.encryptedCredential !== encryptedCredential) throw new HttpError(409, '飞书连接已更改，请重试。');
+    if (!token.refreshToken) throw new HttpError(401, '飞书未返回新的刷新凭据，请重新连接。');
+    const now = Date.now();
+    const next = feishuCredential.parse({
+      ...credential,
+      accessToken: token.accessToken,
+      refreshToken: token.refreshToken,
+      expiresAt: now + token.expiresIn * 1000,
+      scopes: token.scope?.split(/\s+/).filter(Boolean) ?? credential.scopes,
+      refreshExpiresAt: token.refreshExpiresIn
+        ? now + token.refreshExpiresIn * 1000
+        : credential.refreshExpiresAt,
+    });
+    this.#store.connectors.saveAccount({
+      ...saved,
+      encryptedCredential: this.#credentials.encrypt(JSON.stringify(next)),
+      updatedAt: now,
     });
     return next.accessToken;
   }

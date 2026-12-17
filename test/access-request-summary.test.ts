@@ -47,6 +47,16 @@ test('repository, calendar and web summaries identify the requested resource', (
   assert.equal(accessRequestSummary({ tool: 'calendar__list_events', scope: JSON.stringify({ calendarId: 'primary', timeMin: '2026-12-05T00:00:00Z', timeMax: '2026-12-06T00:00:00Z', timezone: 'Asia/Singapore' }) }), '日历：primary');
   assert.equal(accessRequestSummary({ tool: 'search_web', scope: '{"query":"SQLite WAL"}' }), 'SQLite WAL');
   assert.equal(accessRequestSummary({ tool: 'read_source', scope: '{"url":"https://sqlite.org/wal.html"}' }), 'https://sqlite.org/wal.html');
+  assert.equal(accessRequestSummary({ tool: 'feishu__search_documents', scope: '{"query":"Q4 规划"}' }), '搜索飞书文档：Q4 规划');
+  assert.equal(accessRequestSummary({ tool: 'feishu__get_document', scope: '{"documentId":"doxcn123"}' }), '读取飞书文档：doxcn123');
+  assert.equal(accessRequestSummary({ tool: 'feishu__list_wiki_spaces', scope: '{}' }), '查看飞书知识库列表');
+  assert.equal(accessRequestSummary({ tool: 'feishu__list_wiki_nodes', scope: '{"spaceId":"7001"}' }), '查看飞书知识库节点：7001');
+  assert.equal(accessRequestSummary({ tool: 'feishu__list_chats', scope: '{}' }), '查看飞书会话列表');
+  assert.equal(accessRequestSummary({ tool: 'feishu__list_messages', scope: '{"chatId":"oc_123"}' }), '读取飞书会话消息：oc_123');
+  assert.equal(
+    accessRequestSummary({ tool: 'feishu__send_message', scope: JSON.stringify({ receiveId: 'oc_123', receiveIdType: 'chat_id', text: '项目进度已更新' }) }),
+    '发送飞书消息至 oc_123：项目进度已更新',
+  );
 });
 
 test('unrecognized stored scopes point to the original details instead of guessing', () => {

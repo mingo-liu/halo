@@ -15,7 +15,7 @@ Halo is a personal AI assistant built on [Pi Durable](https://github.com/earendi
 | Understand a file | PDF, Word, text, code, and image attachments; analysis of PDF charts and scanned pages, depending on model capabilities |
 | Work with local files and commands | Read, edit, and write files, run shell commands, and inspect tool calls and their results |
 | Advance independent tasks at the same time | Delegate research and attachment analysis to foreground or background subagents with isolated context, then combine their results |
-| Organize information from your services | Read authorized GitHub repositories and issues, Gmail messages and threads, and Google calendars and events; optionally draft and send plain-text Gmail messages after explicit approval in the authorized browser |
+| Organize information from your services | Read authorized GitHub repositories and issues, Gmail messages and threads, Google calendars and events, and Feishu cloud docs, wikis, and chat messages; optionally draft and send plain-text Gmail messages or send Feishu messages after explicit per-call approval |
 | Receive regular updates | Daily or weekly schedules with explicit time zones, immediate trial runs, pausing and editing, and delivery to the built-in inbox |
 | Continue working later | Persistent conversations, approvals, and task state, plus editable personality and long-term memory |
 
@@ -86,7 +86,7 @@ Create a schedule under **Schedules** and enter the task instructions, daily or 
 
 ### Read approvals
 
-Under **Settings → Permissions**, choose **Allow**, **Ask every time**, or **Deny** separately for public web search, GitHub, Gmail, and Google Calendar. Public web search is allowed by default; reads from the three private services require approval each time by default.
+Under **Settings → Permissions**, choose **Allow**, **Ask every time**, or **Deny** separately for public web search, GitHub, Gmail, Google Calendar, and Feishu. Public web search is allowed by default; reads from private services require approval each time by default, and external write tools such as sending Feishu messages always require explicit per-call approval in a user-initiated main conversation even when read access is set to **Allow**.
 
 When approval is needed, open the **Approvals** tab in the right-hand assistant panel or click **View approvals** in the conversation. On narrow screens, use the panel button in the top-right corner. Review the scope, then choose **Allow reading** or **Reject**. Approval applies only to that read, and its status is retained. The **Activity** tab shows the execution plan and conversation activity.
 
@@ -161,6 +161,17 @@ Each workspace connects to one Google account, with Gmail read, optional Gmail s
 
 Read results are sent to the current model service. Disconnect both services before switching Google accounts. In Testing mode, refresh tokens usually expire after seven days. Before a public launch, check [OAuth token expiration](https://developers.google.com/identity/protocols/oauth2#expiration) and [Gmail scope verification requirements](https://developers.google.com/workspace/gmail/api/auth/scopes).
 
+### Feishu (China — `open.feishu.cn`)
+
+Connect a Feishu China (`open.feishu.cn`) user account via OAuth 2.0 with PKCE to search and read cloud documents, browse wiki spaces and nodes, list chats and read chat messages, and send text messages after explicit per-call user approval.
+
+1. Create a custom app in the [Feishu Open Platform](https://open.feishu.cn/app) (`open.feishu.cn`).
+2. Under **Security Settings → Redirect URLs**, add `HALO_ORIGIN` plus `/api/connectors/feishu/oauth/callback` (for local development, `http://127.0.0.1:8788/api/connectors/feishu/oauth/callback`).
+3. Enable user-identity scopes for the app: `offline_access`, `contact:user.base:readonly`, `drive:drive:readonly`, `docx:document:readonly`, `wiki:wiki:readonly`, `im:chat:readonly`, `im:message:readonly`, `im:message.p2p_msg:get_as_user`, `im:message.group_msg:get_as_user`, `im:message`, and `im:message.send_as_user`, then publish the app version.
+4. Set `FEISHU_APP_ID` and `FEISHU_APP_SECRET` in `.env`, restart Halo, and connect under **Settings → Connections**.
+
+Feishu refresh tokens are single-use and rotated automatically on the server. Read results are sent to the current model service. Sending Feishu messages is restricted to user-initiated main conversations and always requires explicit per-call approval in Halo.
+
 ## Personality and long-term memory
 
 On first start, Halo creates the following files in `~/.halo/workspace/`, preserving any existing files. Edit them under **Settings → Personality and memory**. Changes are saved automatically when you close settings and take effect for the next applicable task.
@@ -198,6 +209,7 @@ Local `npm start` and `npm run dev` commands read `.env` from the repository roo
 | `HALO_DOMAIN` | Domain used by Compose; `halo.localhost` by default |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | Optional; set both when using your own GitHub App |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Web OAuth client credentials for Google services |
+| `FEISHU_APP_ID` / `FEISHU_APP_SECRET` | App OAuth credentials for Feishu China (`open.feishu.cn`) |
 
 Compose explicitly passes a subset of these variables. See [compose.yaml](compose.yaml) for the complete configuration. Keep client secrets on the server and out of Git.
 
@@ -225,7 +237,7 @@ If direct Node.js connections to OpenAI frequently time out or disconnect and yo
 - **Local tool sandbox.** Pi Durable's `read`, `write`, `edit`, and `bash` run in Anthropic SRT, including when Halo runs in Docker. They use `~/.halo/workspace/` as the working directory. Outbound access is disabled by default and follows the deployment policy. The sandbox blocks access to Halo's data directory, `SOUL.md`, `MEMORY.md`, and `memories/`. Local tools are unavailable if the SRT startup check fails. Native macOS uses Seatbelt and requires `ripgrep`. Linux requires `bubblewrap`, `socat`, and `ripgrep`; the service image includes them. The Docker host must allow bubblewrap to create its namespaces inside the service container.
 - **Data boundaries**: Self-hosting keeps application state on your machine. Cloud models still receive conversations and the materials used by tasks. Encrypted connection credentials do not mean that the database, attachments, or entire workspace are encrypted.
 - **Recovery boundaries**: Conversations, approvals, and task state are persisted. Recovery reuses receipts for completed operations. If a file write or command has an uncertain outcome, automatic replay stops; verify the result before starting a task manually.
-- **Capabilities**: GitHub and Google Calendar connections are read-only; Gmail supports optional plain-text sending only after explicit user approval of each draft in the authorized browser. Search, image understanding, and PDF visual analysis depend on model capabilities. Subagents have their own tool restrictions, and scheduled tasks cannot modify long-term memory.
+- **Capabilities**: GitHub and Google Calendar connections are read-only; Gmail supports optional plain-text sending only after explicit user approval of each draft in the authorized browser; Feishu supports cloud doc/wiki/message reads and approval-gated text message sending in user-initiated main conversations. Search, image understanding, and PDF visual analysis depend on model capabilities. Subagents have their own tool restrictions, and scheduled tasks cannot modify long-term memory.
 
 ## Deployment and backups
 
@@ -278,7 +290,7 @@ Halo uses Pi Durable, Pi AI, Pi Schema, and Chord. See [package.json](package.js
 | --- | --- |
 | `apps/server/agent/` | Agent execution, tools, subagents, and workspace memory |
 | `apps/server/models/` | Model providers, authentication, catalogs, and capability adapters |
-| `apps/server/connectors/` | GitHub and Google authorization and reads, with shared credential encryption |
+| `apps/server/connectors/` | GitHub, Google, and Feishu authorization and MCP servers, with shared credential encryption |
 | `apps/server/storage/`, `apps/server/attachments/` | Persistence, backups, and attachment processing |
 | `apps/web/app/`, `apps/web/conversation/` | Workspace layout, conversations, and conversation components |
 | `apps/web/pages/`, `apps/web/settings/` | Tasks, inbox, schedules, and settings |

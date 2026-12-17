@@ -8,19 +8,21 @@ import { api, errorMessage } from '../shared/api.ts';
 import { dateText, Notice } from '../shared/ui.tsx';
 import {
   authorizeConnector,
+  feishuAuthorizationMessages,
   githubAuthorizationMessages,
   googleAuthorizationMessages,
 } from './connector-authorization.ts';
-import { GitHubIcon, GmailIcon, GoogleCalendarIcon } from './connector-icons.tsx';
+import { FeishuIcon, GitHubIcon, GmailIcon, GoogleCalendarIcon } from './connector-icons.tsx';
 
 type DirectoryTab = 'available' | 'connected';
 
 const categoryTitles: Record<ConnectorCategory, string> = {
   productivity: '效率工具',
+  communication: '通讯协作',
   developer: '开发工具',
 };
 
-const categoryOrder: readonly ConnectorCategory[] = ['productivity', 'developer'];
+const categoryOrder: readonly ConnectorCategory[] = ['productivity', 'communication', 'developer'];
 
 const capabilityTitles: Record<string, string> = {
   gmail: '读取邮件（MCP）',
@@ -32,6 +34,7 @@ function ConnectorIcon({ icon }: { icon: ConnectorView['icon'] }) {
     case 'github': return <GitHubIcon />;
     case 'gmail': return <GmailIcon />;
     case 'calendar': return <GoogleCalendarIcon />;
+    case 'feishu': return <FeishuIcon />;
   }
 }
 
@@ -46,8 +49,9 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
   const [tokenInput, setTokenInput] = useState('');
   const [statusMessage, setStatusMessage] = useState(() => {
     const params = new URLSearchParams(location.search);
-    if (params.get('github') === 'connected') return 'GitHub 已连接。';
-    if (params.get('google') === 'connected') return 'Google 服务已连接。';
+    if (params.get('github') === 'connected') return t('GitHub 已连接。');
+    if (params.get('google') === 'connected') return t('Google 服务已连接。');
+    if (params.get('feishu') === 'connected') return t('飞书已连接。');
     return '';
   });
   const [error, setError] = useState(() => {
@@ -56,6 +60,8 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
     if (Object.hasOwn(githubAuthorizationMessages, github)) return githubAuthorizationMessages[github] ?? '';
     const google = params.get('google') ?? '';
     if (Object.hasOwn(googleAuthorizationMessages, google)) return googleAuthorizationMessages[google] ?? '';
+    const feishu = params.get('feishu') ?? '';
+    if (Object.hasOwn(feishuAuthorizationMessages, feishu)) return feishuAuthorizationMessages[feishu] ?? '';
     return '';
   });
   const authorization = useRef<AbortController | undefined>(undefined);
@@ -77,9 +83,10 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
       .catch((cause: unknown) => { if (!controller.signal.aborted) setError(errorMessage(cause)); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     const url = new URL(location.href);
-    if (url.searchParams.has('github') || url.searchParams.has('google')) {
+    if (url.searchParams.has('github') || url.searchParams.has('google') || url.searchParams.has('feishu')) {
       url.searchParams.delete('github');
       url.searchParams.delete('google');
+      url.searchParams.delete('feishu');
       history.replaceState(null, '', url.pathname + url.search + url.hash);
     }
     return () => { controller.abort(); authorization.current?.abort(); };
@@ -91,6 +98,7 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
     if (!needle) return items;
     return items.filter((item) =>
       item.name.toLowerCase().includes(needle)
+      || t(item.name).toLowerCase().includes(needle)
       || t(item.description).toLowerCase().includes(needle)
       || item.description.toLowerCase().includes(needle)
       || (item.connection.status !== 'disconnected' && item.connection.accountLabel.toLowerCase().includes(needle)));
@@ -131,7 +139,7 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
     setBusyId(item.id);
     setBusyAction('connect');
     setError('');
-    setStatusMessage(t('正在连接 {name}…', { name: item.name }));
+    setStatusMessage(t('正在连接 {name}…', { name: t(item.name) }));
     const controller = new AbortController();
     authorization.current = controller;
     try {
@@ -143,7 +151,7 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
       );
       if (updated) {
         await reload();
-        setStatusMessage(t('{name} 已连接。', { name: item.name }));
+        setStatusMessage(t('{name} 已连接。', { name: t(item.name) }));
       } else {
         setStatusMessage('');
       }
@@ -163,11 +171,11 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
     setBusyId(item.id);
     setBusyAction('disconnect');
     setError('');
-    setStatusMessage(t('正在断开 {name}…', { name: item.name }));
+    setStatusMessage(t('正在断开 {name}…', { name: t(item.name) }));
     try {
       await api(`/connectors/${item.id}`, connectorView, { method: 'DELETE' });
       await reload();
-      setStatusMessage(t('已断开 {name}。', { name: item.name }));
+      setStatusMessage(t('已断开 {name}。', { name: t(item.name) }));
     } catch (cause) {
       setError(errorMessage(cause));
       setStatusMessage('');
@@ -201,11 +209,11 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
     setBusyId(item.id);
     setBusyAction('check');
     setError('');
-    setStatusMessage(t('正在检测 {name} 连接…', { name: item.name }));
+    setStatusMessage(t('正在检测 {name} 连接…', { name: t(item.name) }));
     try {
       await api(`/connectors/${item.id}/check`, connectorView, { method: 'POST' });
       await reload();
-      setStatusMessage(t('{name} 连接正常。', { name: item.name }));
+      setStatusMessage(t('{name} 连接正常。', { name: t(item.name) }));
     } catch (cause) {
       setError(errorMessage(cause));
       setStatusMessage('');
@@ -252,7 +260,7 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
           <div className="connectors-detail-title">
             <span className="connector-icon-box"><ConnectorIcon icon={selected.icon} /></span>
             <div>
-              <h3>{selected.name}</h3>
+              <h3>{t(selected.name)}</h3>
               <p className="muted">{t(selected.description)}</p>
             </div>
           </div>
@@ -399,7 +407,7 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
                     <div className="connector-list-info">
                       <span className="connector-icon-box small"><ConnectorIcon icon={item.icon} /></span>
                       <div className="connector-list-text">
-                        <span className="connector-list-name">{item.name}</span>
+                        <span className="connector-list-name">{t(item.name)}</span>
                         <span className="muted connector-list-sub">
                           {item.connection.status !== 'disconnected'
                             ? item.connection.status === 'error'
@@ -446,7 +454,7 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
                   <div className="connector-list-info">
                     <span className="connector-icon-box small"><ConnectorIcon icon={item.icon} /></span>
                     <div className="connector-list-text">
-                      <span className="connector-list-name">{item.name}</span>
+                      <span className="connector-list-name">{t(item.name)}</span>
                       <span className="muted connector-list-sub">
                         {item.connection.status !== 'disconnected'
                           ? item.connection.status === 'error'

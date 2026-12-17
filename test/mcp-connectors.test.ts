@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { replayPolicy } from '../apps/server/agent/execution-policy.ts';
+import { hasSideEffect, replayPolicy } from '../apps/server/agent/execution-policy.ts';
 import { ConnectorManager } from '../apps/server/connectors/manager.ts';
 import { Store } from '../apps/server/storage/store.ts';
 
@@ -25,6 +25,16 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
   assert.deepEqual(gmailTools.map((tool) => tool.name).sort(), ['get_message', 'get_thread', 'search_messages']);
   const calendarTools = await connectors.listMcpTools('calendar');
   assert.deepEqual(calendarTools.map((tool) => tool.name).sort(), ['list_calendars', 'list_events']);
+  const feishuTools = await connectors.listMcpTools('feishu');
+  assert.deepEqual(feishuTools.map((tool) => tool.name).sort(), [
+    'get_document',
+    'list_chats',
+    'list_messages',
+    'list_wiki_nodes',
+    'list_wiki_spaces',
+    'search_documents',
+    'send_message',
+  ]);
 
   for (const name of [
     'github__list_repositories',
@@ -34,10 +44,21 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
     'gmail__get_thread',
     'calendar__list_calendars',
     'calendar__list_events',
+    'feishu__search_documents',
+    'feishu__get_document',
+    'feishu__list_wiki_spaces',
+    'feishu__list_wiki_nodes',
+    'feishu__list_chats',
+    'feishu__list_messages',
   ]) {
     assert.equal(replayPolicy(name), 'safe');
+    assert.equal(hasSideEffect(name), false);
     assert.ok(connectors.toolBinding(name));
   }
+  assert.equal(replayPolicy('feishu__send_message'), 'unsafe');
+  assert.equal(hasSideEffect('feishu__send_message'), true);
+  assert.equal(connectors.toolBinding('feishu__send_message')?.mode, 'write');
+  assert.equal(connectors.toolBinding('feishu__send_message')?.childAllowed, false);
   assert.equal(replayPolicy('github_read'), 'unsafe');
   assert.equal(replayPolicy('unlisted__write_tool'), 'unsafe');
 
@@ -45,6 +66,7 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
   assert.deepEqual(views.map((item) => ({ id: item.id, category: item.category, featured: item.featured })), [
     { id: 'gmail', category: 'productivity', featured: true },
     { id: 'calendar', category: 'productivity', featured: true },
+    { id: 'feishu', category: 'communication', featured: true },
     { id: 'github', category: 'developer', featured: true },
   ]);
 });

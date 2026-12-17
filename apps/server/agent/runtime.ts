@@ -22,6 +22,7 @@ import { HttpError, required } from '../errors.ts';
 import { deletePiHistory } from '../storage/pi-history.ts';
 import type { Store, StoredAttempt, StoredInput, StoredRun } from '../storage/store.ts';
 import { approvalKey, approvalSignal, haloTools } from './tools.ts';
+import { catalogWriteToolNames } from '../connectors/catalog.ts';
 import { ConnectorManager } from '../connectors/manager.ts';
 import { dispatchMail } from '../connectors/google/gmail-send.ts';
 import { hasSideEffect, replayPolicy, transientFailure } from './execution-policy.ts';
@@ -139,6 +140,7 @@ export class AgentRuntime {
   }, connectors = new ConnectorManager(store, config.dataDir, {
     github: config.github,
     google: config.google,
+    feishu: config.feishu,
     origin: config.origin ?? `http://${config.host}:${config.port}`,
     mailEnabled: !!config.google && !config.demo,
   })) {
@@ -627,7 +629,7 @@ export class AgentRuntime {
     try { entries = memoryEntries(workspace.memory, 'MEMORY.md', workspace.version); }
     catch { workspace.warnings.push('MEMORY.md: duplicate or invalid entry metadata; repair the file before editing.'); }
     const available = this.#registry.snapshot().tools().map(({ tool }) => tool);
-    const restrictedTools = new Set<string>([...MEMORY_TOOL_NAMES, 'propose_email']);
+    const restrictedTools = new Set<string>([...MEMORY_TOOL_NAMES, 'propose_email', ...catalogWriteToolNames()]);
     const tools = child ? available.filter((tool) => childToolNames.has(tool.name)) : { remove: available.filter((tool) =>
       !privateTask && restrictedTools.has(tool.name)) };
     const taskContext = {

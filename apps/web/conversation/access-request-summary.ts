@@ -2,6 +2,13 @@ import { z } from 'zod';
 import {
   calendarListCalendarsArgs,
   calendarListEventsArgs,
+  feishuGetDocumentArgs,
+  feishuListChatsArgs,
+  feishuListMessagesArgs,
+  feishuListWikiNodesArgs,
+  feishuListWikiSpacesArgs,
+  feishuSearchDocumentsArgs,
+  feishuSendMessageArgs,
   githubListIssuesArgs,
   githubListRepositoriesArgs,
   gmailGetMessageArgs,
@@ -13,6 +20,7 @@ import { pdfAccessScope, sandboxAccessScope } from '../../../packages/contracts/
 import { t } from '../i18n/index.ts';
 
 const webScope = z.object({ query: z.string().optional(), url: z.string().optional() });
+export const writeConnectorTools = new Set(['feishu__send_message']);
 const mailMetadata = z.object({ id: z.string(), subject: z.string().default(''), from: z.string().default('') });
 const mailResult = z.discriminatedUnion('resource', [
   z.object({ resource: z.literal('search'), items: mailMetadata.array() }),
@@ -89,6 +97,36 @@ export function accessRequestSummary(item: Pick<AccessRequest, 'tool' | 'scope'>
     case 'calendar__list_events': {
       const parsed = calendarListEventsArgs.safeParse(scope);
       return parsed.success ? t('日历：{id}', { id: parsed.data.calendarId }) : fallback;
+    }
+    case 'feishu__search_documents': {
+      const parsed = feishuSearchDocumentsArgs.safeParse(scope);
+      return parsed.success ? t('搜索飞书文档：{query}', { query: parsed.data.query }) : fallback;
+    }
+    case 'feishu__get_document': {
+      const parsed = feishuGetDocumentArgs.safeParse(scope);
+      return parsed.success ? t('读取飞书文档：{id}', { id: parsed.data.documentId }) : fallback;
+    }
+    case 'feishu__list_wiki_spaces': {
+      const parsed = feishuListWikiSpacesArgs.safeParse(scope);
+      return parsed.success ? t('查看飞书知识库列表') : fallback;
+    }
+    case 'feishu__list_wiki_nodes': {
+      const parsed = feishuListWikiNodesArgs.safeParse(scope);
+      return parsed.success ? t('查看飞书知识库节点：{spaceId}', { spaceId: parsed.data.spaceId }) : fallback;
+    }
+    case 'feishu__list_chats': {
+      const parsed = feishuListChatsArgs.safeParse(scope);
+      return parsed.success ? t('查看飞书会话列表') : fallback;
+    }
+    case 'feishu__list_messages': {
+      const parsed = feishuListMessagesArgs.safeParse(scope);
+      return parsed.success ? t('读取飞书会话消息：{chatId}', { chatId: parsed.data.chatId }) : fallback;
+    }
+    case 'feishu__send_message': {
+      const parsed = feishuSendMessageArgs.safeParse(scope);
+      if (!parsed.success) return fallback;
+      const preview = parsed.data.text.slice(0, 60) + (parsed.data.text.length > 60 ? '…' : '');
+      return t('发送飞书消息至 {target}：{preview}', { target: parsed.data.receiveId, preview });
     }
     case 'search_web':
     case 'read_source': {

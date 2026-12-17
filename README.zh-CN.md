@@ -15,7 +15,7 @@ Halo 是一款基于 [Pi Durable](https://github.com/earendil-works/pi/tree/main
 | 理解一份文件 | PDF、Word、文本、代码及图片附件；支持 PDF 图表和扫描页分析，取决于模型能力 |
 | 处理本地工作 | 读取、编辑和写入文件，执行 shell 命令，查看工具调用及执行结果 |
 | 同时推进独立工作 | 前台或后台子代理，隔离上下文，汇总调研和附件分析结果 |
-| 整理已有信息 | 读取授权范围内的 GitHub 仓库与 Issue、Gmail 邮件及会话、Google 日历与日程；可选在已授权浏览器中显式审批后起草并发送纯文本 Gmail 邮件 |
+| 整理已有信息 | 读取授权范围内的 GitHub 仓库与 Issue、Gmail 邮件及会话、Google 日历与日程，以及飞书云文档、知识库与聊天消息；支持经显式审批后发送纯文本 Gmail 邮件或飞书消息 |
 | 定期获得更新 | 按时区设置每日或每周计划，立即试跑、暂停或编辑，在站内收件箱接收交付 |
 | 下次继续协作 | 持久化对话、审批和任务状态，以及可编辑的人格与长期记忆 |
 
@@ -86,7 +86,7 @@ Halo 可将独立工作交给子代理。前台子代理的结果会用于当前
 
 ### 读取审批
 
-在“设置 → 权限中心”中，为公开搜索、GitHub、Gmail 和 Google Calendar 分别选择“允许”“每次询问”或“禁止”。默认允许公开搜索，三项私有服务读取默认每次询问。
+在“设置 → 权限中心”中，为公开搜索、GitHub、Gmail、Google Calendar 和飞书分别选择“允许”“每次询问”或“禁止”。默认允许公开搜索，私有服务读取默认每次询问；飞书发送消息等外部写入工具仅允许在用户发起的主对话中使用，且即使读取权限设为“允许”，写入操作仍始终按次要求人工审批。
 
 待审批时，打开右侧助理面板的“审批”页签，或点击聊天中的“查看审批”；窄屏可用右上角面板按钮打开。核对范围后选择“允许读取 / 拒绝”。本次批准仅适用于该次读取，处理状态会保留；“动态”页签展示执行计划和会话动态。
 
@@ -161,6 +161,17 @@ GitHub App 的回调地址必须与 `HALO_ORIGIN` 对应。修改访问域名时
 
 读取结果会发送给当前模型服务。两项服务都断开后可更换 Google 账号。Testing 模式下刷新令牌通常七天过期；对外发布前核对 [OAuth 令牌有效期](https://developers.google.com/identity/protocols/oauth2#expiration)和 [Gmail 权限验证要求](https://developers.google.com/workspace/gmail/api/auth/scopes)。
 
+### 飞书（国内版 `open.feishu.cn`）
+
+通过 OAuth 2.0（PKCE）连接飞书国内版（`open.feishu.cn`）账号，支持搜索与分页读取云文档、浏览知识库空间和节点、列出会话与读取聊天记录，以及经人工逐次审批后发送文本消息。
+
+1. 在[飞书开放平台](https://open.feishu.cn/app)（`open.feishu.cn`）创建企业自建应用。
+2. 在**安全设置 → 重定向 URL**中添加 `HALO_ORIGIN` 加 `/api/connectors/feishu/oauth/callback`（本地开发默认为 `http://127.0.0.1:8788/api/connectors/feishu/oauth/callback`）。
+3. 为应用开通以下用户身份权限并发布版本：`offline_access`、`contact:user.base:readonly`、`drive:drive:readonly`、`docx:document:readonly`、`wiki:wiki:readonly`、`im:chat:readonly`、`im:message:readonly`、`im:message.p2p_msg:get_as_user`、`im:message.group_msg:get_as_user`、`im:message`、`im:message.send_as_user`。
+4. 在 `.env` 设置 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`，重启 Halo 后在“设置 → 第三方连接”中连接飞书。
+
+飞书的 `refresh_token` 为一次性刷新令牌，服务端会在刷新时串行去重并立即轮换保存新凭据。读取结果会发送给当前模型服务；发送飞书消息仅限用户发起的主对话，并始终需要逐次审批。
+
 ## 人格与长期记忆
 
 首次启动会在 `~/.halo/workspace/` 创建以下文件，已有文件会保留。可在“设置 → 人格与记忆”中编辑，关闭设置时自动保存，下一项适用任务生效。
@@ -193,6 +204,7 @@ GitHub App 的回调地址必须与 `HALO_ORIGIN` 对应。修改访问域名时
 | `HALO_DOMAIN` | Compose 中的访问域名，默认 `halo.localhost` |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | 可选，使用自己的 GitHub App 时成对设置 |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | 连接 Google 服务所需的 Web OAuth 客户端凭据 |
+| `FEISHU_APP_ID` / `FEISHU_APP_SECRET` | 连接飞书国内版（`open.feishu.cn`）所需的 OAuth 应用凭据 |
 
 Compose 会显式传入其中部分变量，完整配置以 [compose.yaml](compose.yaml) 为准。客户端密钥只保存在服务端，不要提交到 Git。
 
@@ -220,7 +232,7 @@ Manual 下，工作区内的离线操作直接进 SRT。Manual 清单中的现�
 - **本地工具沙箱。** Pi Durable 的 `read`、`write`、`edit` 和 `bash` 在 Anthropic SRT 中运行，Docker 部署同样使用 SRT。工具的工作目录为 `~/.halo/workspace/`。出站网络默认关闭，访问范围由部署策略决定。沙箱限制对 Halo 数据目录、`SOUL.md` 和 `MEMORY.md` 的访问。SRT 启动自检失败时，本地工具停用。macOS 原生部署使用 Seatbelt，需要 `ripgrep`。Linux 需要 `bubblewrap`、`socat` 和 `ripgrep`，服务镜像已包含这些依赖。Docker 宿主机需允许 bubblewrap 在服务容器内创建命名空间。
 - **数据边界**：自托管保留应用状态，云端模型仍会收到对话及任务使用的资料。连接凭据加密不等于数据库、附件或整个工作目录加密。
 - **恢复边界**：对话、审批和任务状态会持久化。恢复时复用已完成操作的回执；文件写入或命令执行结果不确定时，停止自动重放，需要核实后手动发起任务。
-- **能力范围**：GitHub 和 Google Calendar 连接目前只读；Gmail 支持可选的纯文本发信，但每封草稿均需在已授权浏览器中经用户显式审批后才能发送。搜索、图片理解和 PDF 视觉分析受模型能力约束。子代理有独立的工具限制，定时任务不能修改长期记忆。
+- **能力范围**：GitHub 和 Google Calendar 连接目前只读；Gmail 支持可选的纯文本发信，每封草稿均需在已授权浏览器中经用户显式审批后发送；飞书支持云文档、知识库与消息读取，以及主对话内经逐次审批的文本消息发送。搜索、图片理解和 PDF 视觉分析受模型能力约束。子代理有独立的工具限制，定时任务不能修改长期记忆。
 
 ## 部署与备份
 
@@ -273,7 +285,7 @@ Halo 使用 Pi Durable、Pi AI、Pi Schema 和 Chord，具体依赖版本以 [pa
 | --- | --- |
 | `apps/server/agent/` | Agent 执行、工具、子代理和工作目录记忆 |
 | `apps/server/models/` | 模型提供商、认证、目录及能力适配 |
-| `apps/server/connectors/` | GitHub、Google 授权与读取，共用凭据加密 |
+| `apps/server/connectors/` | GitHub、Google、飞书授权与 MCP 服务，共用凭据加密 |
 | `apps/server/storage/`、`apps/server/attachments/` | 持久化、备份和附件处理 |
 | `apps/web/app/`、`apps/web/conversation/` | 工作台布局、对话和会话组件 |
 | `apps/web/pages/`、`apps/web/settings/` | 任务、收件箱、定时任务和设置 |

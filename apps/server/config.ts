@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { z } from 'zod';
+import { feishuCallbackPath, feishuOAuthConfig } from './connectors/auth/feishu-oauth.ts';
 import { githubCallbackPath, githubOAuthConfig } from './connectors/auth/github-oauth.ts';
 import { googleCallbackPath, googleOAuthConfig } from './connectors/auth/google-oauth.ts';
 
@@ -19,6 +20,8 @@ const schema = z.object({
   GOOGLE_CLIENT_SECRET: z.string().trim().transform((value) => value || undefined).optional(),
   GITHUB_CLIENT_ID: z.string().trim().transform((value) => value || undefined).optional(),
   GITHUB_CLIENT_SECRET: z.string().trim().transform((value) => value || undefined).optional(),
+  FEISHU_APP_ID: z.string().trim().transform((value) => value || undefined).optional(),
+  FEISHU_APP_SECRET: z.string().trim().transform((value) => value || undefined).optional(),
 });
 export type Config = ReturnType<typeof readConfig>;
 
@@ -32,6 +35,10 @@ export function readConfig(env: NodeJS.ProcessEnv) {
     clientId: value.GOOGLE_CLIENT_ID, clientSecret: value.GOOGLE_CLIENT_SECRET,
     callbackUrl: `${value.HALO_ORIGIN ?? `http://${value.HALO_HOST}:${value.HALO_PORT}`}${googleCallbackPath}`,
   }) : undefined;
+  const feishu = value.FEISHU_APP_ID || value.FEISHU_APP_SECRET ? feishuOAuthConfig.parse({
+    appId: value.FEISHU_APP_ID, appSecret: value.FEISHU_APP_SECRET,
+    callbackUrl: `${value.HALO_ORIGIN ?? `http://${value.HALO_HOST}:${value.HALO_PORT}`}${feishuCallbackPath}`,
+  }) : undefined;
   const sandboxFile = value.HALO_SANDBOX_CONFIG ? resolve(value.HALO_SANDBOX_CONFIG) : undefined;
   const workspaceDir = value.HALO_WORKSPACE_DIR ? resolve(value.HALO_WORKSPACE_DIR) : undefined;
   const common = {
@@ -39,6 +46,7 @@ export function readConfig(env: NodeJS.ProcessEnv) {
     ...(workspaceDir ? { workspaceDir } : {}),
     ...(google ? { google } : {}),
     ...(github ? { github } : {}),
+    ...(feishu ? { feishu } : {}),
     dataDir: resolve(value.HALO_DATA_DIR),
     host: value.HALO_HOST,
     port: value.HALO_PORT,
