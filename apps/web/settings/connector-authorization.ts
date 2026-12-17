@@ -32,6 +32,12 @@ export const slackAuthorizationMessages: Record<string, string> = {
   failed: 'Slack 授权失败，请重新连接。',
 };
 
+export const feishuAuthorizationMessages: Record<string, string> = {
+  denied: '飞书授权已取消。',
+  expired: '飞书授权已过期或校验失败，请重新连接。',
+  failed: '飞书授权失败，请重新连接。',
+};
+
 export const googleAuthorizationChannel = (state: string) => `halo.google.oauth.${state}`;
 
 export async function authorizeConnector(

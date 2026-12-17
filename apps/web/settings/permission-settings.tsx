@@ -19,6 +19,7 @@ const builtInGroupLabels: Record<string, string> = {
   sheets: 'Google Sheets 读取',
   figma: 'Figma 读取（写入始终询问）',
   slack: 'Slack 读取',
+  feishu: '飞书读取（写入始终需审批）',
 };
 
 export function PermissionSettings({ ref, requests, refresh, onUnsavedChange }: {

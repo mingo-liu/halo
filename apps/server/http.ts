@@ -18,6 +18,7 @@ import { parseFiles } from './attachments/attachments.ts';
 import { registerModelRoutes } from './models/routes.ts';
 import { registerConnectorRoutes } from './connectors/routes.ts';
 import { ConnectorManager } from './connectors/manager.ts';
+import { feishuCallbackPath } from './connectors/auth/feishu-oauth.ts';
 import { googleCallbackPath } from './connectors/auth/google-oauth.ts';
 import { mailDecision, mailDraft, mailEdit } from '../../packages/contracts/mail.ts';
 import { recoverWorkspace } from './storage/data-files.ts';
@@ -59,6 +60,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
         google: config.google,
         figma: config.figma,
         slack: config.slack,
+        feishu: config.feishu,
         origin: config.origin ?? `http://${config.host}:${config.port}`,
         mailEnabled: !!config.google && !config.demo,
       });
@@ -127,7 +129,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     if (!path?.startsWith('/api/')) return;
     reply.header('cache-control', 'no-store');
     if (maintenance) throw new HttpError(503, '正在导出或重置工作台，请稍后重试。');
-    if ([githubCallbackPath, githubRegistrationPath, githubInstalledPath, googleCallbackPath, figmaCallbackPath, slackCallbackPath].includes(path)) mutations.add(request.id);
+    if ([githubCallbackPath, githubRegistrationPath, githubInstalledPath, googleCallbackPath, figmaCallbackPath, slackCallbackPath, feishuCallbackPath].includes(path)) mutations.add(request.id);
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       const expectedOrigin = config.origin ?? `${request.protocol}://${request.host}`;
       const origin = request.headers.origin;

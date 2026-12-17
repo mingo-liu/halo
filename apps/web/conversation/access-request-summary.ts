@@ -11,6 +11,13 @@ import {
   driveGetFileArgs,
   driveListFilesArgs,
   driveUpdateFileMetadataArgs,
+  feishuGetDocumentArgs,
+  feishuListChatsArgs,
+  feishuListMessagesArgs,
+  feishuListWikiNodesArgs,
+  feishuListWikiSpacesArgs,
+  feishuSearchDocumentsArgs,
+  feishuSendMessageArgs,
   figmaExportNodeImageArgs,
   figmaGetFileSummaryArgs,
   figmaGetNodeArgs,
@@ -241,6 +248,36 @@ export function accessRequestSummary(item: Pick<AccessRequest, 'tool' | 'scope'>
       return parsed.data.threadTs
         ? t('向频道 {channelId} 线索回复：{text}', { channelId: parsed.data.channelId, text: clipped })
         : t('向频道 {channelId} 发送消息：{text}', { channelId: parsed.data.channelId, text: clipped });
+    }
+    case 'feishu__search_documents': {
+      const parsed = feishuSearchDocumentsArgs.safeParse(scope);
+      return parsed.success ? t('搜索飞书文档：{query}', { query: parsed.data.query }) : fallback;
+    }
+    case 'feishu__get_document': {
+      const parsed = feishuGetDocumentArgs.safeParse(scope);
+      return parsed.success ? t('读取飞书文档：{id}', { id: parsed.data.documentId }) : fallback;
+    }
+    case 'feishu__list_wiki_spaces': {
+      const parsed = feishuListWikiSpacesArgs.safeParse(scope);
+      return parsed.success ? t('查看飞书知识库列表') : fallback;
+    }
+    case 'feishu__list_wiki_nodes': {
+      const parsed = feishuListWikiNodesArgs.safeParse(scope);
+      return parsed.success ? t('查看飞书知识库节点：{spaceId}', { spaceId: parsed.data.spaceId }) : fallback;
+    }
+    case 'feishu__list_chats': {
+      const parsed = feishuListChatsArgs.safeParse(scope);
+      return parsed.success ? t('查看飞书会话列表') : fallback;
+    }
+    case 'feishu__list_messages': {
+      const parsed = feishuListMessagesArgs.safeParse(scope);
+      return parsed.success ? t('读取飞书会话消息：{chatId}', { chatId: parsed.data.chatId }) : fallback;
+    }
+    case 'feishu__send_message': {
+      const parsed = feishuSendMessageArgs.safeParse(scope);
+      if (!parsed.success) return fallback;
+      const preview = parsed.data.text.slice(0, 60) + (parsed.data.text.length > 60 ? '…' : '');
+      return t('发送飞书消息至 {target}：{preview}', { target: parsed.data.receiveId, preview });
     }
     case 'search_web':
     case 'read_source': {

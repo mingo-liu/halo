@@ -14,6 +14,8 @@ services:
       FIGMA_CLIENT_SECRET: ${FIGMA_CLIENT_SECRET:-}
       SLACK_CLIENT_ID: ${SLACK_CLIENT_ID:-}
       SLACK_CLIENT_SECRET: ${SLACK_CLIENT_SECRET:-}
+      FEISHU_APP_ID: ${FEISHU_APP_ID:-}
+      FEISHU_APP_SECRET: ${FEISHU_APP_SECRET:-}
     volumes:
       - halo-data:/data
       - halo-workspace:/home/node/.halo/workspace

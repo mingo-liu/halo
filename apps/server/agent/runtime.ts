@@ -141,6 +141,7 @@ export class AgentRuntime {
     google: config.google,
     figma: config.figma,
     slack: config.slack,
+    feishu: config.feishu,
     origin: config.origin ?? `http://${config.host}:${config.port}`,
     mailEnabled: !!config.google && !config.demo,
   })) {

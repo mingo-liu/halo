@@ -3,7 +3,7 @@ import { gmailPermission, googleAuthorizationOutcome, googleOAuthState, googleSe
 
 export const connectorId = z.string().regex(/^[a-z][a-zA-Z0-9-]{0,47}$/);
 export const connectorCategory = z.enum(['productivity', 'communication', 'developer', 'design']);
-export const connectorIcon = z.enum(['github', 'gmail', 'calendar', 'drive', 'docs', 'sheets', 'figma', 'slack']);
+export const connectorIcon = z.enum(['github', 'gmail', 'calendar', 'drive', 'docs', 'sheets', 'figma', 'slack', 'feishu']);
 export type ConnectorCategory = z.infer<typeof connectorCategory>;
 export type ConnectorIcon = z.infer<typeof connectorIcon>;
 
@@ -71,6 +71,9 @@ const allowedAuthorizeUrl = z.url().refine((value) => {
   if (url.origin === 'https://accounts.google.com') {
     return url.pathname === '/o/oauth2/v2/auth';
   }
+  if (url.origin === 'https://accounts.feishu.cn') {
+    return url.pathname === '/open-apis/authen/v1/authorize';
+  }
   if (url.origin === 'https://slack.com') {
     return url.pathname === '/oauth/v2/authorize';
   }
@@ -134,6 +137,52 @@ export const calendarListEventsArgs = z.object({
   timezone: ianaTimezone,
   pageToken,
 }).strict().refine((value) => Date.parse(value.timeMax) > Date.parse(value.timeMin), '结束时间必须晚于开始时间。');
+
+const feishuId = z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/, '飞书资源 ID 格式无效。');
+const feishuOptionalId = z.string().trim().max(200).refine((value) => value === '' || /^[A-Za-z0-9_-]+$/.test(value), '飞书资源 ID 格式无效。').default('');
+const feishuOptionalTimestamp = z.string().trim().max(32).refine((value) => value === '' || /^\d{1,16}$/.test(value), '时间戳格式无效。').default('');
+
+export const feishuSearchDocumentsArgs = z.object({
+  query: z.string().trim().min(1).max(500),
+  count: z.number().int().min(1).max(20).default(10),
+  offset: z.number().int().min(0).max(10_000).default(0),
+}).strict();
+
+export const feishuGetDocumentArgs = z.object({
+  documentId: feishuId,
+  offset: z.number().int().min(0).max(5_000_000).default(0),
+}).strict();
+
+export const feishuListWikiSpacesArgs = z.object({
+  pageToken,
+  pageSize: z.number().int().min(1).max(50).default(20),
+}).strict();
+
+export const feishuListWikiNodesArgs = z.object({
+  spaceId: feishuId,
+  parentNodeToken: feishuOptionalId,
+  pageToken,
+  pageSize: z.number().int().min(1).max(50).default(20),
+}).strict();
+
+export const feishuListChatsArgs = z.object({
+  pageToken,
+  pageSize: z.number().int().min(1).max(50).default(20),
+}).strict();
+
+export const feishuListMessagesArgs = z.object({
+  chatId: feishuId,
+  startTime: feishuOptionalTimestamp,
+  endTime: feishuOptionalTimestamp,
+  pageToken,
+  pageSize: z.number().int().min(1).max(50).default(20),
+}).strict();
+
+export const feishuSendMessageArgs = z.object({
+  receiveId: feishuId,
+  receiveIdType: z.enum(['chat_id', 'open_id']),
+  text: z.string().trim().min(1).max(4000),
+}).strict();
 
 const slackChannelId = z.string().regex(/^[A-Za-z0-9_-]+$/).max(64);
 const slackTimestamp = z.string().regex(/^\d+(?:\.\d+)?$/).max(40);
@@ -309,6 +358,7 @@ export const CONNECTOR_WRITE_TOOL_NAMES = new Set<string>([
   'sheets__append_rows',
   'figma__post_comment',
   'slack__send_message',
+  'feishu__send_message',
 ]);
 
 export function isConnectorWriteTool(tool: string): boolean {

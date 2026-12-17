@@ -44,6 +44,16 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
     'search_messages',
     'send_message',
   ]);
+  const feishuTools = await connectors.listMcpTools('feishu');
+  assert.deepEqual(feishuTools.map((tool) => tool.name).sort(), [
+    'get_document',
+    'list_chats',
+    'list_messages',
+    'list_wiki_nodes',
+    'list_wiki_spaces',
+    'search_documents',
+    'send_message',
+  ]);
 
   for (const name of [
     'github__list_repositories',
@@ -66,6 +76,12 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
     'slack__get_channel_history',
     'slack__get_thread_replies',
     'slack__search_messages',
+    'feishu__search_documents',
+    'feishu__get_document',
+    'feishu__list_wiki_spaces',
+    'feishu__list_wiki_nodes',
+    'feishu__list_chats',
+    'feishu__list_messages',
   ]) {
     assert.equal(replayPolicy(name), 'safe');
     assert.equal(hasSideEffect(name), false);
@@ -83,6 +99,7 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
     'sheets__append_rows',
     'figma__post_comment',
     'slack__send_message',
+    'feishu__send_message',
   ]) {
     assert.equal(replayPolicy(name), 'unsafe');
     assert.equal(hasSideEffect(name), true);
@@ -103,6 +120,7 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
     { id: 'sheets', category: 'productivity', featured: true },
     { id: 'github', category: 'developer', featured: true },
     { id: 'slack', category: 'communication', featured: true },
+    { id: 'feishu', category: 'communication', featured: true },
     { id: 'figma', category: 'design', featured: true },
   ]);
 });

@@ -54,6 +54,16 @@ test('repository, calendar and web summaries identify the requested resource', (
   assert.equal(accessRequestSummary({ tool: 'figma__post_comment', scope: '{"fileKey":"Abc123","message":"Looks good"}' }), '发布 Figma 评论（Abc123）：Looks good');
   assert.equal(accessRequestSummary({ tool: 'figma__post_comment', scope: '{"fileKey":"Abc123","nodeId":"1:2","message":"Check spacing"}' }), '在 Figma 节点评论（Abc123 · 1:2）：Check spacing');
   assert.equal(accessRequestSummary({ tool: 'figma__post_comment', scope: '{"fileKey":"Abc123","commentId":"c99","message":"Done"}' }), '回复 Figma 评论（Abc123）：Done');
+  assert.equal(accessRequestSummary({ tool: 'feishu__search_documents', scope: '{"query":"Q4 规划"}' }), '搜索飞书文档：Q4 规划');
+  assert.equal(accessRequestSummary({ tool: 'feishu__get_document', scope: '{"documentId":"doxcn123"}' }), '读取飞书文档：doxcn123');
+  assert.equal(accessRequestSummary({ tool: 'feishu__list_wiki_spaces', scope: '{}' }), '查看飞书知识库列表');
+  assert.equal(accessRequestSummary({ tool: 'feishu__list_wiki_nodes', scope: '{"spaceId":"7001"}' }), '查看飞书知识库节点：7001');
+  assert.equal(accessRequestSummary({ tool: 'feishu__list_chats', scope: '{}' }), '查看飞书会话列表');
+  assert.equal(accessRequestSummary({ tool: 'feishu__list_messages', scope: '{"chatId":"oc_123"}' }), '读取飞书会话消息：oc_123');
+  assert.equal(
+    accessRequestSummary({ tool: 'feishu__send_message', scope: JSON.stringify({ receiveId: 'oc_123', receiveIdType: 'chat_id', text: '项目进度已更新' }) }),
+    '发送飞书消息至 oc_123：项目进度已更新',
+  );
 });
 
 test('unrecognized stored scopes point to the original details instead of guessing', () => {
@@ -97,8 +107,10 @@ test('Google Drive, Docs, and Sheets summaries and write-tool detection work acc
   assert.equal(isConnectorWriteTool('sheets__update_range'), true);
   assert.equal(isConnectorWriteTool('figma__post_comment'), true);
   assert.equal(isConnectorWriteTool('slack__send_message'), true);
+  assert.equal(isConnectorWriteTool('feishu__send_message'), true);
   assert.equal(isConnectorWriteTool('drive__list_files'), false);
   assert.equal(isConnectorWriteTool('docs__get_document'), false);
   assert.equal(isConnectorWriteTool('sheets__read_range'), false);
   assert.equal(isConnectorWriteTool('figma__get_file_summary'), false);
+  assert.equal(isConnectorWriteTool('feishu__search_documents'), false);
 });
