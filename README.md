@@ -16,7 +16,7 @@ Halo is a personal AI assistant built on [Pi Durable](https://github.com/earendi
 | Work with local files and commands | Read, edit, and write files, run shell commands, and inspect tool calls and their results |
 | Advance independent tasks at the same time | Delegate research and attachment analysis to foreground or background subagents with isolated context, then combine their results |
 | Organize information from your services | Read authorized GitHub repositories and issues, Gmail messages and threads, Google calendars and events, Google Drive, Docs, and Sheets, Figma files, nodes, comments, and rendered node images, Slack channels, history, threads, and message search, and Feishu cloud docs, wikis, and chat messages; optionally draft and send plain-text Gmail messages or execute Drive/Docs/Sheets/Figma/Slack/Feishu write actions after explicit per-call approval |
-| Receive regular updates | Daily or weekly schedules with explicit time zones, immediate trial runs, pausing and editing, and delivery to the built-in inbox |
+| Receive regular updates | One-time, daily, weekly, and monthly schedules using local time, immediate trial runs, pausing and editing, and delivery to the built-in inbox |
 | Continue working later | Persistent conversations, approvals, and task state, plus editable personality and long-term memory |
 
 ## Quick start
@@ -70,7 +70,7 @@ For Docker deployment, backups, and recovery, see the [deployment and backup gui
 
 ## Getting started
 
-The left navigation contains conversations, tasks, the inbox, schedules, and settings. Use conversations to give instructions, the tasks page to inspect execution records, and the inbox to review results and pending approvals. For long tasks, the task details show the latest messages. Once the task ends, choose **Load earlier messages** to review older steps.
+The left navigation contains conversations, tasks, the inbox, reminders and schedules, and settings. Use conversations to give instructions, the tasks page to inspect execution records, and the inbox to review results and pending approvals. For long tasks, the task details show the latest messages. Once the task ends, choose **Load earlier messages** to review older steps.
 
 ### Research and background tasks
 
@@ -82,7 +82,13 @@ Halo can delegate independent work to subagents. Foreground subagent results con
 
 ### Scheduled delivery
 
-Create a schedule under **Schedules** and enter the task instructions, daily or weekly frequency, execution time, and an IANA time zone such as `Asia/Singapore`. Use **Run now** first to check the sources, permissions, and results before leaving the schedule enabled. Results are delivered to **Halo's built-in inbox**. Retrying a failed or cancelled scheduled task or trial keeps its scheduled context and delivers the new result to the inbox. The retry has no access to long-term memory or email drafting tools.
+Ask in chat to “remind me to call John in 30 minutes” or “summarize my email every weekday at 9 am”. **Reminders and schedules** also supports editing, pausing, cancelling, previewing upcoming dates and viewing dispatch history. New plans automatically use the browser’s time zone. Existing plans retain their original schedule. Weekdays include holidays. Missing monthly dates and nonexistent local times are skipped. A repeated local time runs once.
+
+Reminders go directly to the inbox without model calls at delivery. Snoozing a notification leaves its recurring plan unchanged. Agent tasks use a model and may incur charges. Activate recurring agent plans proposed in chat on the schedules page. Try **Run now** to check source permissions. Cancelling a plan stops future dispatches only.
+
+Keep Halo running. After downtime, one-time reminders arrive late. One-time agent tasks over 24 hours late are reported as missed. Recurring schedules catch up at most once within the last 24 hours. To receive generic inbox alerts while the page is closed, enable **Settings → General → Device notifications** on each trusted device with Web Push support over HTTPS or localhost. Push requires outbound access to the browser's push service. The inbox remains available if delivery fails. Push subscriptions and signing keys are stored in the database, so protect backups.
+
+Retrying a failed or cancelled scheduled task or trial keeps its scheduled context and delivers the new result to the inbox. The retry has no access to long-term memory or email drafting tools.
 
 ### Read approvals
 

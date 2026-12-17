@@ -28,6 +28,7 @@ import { hasSideEffect, replayPolicy, transientFailure } from './execution-polic
 import { SrtExecutionEnv } from './srt-execution-env.ts';
 import { defaultSandboxSettings, SandboxPolicy } from './sandbox-policy.ts';
 import { initializeWorkspace, isPrivateConversationRun, loadWorkspaceContext, MEMORY_TOOL_NAMES, MemoryMutationService, memoryEntries, WorkspaceMemory, workspaceDirectory } from './workspace-memory.ts';
+import { planTools } from './schedule-tools.ts';
 import { MemoryDistiller } from './memory-distiller.ts';
 
 const context = BACKGROUND_CONTEXT;
@@ -109,6 +110,7 @@ export class AgentRuntime {
   readonly #runListeners = new Map<string, Set<() => void>>();
   #nextExtractionCheck = 0;
   #nextConsolidationCheck = 0;
+  #nextScheduleCheck = 0;
   #timer: ReturnType<typeof setInterval> | undefined;
   #cycle: Promise<void> | undefined;
   #mailCycle: Promise<void> | undefined;
@@ -381,7 +383,11 @@ export class AgentRuntime {
   async #pump(): Promise<void> {
     await this.#cleanDeletedHistory().catch(this.#report);
     this.#store.expireApprovals();
-    this.#store.enqueueDue(Date.now());
+    const now = Date.now();
+    if (now >= this.#nextScheduleCheck || this.#nextScheduleCheck - now > 1000) {
+      this.#nextScheduleCheck = now + 1000;
+      try { this.#store.enqueueDue(now); } catch (error) { this.#report(error); }
+    }
     await this.#settleSubagents();
     const pending = this.#store.activeRuns();
     const occupiesSlot = (item: StoredRun) => item.submissionId !== null && item.status === 'running';
@@ -615,8 +621,8 @@ export class AgentRuntime {
   async #configure(conversation: Conversation, item: StoredRun): Promise<void> {
     const cwd = workspaceDirectory(this.#config.workspaceDir);
     const now = new Date();
-    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    const clock = { utc: now.toISOString(), timezone,
+    const timezone = this.#store.runTimezone(item);
+    const clock = { requestedAt: this.#store.inputsForRun(item.id).at(-1)?.createdAt, utc: now.toISOString(), timezone,
       local: new Intl.DateTimeFormat('zh-CN', { timeZone: timezone, dateStyle: 'full', timeStyle: 'long', hourCycle: 'h23' }).format(now) };
     const child = this.#store.subagentForRun(item.id);
     const agent = await conversation.agent(context);
@@ -630,7 +636,7 @@ export class AgentRuntime {
     try { entries = memoryEntries(workspace.memory, 'MEMORY.md', workspace.version); }
     catch { workspace.warnings.push('MEMORY.md: duplicate or invalid entry metadata; repair the file before editing.'); }
     const available = this.#registry.snapshot().tools().map(({ tool }) => tool);
-    const restrictedTools = new Set<string>([...MEMORY_TOOL_NAMES, 'propose_email']);
+    const restrictedTools = new Set<string>([...planTools, ...MEMORY_TOOL_NAMES, 'propose_email']);
     const tools = child ? available.filter((tool) => childToolNames.has(tool.name)) : { remove: available.filter((tool) =>
       !privateTask && restrictedTools.has(tool.name)) };
     const taskContext = {

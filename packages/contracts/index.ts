@@ -51,16 +51,25 @@ export const operation = z.object({
 });
 export const source = z.object({ title: z.string(), url: z.url({ protocol: /^https?$/ }), accessedAt: z.number() });
 export const artifact = z.object({ id, runId: id, title, markdown: z.string(), sources: z.array(source), createdAt: z.number() });
-export const inboxItem = z.object({
+export const runInboxItem = z.object({
   id, runId: id, approvalId: id.nullable(), time: z.number(), read: z.boolean(),
   kind: z.enum(['approval', 'result', 'failure', 'skipped']),
 });
+export const reminderItem = z.object({
+  id, runId: z.null(), approvalId: z.null(), kind: z.literal('reminder'), scheduleId: id, title, body: prompt,
+  dueAt: z.number(), time: z.number(), read: z.boolean(), snoozed: z.boolean(),
+});
+export const inboxItem = z.union([runInboxItem, reminderItem]);
 export const preferences = z.object({
   language: z.string().trim().max(60), format: z.string().trim().max(400), topics: z.string().trim().max(400),
 });
 export const scheduleInput = z.object({
+  kind: z.enum(['agent','reminder']).optional(), endAt: z.number().int().positive().max(253402300799999).nullable().optional(),
   title, prompt, time: z.iso.time({ precision: -1 }),
   period: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('once'), at: z.number().int().positive().max(253402300799999) }),
+    z.object({ kind: z.literal('monthly'), day: z.union([z.literal('last'), z.number().int().min(1).max(31)]) }),
+    z.object({ kind: z.literal('weekdays'), days: z.array(z.number().int().min(1).max(7)).min(1).max(7) }),
     z.object({ kind: z.literal('daily') }),
     z.object({ kind: z.literal('weekly'), weekday: z.number().int().min(1).max(7) }),
   ]),
@@ -71,7 +80,13 @@ export const scheduleInput = z.object({
   }, '请使用 IANA 时区，例如 Asia/Singapore'),
   enabled: z.boolean(),
 });
-export const schedule = scheduleInput.extend({ id, nextRunAt: z.number().nullable() });
+export const schedule = scheduleInput.extend({
+  id, kind: z.enum(['agent','reminder']), nextRunAt: z.number().nullable(), version: z.number().int(),
+  status: z.enum(['active','paused','completed','cancelled','pending']), lastRunAt: z.number().nullable(),
+  sourceRunId: id.nullable(), createdAt: z.number(), updatedAt: z.number(),
+});
+export const occurrence = z.object({ scheduleId: id, dueAt: z.number(), time: z.number(), runId: id.nullable(),
+  status: z.enum(['dispatched','delivered','skipped']) });
 export const shellDetails = z.object({
   command: z.string().optional(), cwd: z.string().optional(), exitCode: z.number().int().optional(),
   outputTruncated: z.boolean().optional(), fullOutputPath: z.string().optional(),

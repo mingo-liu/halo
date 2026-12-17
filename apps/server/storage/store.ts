@@ -3,11 +3,11 @@ import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 import { z } from 'zod';
 import {
-  accessRequest, artifact, attachment, executionAttempt, executionMode, id, inboxItem, isTerminal, operation, permissions, preferences, run, schedule, source, subagent, thread, title,
+  accessRequest, artifact, attachment, executionAttempt, executionMode, id, runInboxItem, occurrence, isTerminal, operation, permissions, preferences, run, source, subagent, thread, title,
 } from '../../../packages/contracts/index.ts';
 import type { Artifact, ExecutionMode, Preferences, Run, RunStatus, Schedule, ScheduleInput, Source, ThreadUpdate } from '../../../packages/contracts/index.ts';
 import { HttpError, required } from '../errors.ts';
-import { nextOccurrence } from '../schedules.ts';
+import { installPlans, Plans, reminderRow, reminderQuery } from './plans.ts';
 import type { ParsedFile } from '../attachments/attachments.ts';
 import { documentContent } from '../attachments/attachments.ts';
 import { dataSummary, memoryImport, memoryImportResult } from '../../../packages/contracts/data.ts';
@@ -32,6 +32,7 @@ const runRow = run.extend({
   executionMode: executionMode.nullable(),
 });
 const inputRow = z.object({
+  timezone: z.string().nullable(),
   id: z.number().int().positive(), runId: z.uuid(), requestKey: z.string(), prompt: z.string(),
   createdAt: z.number(), afterEntry: z.number(), submissionId: sqliteId, entryId: sqliteId,
 });
@@ -39,16 +40,13 @@ const attemptRow = executionAttempt.extend({
   afterEntry: z.number(), lastEntry: sqliteId, submissionId: sqliteId, createdAt: z.number(),
 });
 const operationRow = operation.extend({ arguments: z.string() });
-const scheduleRow = schedule.omit({ period: true }).extend({
-  enabled: sqlBoolean, cadence: z.enum(['daily', 'weekly']), weekday: z.number().nullable(),
-});
 const legacyNote = z.object({ id, title, markdown: z.string(), version: z.number(), updatedAt: z.number() });
 const legacyNoteApproval = z.object({
   id, runId: id, noteId: id, noteTitle: title, version: z.number(),
   before: z.string(), after: z.string(), expiresAt: z.number(),
   status: z.enum(['pending', 'approved', 'rejected', 'expired', 'applied', 'conflict', 'cancelled']),
 });
-const inboxRow = inboxItem.extend({ read: sqlBoolean });
+const inboxRow = runInboxItem.extend({ read: sqlBoolean });
 const jsonSources = z.string().transform((value) => source.array().parse(JSON.parse(value)));
 const artifactRow = artifact.extend({ sources: jsonSources });
 const fileRow = attachment.extend({
@@ -71,6 +69,7 @@ type RunDraft = {
   threadId?: string;
   prompt: string;
   requestKey: string;
+  timezone?: string;
   trigger: Run['trigger'];
   retryOf?: string;
   scheduleId?: string;
@@ -285,11 +284,19 @@ const migrations: readonly ((db: DatabaseSync) => void)[] = [
   (db) => {
     migrateConnectorsUnified(db);
   },
+  installPlans,
+  (db) => {
+    const columns = db.prepare('PRAGMA table_info(run_inputs)').all();
+    if (columns.length && !columns.some(column => column.name === 'timezone')) {
+      db.exec('ALTER TABLE run_inputs ADD COLUMN timezone TEXT');
+    }
+  },
 ];
 
 export class Store {
   readonly #db: DatabaseSync;
   readonly #defaultExecutionMode: ExecutionMode;
+  readonly plans: Plans;
   readonly mail: MailDrafts;
   readonly memory: MemoryStore;
   readonly connectors: ConnectorStore;
@@ -300,6 +307,7 @@ export class Store {
     try {
       this.#db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
       this.#migrate();
+      this.plans = new Plans(this.#db, (change) => this.#transaction(change));
       this.mail = new MailDrafts(this.#db);
       this.memory = new MemoryStore(this.#db, (change) => this.#transaction(change));
       this.connectors = new ConnectorStore(this.#db, this.mail, (change) => this.#transaction(change));
@@ -464,6 +472,8 @@ export class Store {
     yield* this.#exportRows('note', legacyNote, 'SELECT * FROM notes ORDER BY updatedAt');
     yield* this.#exportRows('report', artifactRow, 'SELECT * FROM artifacts ORDER BY createdAt');
     yield* this.#exportRows('source', source.extend({ runId: z.uuid() }), 'SELECT * FROM sources ORDER BY rowid');
+    yield* this.#exportRows('inbox', reminderRow, reminderQuery);
+    yield* this.#exportRows('occurrence', occurrence, 'SELECT * FROM occurrences');
     yield* this.#exportRows('inbox', inboxRow, 'SELECT * FROM inbox ORDER BY time');
     yield* this.#exportRows('noteApproval', legacyNoteApproval, 'SELECT * FROM approvals ORDER BY rowid');
     yield* this.#exportRows('accessRequest', accessRequest, 'SELECT * FROM access_requests ORDER BY rowid');
@@ -788,8 +798,8 @@ export class Store {
     return required(this.getRun(id));
   }
   #addInput(runId: string, draft: RunDraft, now: number) {
-    this.#db.prepare('INSERT INTO run_inputs (runId, requestKey, prompt, createdAt, afterEntry) VALUES (?, ?, ?, ?, ?)')
-      .run(runId, draft.requestKey, draft.prompt, now, draft.afterEntry ?? 0);
+    this.#db.prepare('INSERT INTO run_inputs (runId, requestKey, prompt, createdAt, afterEntry, timezone) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(runId, draft.requestKey, draft.prompt, now, draft.afterEntry ?? 0, draft.timezone ?? null);
     const input = required(this.getInput(draft.requestKey));
     this.#db.prepare('UPDATE runs SET revision = ? WHERE id = ?').run(input.id, runId);
     this.#db.prepare("UPDATE runs SET status = 'queued', nextRetryAt = NULL, error = NULL WHERE id = ? AND status = 'retry_wait'").run(runId);
@@ -870,9 +880,9 @@ export class Store {
       const inputs = this.inputsForRun(previousId);
       const first = required(inputs[0]);
       const now = Date.now();
-      const item = this.#createRun({ threadId: previous.threadId, prompt: first.prompt, requestKey,
+      const item = this.#createRun({ threadId: previous.threadId, prompt: first.prompt, timezone: first.timezone ?? undefined, requestKey,
         trigger: previous.trigger, scheduleId: previous.scheduleId ?? undefined, retryOf: previousId, files: this.filesForInput(first.id), afterEntry }, now);
-      for (const input of inputs.slice(1)) this.#createRun({ threadId: item.threadId, prompt: input.prompt,
+      for (const input of inputs.slice(1)) this.#createRun({ threadId: item.threadId, prompt: input.prompt, timezone: input.timezone ?? undefined,
         requestKey: `${requestKey}:input:${input.id}`, trigger: 'manual', files: this.filesForInput(input.id), afterEntry }, now);
       if (delegation && item.id !== previousId) this.#db.prepare('UPDATE subagents SET childRunId = ?, result = NULL, deliveredEntry = NULL WHERE id = ? AND childRunId = ?')
         .run(item.id, delegation.id, previousId);
@@ -923,52 +933,58 @@ export class Store {
     });
   }
 
-  #parseSchedule(row: z.infer<typeof scheduleRow>): Schedule {
-    return schedule.parse({
-      ...row, period: row.cadence === 'daily' ? { kind: 'daily' } : { kind: 'weekly', weekday: row.weekday },
-    });
-  }
-  listSchedules(): Schedule[] {
-    return this.#all(scheduleRow, 'SELECT * FROM schedules ORDER BY title').map((row) => this.#parseSchedule(row));
-  }
-  getSchedule(id: string): Schedule | undefined {
-    const row = this.#one(scheduleRow, 'SELECT * FROM schedules WHERE id = ?', id);
-    return row ? this.#parseSchedule(row) : undefined;
-  }
+  listSchedules() { return this.plans.list(); }
+  getSchedule(id: string) { return this.plans.get(id); }
   writeSchedule(input: ScheduleInput, id: string = randomUUID(), now = Date.now()) {
-    const previous = this.getSchedule(id);
-    const weekday = input.period.kind === 'weekly' ? input.period.weekday : null;
-    const sameTiming = previous?.enabled && previous.time === input.time && previous.timezone === input.timezone
-      && JSON.stringify(previous.period) === JSON.stringify(input.period);
-    const next = input.enabled ? (sameTiming ? previous.nextRunAt : nextOccurrence(input, now)) : null;
-    this.#db.prepare(`INSERT INTO schedules VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET title = excluded.title, prompt = excluded.prompt, time = excluded.time,
-      cadence = excluded.cadence, weekday = excluded.weekday, timezone = excluded.timezone,
-      enabled = excluded.enabled, nextRunAt = excluded.nextRunAt`)
-      .run(id, input.title, input.prompt, input.time, input.period.kind, weekday, input.timezone, +input.enabled, next);
-    return required(this.getSchedule(id));
+    return this.plans.create(input, { id, now });
   }
   deleteSchedule(id: string) {
-    this.#db.prepare('DELETE FROM schedules WHERE id = ?').run(id);
+    this.#transaction(() => {
+      this.#db.prepare("DELETE FROM schedule_requests WHERE json_extract(result, '$.id') = ?").run(id);
+      this.#db.prepare('DELETE FROM schedules WHERE id = ?').run(id);
+    });
   }
-  enqueueDue(now: number): void {
-    for (const item of this.listSchedules()) {
-      if (item.nextRunAt === null || item.nextRunAt > now) continue;
-      const first = item.nextRunAt;
-      const cutoff = now - 86_400_000;
-      let latest = first < cutoff ? nextOccurrence(item, cutoff - 1) : first;
-      let next = nextOccurrence(item, latest);
-      while (next <= now) { latest = next; next = nextOccurrence(item, latest); }
-      this.#transaction(() => {
-        const changed = this.#db.prepare('UPDATE schedules SET nextRunAt = ? WHERE id = ? AND nextRunAt = ? AND enabled = 1')
-          .run(latest > now ? latest : next, item.id, first);
-        if (!changed.changes) return;
-        if (first < latest) this.#db.prepare('INSERT OR IGNORE INTO schedule_skips VALUES (?, ?, ?)').run(item.id, first, now);
-        if (latest <= now) this.#createRun({
-          trigger: 'schedule', requestKey: `schedule:${item.id}:${latest}`, prompt: item.prompt, scheduleId: item.id,
-        }, now);
-      });
+  enqueueDue(now: number) {
+    this.plans.dispatch(now, (item, at) => this.#createRun({
+      trigger: 'schedule', requestKey: `schedule:${item.id}:${at}`, prompt: item.prompt, scheduleId: item.id,
+    }, now).id);
+  }
+  runTimezone(run: StoredRun) {
+    const input = this.#db.prepare('SELECT timezone FROM run_inputs WHERE id = ?').get(run.revision);
+    return z.string().optional().parse(input?.timezone ?? undefined)
+      ?? (run.scheduleId ? this.getSchedule(run.scheduleId)?.timezone : undefined)
+      ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  }
+  scheduleContext(run: StoredRun) {
+    // A manual retry copies the previous inputs with fresh timestamps. Only
+    // follow the copied prefix, since later steering has its own time anchor.
+    const inputs = this.inputsForRun(run.id);
+    const index = inputs.findIndex(i => i.id === run.revision);
+    let input = required(inputs[index]);
+    let ancestor = run;
+    while (ancestor.retryOf) {
+      ancestor = required(this.getRun(ancestor.retryOf));
+      const original = this.inputsForRun(ancestor.id)[index];
+      if (!original) break;
+      if (this.operationsForRun(ancestor.id).some(op => op.status === 'completed' &&
+        ['create_schedule', 'update_schedule', 'cancel_schedule', 'snooze_reminder'].includes(op.tool))) {
+        throw new HttpError(409, '原任务已修改计划，请查询现有计划后重新提出要求。');
+      }
+      input = original;
     }
+    return input.createdAt;
+  }
+  scheduleTool(run: StoredRun, taskId: number, action: () => Schedule) {
+    return this.#transaction(() => {
+      const receipt = this.toolReceipt(taskId);
+      if (receipt !== undefined) return receipt;
+      const current = required(this.getRun(run.id));
+      if (current.trigger !== 'manual' || current.scheduleId || this.subagentForRun(run.id)
+        || current.cancelRequested || isTerminal(current.status) || current.revision !== run.revision
+        || current.appliedRevision !== current.revision) throw new HttpError(409, '当前任务已改变。');
+      this.scheduleContext(current);
+      return this.#recordToolReceipt(taskId, JSON.stringify(action()));
+    });
   }
 
   getPreferences() { return preferences.parse(this.#db.prepare('SELECT * FROM preferences WHERE id = 1').get()); }
@@ -979,11 +995,17 @@ export class Store {
   }
 
   #notify(runId: string, kind: 'result' | 'failure', at: number) {
-    this.#db.prepare('INSERT OR IGNORE INTO inbox (id, runId, eventKey, kind, time) VALUES (?, ?, ?, ?, ?)')
-      .run(randomUUID(), runId, `${kind}:${runId}`, kind, at);
+    const event = randomUUID();
+    const inserted = this.#db.prepare('INSERT OR IGNORE INTO inbox (id, runId, eventKey, kind, time) VALUES (?, ?, ?, ?, ?)')
+      .run(event, runId, `${kind}:${runId}`, kind, at);
+    if (inserted.changes) this.plans.queue(event);
   }
-  listInbox() { return this.#all(inboxRow, 'SELECT * FROM inbox WHERE approvalId IS NULL ORDER BY time DESC LIMIT 200'); }
-  markRead(id: string) { this.#db.prepare('UPDATE inbox SET read = 1 WHERE id = ?').run(id); }
+  listInbox() {
+    const reminders = this.#all(reminderRow, reminderQuery + ' ORDER BY time DESC LIMIT 200');
+    const items = this.#all(inboxRow, 'SELECT * FROM inbox WHERE approvalId IS NULL ORDER BY time DESC LIMIT 200');
+    return [...reminders, ...items].sort((a, b) => b.time - a.time).slice(0, 200);
+  }
+  markRead(id: string) { this.#db.prepare('UPDATE reminders SET read = 1 WHERE id = ?').run(id); this.#db.prepare('UPDATE inbox SET read = 1 WHERE id = ?').run(id); }
   pendingSignals(runId: string) { return this.#all(accessRow, 'SELECT * FROM access_requests WHERE runId = ? AND signalPending = 1', runId); }
   markSignalSent(id: string) {
     this.#db.prepare('UPDATE access_requests SET signalPending = 0 WHERE id = ?').run(id);

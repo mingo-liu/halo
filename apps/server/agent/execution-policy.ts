@@ -22,6 +22,11 @@ export function replayPolicy(tool: string): 'safe' | 'unsafe' {
   const connectorTool = catalogTool(tool);
   if (connectorTool) return connectorTool.replay;
   switch (tool) {
+    case 'create_schedule':
+    case 'update_schedule':
+    case 'cancel_schedule':
+    case 'snooze_reminder':
+    case 'list_schedules':
     case 'subagent':
     case 'read':
     case 'search_web':
@@ -43,6 +48,7 @@ export function replayPolicy(tool: string): 'safe' | 'unsafe' {
 export function hasSideEffect(tool: string): boolean {
   const connectorTool = catalogTool(tool);
   if (connectorTool) return connectorTool.sideEffect || connectorTool.replay === 'unsafe';
-  return tool === 'subagent' || tool === 'create_report' || tool === 'propose_email'
+  return ['create_schedule', 'update_schedule', 'cancel_schedule', 'snooze_reminder'].includes(tool)
+    || tool === 'subagent' || tool === 'create_report' || tool === 'propose_email'
     || tool === 'remember' || tool === 'update_memory' || tool === 'forget_memory' || replayPolicy(tool) === 'unsafe';
 }

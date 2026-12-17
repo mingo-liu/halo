@@ -1,3 +1,4 @@
+import { planTools, scheduleTools } from './schedule-tools.ts';
 import { createHash } from 'node:crypto';
 import { defineExtension, defineSignal, defineTool, hook, ToolTask } from '@earendil-works/pi-durable';
 import { arr, bool, int, obj, opt, str } from '@earendil-works/pi-schema';
@@ -229,7 +230,7 @@ export function haloTools(store: Store, config: Config, connectors = new Connect
 
   return defineExtension({
     name: 'halo',
-    tools: [subagentTool(store, currentRun), search, read, readAttachment, analyzePdf, report, ...connectorTools, reuse, remember, updateMemory, forgetMemory, searchMemory, readMemory, proposeMail],
+    tools: [...scheduleTools(store, currentRun), subagentTool(store, currentRun), search, read, readAttachment, analyzePdf, report, ...connectorTools, reuse, remember, updateMemory, forgetMemory, searchMemory, readMemory, proposeMail],
     hooks: [hook(ToolTask, {
       async beforeTool(call, api) {
         if (store.toolReceipt(api.taskId) !== undefined) return undefined;
@@ -241,6 +242,7 @@ export function haloTools(store: Store, config: Config, connectors = new Connect
         }
         const run = currentRun(api.conversationId);
         if (store.subagentForRun(run.id) && !childToolNames.has(call.name)) return { block: '子代理无权执行此工具。' };
+        if (planTools.includes(call.name) && !isPrivateConversationRun(store, run)) return { block: '无权管理计划。' };
         if ((MEMORY_TOOL_NAMES as readonly string[]).includes(call.name) && !isPrivateConversationRun(store, run)) return { block: '计划任务无权访问或修改长期记忆。' };
         if (!store.reserveTool(run.id, api.taskId)) return { block: '本任务的工具调用预算已用完。' };
         if (store.operationsForRun(run.id).some((entry) => entry.replay === 'unsafe' && entry.status === 'uncertain')) {
