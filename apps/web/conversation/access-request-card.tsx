@@ -11,6 +11,8 @@ const labels: Record<AccessRequest['status'], string> = {
   pending: '等待授权', approved: '已允许，等待执行', rejected: '已拒绝', expired: '已过期', applied: '已执行', cancelled: '已停止',
 };
 
+const writeTools = new Set(['figma__post_comment']);
+
 export function AccessRequestCard({ item, refresh }: { item: AccessRequest; refresh: () => void }) {
   const [busy, setBusy] = useState(false);
   const [local, setLocal] = useState<AccessRequest>();
@@ -18,7 +20,8 @@ export function AccessRequestCard({ item, refresh }: { item: AccessRequest; refr
   const [mail, setMail] = useState<{ requestId: string; metadata: GmailMessageMetadata }>();
   const current = item.status === 'pending' && local ? local : item;
   const pending = current.status === 'pending';
-  const actionApproval = item.group === 'sandbox' || item.group === 'pdf';
+  const writeApproval = writeTools.has(item.tool);
+  const actionApproval = item.group === 'sandbox' || item.group === 'pdf' || writeApproval;
   const messageId = gmailMessageId(item);
   const metadata = mail?.requestId === item.id ? mail.metadata : undefined;
   const summary = accessRequestSummary(item);
@@ -48,12 +51,13 @@ export function AccessRequestCard({ item, refresh }: { item: AccessRequest; refr
       {metadata.subject && <div><dt>{t('主题')}</dt><dd>{metadata.subject}</dd></div>}
       {metadata.from && <div><dt>{t('发件人')}</dt><dd>{metadata.from}</dd></div>}
     </dl>}
+    {pending && writeApproval && <p className="muted">{t('仅限本次写入操作')}</p>}
     {pending && !actionApproval && <p className="muted">{item.group === 'web' ? t('仅限本次读取') : t('仅限本次读取 · 内容将交给当前模型处理')}</p>}
     <details className="approval-details" open={actionApproval || undefined}>
       <summary>{t('详情')}</summary>
       <p className="muted">{t('截止 {expires} · 仅授权本次工具调用', { expires: dateText(item.expiresAt) })}</p>
       <pre className="preserve permission-scope">{item.scope}</pre>
-      {item.group !== 'web' && item.group !== 'sandbox' && <p className="muted">{t('内容将交给当前模型处理')}</p>}
+      {item.group !== 'web' && item.group !== 'sandbox' && !writeApproval && <p className="muted">{t('内容将交给当前模型处理')}</p>}
     </details>
     {pending && <div className="actions">
       <button type="button" className="button primary" disabled={busy} onClick={() => void decide('approved')}>{t(actionApproval ? '允许本次操作' : '允许读取')}</button>

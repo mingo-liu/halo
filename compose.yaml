@@ -10,6 +10,8 @@ services:
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
       GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      FIGMA_CLIENT_ID: ${FIGMA_CLIENT_ID:-}
+      FIGMA_CLIENT_SECRET: ${FIGMA_CLIENT_SECRET:-}
     volumes:
       - halo-data:/data
       - halo-workspace:/home/node/.halo/workspace

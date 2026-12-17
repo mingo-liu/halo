@@ -25,6 +25,11 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
   assert.deepEqual(gmailTools.map((tool) => tool.name).sort(), ['get_message', 'get_thread', 'search_messages']);
   const calendarTools = await connectors.listMcpTools('calendar');
   assert.deepEqual(calendarTools.map((tool) => tool.name).sort(), ['list_calendars', 'list_events']);
+  const figmaTools = await connectors.listMcpTools('figma');
+  assert.deepEqual(
+    figmaTools.map((tool) => tool.name).sort(),
+    ['export_node_image', 'get_file_summary', 'get_node', 'list_comments', 'post_comment'],
+  );
 
   for (const name of [
     'github__list_repositories',
@@ -34,10 +39,18 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
     'gmail__get_thread',
     'calendar__list_calendars',
     'calendar__list_events',
+    'figma__get_file_summary',
+    'figma__get_node',
+    'figma__list_comments',
+    'figma__export_node_image',
   ]) {
     assert.equal(replayPolicy(name), 'safe');
     assert.ok(connectors.toolBinding(name));
   }
+  assert.equal(replayPolicy('figma__post_comment'), 'unsafe');
+  assert.equal(connectors.toolBinding('figma__post_comment')?.mode, 'write');
+  assert.equal(connectors.toolBinding('figma__post_comment')?.sideEffect, true);
+  assert.equal(connectors.toolBinding('figma__post_comment')?.childAllowed, false);
   assert.equal(replayPolicy('github_read'), 'unsafe');
   assert.equal(replayPolicy('unlisted__write_tool'), 'unsafe');
 
@@ -46,6 +59,7 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
     { id: 'gmail', category: 'productivity', featured: true },
     { id: 'calendar', category: 'productivity', featured: true },
     { id: 'github', category: 'developer', featured: true },
+    { id: 'figma', category: 'design', featured: true },
   ]);
 });
 

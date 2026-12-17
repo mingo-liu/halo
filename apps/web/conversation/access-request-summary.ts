@@ -2,6 +2,11 @@ import { z } from 'zod';
 import {
   calendarListCalendarsArgs,
   calendarListEventsArgs,
+  figmaExportNodeImageArgs,
+  figmaGetFileSummaryArgs,
+  figmaGetNodeArgs,
+  figmaListCommentsArgs,
+  figmaPostCommentArgs,
   githubListIssuesArgs,
   githubListRepositoriesArgs,
   gmailGetMessageArgs,
@@ -89,6 +94,44 @@ export function accessRequestSummary(item: Pick<AccessRequest, 'tool' | 'scope'>
     case 'calendar__list_events': {
       const parsed = calendarListEventsArgs.safeParse(scope);
       return parsed.success ? t('日历：{id}', { id: parsed.data.calendarId }) : fallback;
+    }
+    case 'figma__get_file_summary': {
+      const parsed = figmaGetFileSummaryArgs.safeParse(scope);
+      return parsed.success ? t('Figma 文件：{fileKey}', { fileKey: parsed.data.fileKey }) : fallback;
+    }
+    case 'figma__get_node': {
+      const parsed = figmaGetNodeArgs.safeParse(scope);
+      return parsed.success ? t('Figma 节点：{fileKey} · {nodeId}', { fileKey: parsed.data.fileKey, nodeId: parsed.data.nodeId }) : fallback;
+    }
+    case 'figma__list_comments': {
+      const parsed = figmaListCommentsArgs.safeParse(scope);
+      return parsed.success ? t('Figma 评论列表：{fileKey}', { fileKey: parsed.data.fileKey }) : fallback;
+    }
+    case 'figma__export_node_image': {
+      const parsed = figmaExportNodeImageArgs.safeParse(scope);
+      return parsed.success
+        ? t('导出 Figma 图片：{fileKey} · {nodeId}（{format}）', {
+          fileKey: parsed.data.fileKey,
+          nodeId: parsed.data.nodeId,
+          format: parsed.data.format.toUpperCase(),
+        })
+        : fallback;
+    }
+    case 'figma__post_comment': {
+      const parsed = figmaPostCommentArgs.safeParse(scope);
+      if (!parsed.success) return fallback;
+      const preview = parsed.data.message.length > 80 ? `${parsed.data.message.slice(0, 80)}…` : parsed.data.message;
+      if (parsed.data.commentId) {
+        return t('回复 Figma 评论（{fileKey}）：{message}', { fileKey: parsed.data.fileKey, message: preview });
+      }
+      if (parsed.data.nodeId) {
+        return t('在 Figma 节点评论（{fileKey} · {nodeId}）：{message}', {
+          fileKey: parsed.data.fileKey,
+          nodeId: parsed.data.nodeId,
+          message: preview,
+        });
+      }
+      return t('发布 Figma 评论（{fileKey}）：{message}', { fileKey: parsed.data.fileKey, message: preview });
     }
     case 'search_web':
     case 'read_source': {

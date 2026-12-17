@@ -524,7 +524,7 @@ export class Store {
     this.#db.prepare("UPDATE access_requests SET status = 'applied', signalPending = 0 WHERE taskId = ? AND status = 'approved'").run(taskId);
   }
 
-  claimAccess(taskId: number, group: 'sandbox' | 'pdf', digest: string): boolean {
+  claimAccess(taskId: number, group: string, digest: string): boolean {
     return this.#db.prepare(`UPDATE access_requests SET status = 'applied', signalPending = 0
       WHERE taskId = ? AND "group" = ? AND digest = ? AND status = 'approved' AND expiresAt > ?`)
       .run(taskId, group, digest, Date.now()).changes === 1;
