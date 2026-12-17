@@ -19,6 +19,8 @@ import type { Schedule, Run } from '../../../packages/contracts/index.ts';
 import { api, errorMessage, success } from '../shared/api.ts';
 import { navigate, Link } from '../shared/navigation.tsx';
 import { Blank, Notice, PageTitle, dateText } from '../shared/ui.tsx';
+import type { SettingsSection } from '../settings/settings-dialog.tsx';
+import { WatchesPanel } from './watches-panel.tsx';
 
 const days = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
 const labels = { active: '已启用', paused: '已暂停', completed: '已完成', cancelled: '已取消', pending: '等待确认' };
@@ -246,20 +248,41 @@ function History({ id }: { id: string }) {
   );
 }
 
-export function Schedules({ items, origin, refresh }: { items: Schedule[]; origin?: Run; refresh: () => void }) {
+export function Schedules({
+  items,
+  origin,
+  refresh,
+  demo,
+  openSettings,
+}: {
+  items: Schedule[];
+  origin?: Run;
+  refresh: () => void;
+  demo: boolean;
+  openSettings: (section: SettingsSection) => void;
+}) {
   const [target, setTarget] = useState<Schedule>();
   const dialog = useRef<HTMLDialogElement>(null);
   const deleting = target?.status === 'completed' || target?.status === 'cancelled';
   useLayoutEffect(() => {
     if (target) dialog.current?.showModal();
   }, [target]);
+  const params = new URLSearchParams(location.search);
+  const focusWatch = params.get('watch');
+  const initialTab = params.get('tab') === 'watches' || focusWatch ? 'watches' : '';
   const [form, setForm] = useState<Schedule | 'new' | undefined>(origin ? 'new' : undefined);
   const [error, setError] = useState('');
-  const [kind, setKind] = useState('');
+  const [kind, setKind] = useState(initialTab);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
   const [busy, setBusy] = useState(false);
-  const focus = new URLSearchParams(location.search).get('plan');
+  const focus = params.get('plan');
+  useEffect(() => {
+    const currentParams = new URLSearchParams(location.search);
+    if (currentParams.get('tab') === 'watches' || currentParams.get('watch')) {
+      setKind('watches');
+    }
+  }, [location.search]);
   async function perform(action: () => Promise<void>) {
     setBusy(true);
     setError('');
@@ -283,35 +306,42 @@ export function Schedules({ items, origin, refresh }: { items: Schedule[]; origi
     <div className="page plans-page">
       <PageTitle
         title={t('提醒与计划')}
-        description={t('提醒直接送达收件箱，智能任务会在指定时间运行。')}
+        description={t('提醒直接送达收件箱，智能任务按时运行，持续关注在授权有效期间静默检查外部变化。')}
         action={
-          <button className="button primary" onClick={() => setForm('new')}>
-            <Plus size={16} />
-            {t('新建计划')}
-          </button>
+          kind !== 'watches' ? (
+            <button type="button" className="button primary" onClick={() => setForm('new')}>
+              <Plus size={16} />
+              {t('新建计划')}
+            </button>
+          ) : undefined
         }
       />
       <div className="plan-toolbar">
         <div className="plan-tabs" role="group" aria-label={t('类型')}>
-          {Object.entries({ '': '全部', ...types }).map(([key, label]) => (
-            <button key={key} aria-pressed={kind === key} onClick={() => setKind(key)}>
+          {Object.entries({ '': '全部', ...types, watches: '持续关注' }).map(([key, label]) => (
+            <button type="button" key={key} aria-pressed={kind === key} onClick={() => setKind(key)}>
               {t(label)}
             </button>
           ))}
         </div>
-        <label className="plan-filter">
-          <ListFilter size={15} aria-hidden />
-          <select aria-label={t('筛选')} value={filter} onChange={(e) => setFilter(e.target.value)}>
-            <option value="">{t('全部状态')}</option>
-            {Object.entries(labels).map(([key, label]) => (
-              <option key={key} value={key}>
-                {t(label)}
-              </option>
-            ))}
-          </select>
-          <ChevronDown size={14} aria-hidden />
-        </label>
+        {kind !== 'watches' && (
+          <label className="plan-filter">
+            <ListFilter size={15} aria-hidden />
+            <select aria-label={t('筛选')} value={filter} onChange={(e) => setFilter(e.target.value)}>
+              <option value="">{t('全部状态')}</option>
+              {Object.entries(labels).map(([key, label]) => (
+                <option key={key} value={key}>
+                  {t(label)}
+                </option>
+              ))}
+            </select>
+            <ChevronDown size={14} aria-hidden />
+          </label>
+        )}
       </div>
+      {kind === 'watches' ? (
+        <WatchesPanel demo={demo} focusWatchId={focusWatch} openSettings={openSettings} refreshInbox={refresh} />
+      ) : (<>
       {!target && <Notice error={error} />}
       <dialog ref={dialog} className="thread-dialog" aria-labelledby="plan-confirm-heading"
         aria-describedby="plan-confirm-description" onCancel={event => { if (busy) event.preventDefault(); }}
@@ -477,6 +507,7 @@ export function Schedules({ items, origin, refresh }: { items: Schedule[]; origi
           );
         })}
       </div>
+      </>)}
     </div>
   );
 }

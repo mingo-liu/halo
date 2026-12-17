@@ -80,7 +80,7 @@ export function DataSettings({ refresh }: { refresh: () => void }) {
     } catch (cause) { setResetError(errorMessage(cause)); setError(errorMessage(cause)); setBusy(false); }
   }
   return <section className="settings-section" aria-label={t('工作台数据')}>
-    {summary && <p className="settings-stats">{t('{threads} 个会话 · {runs} 项任务 · {attachments} 个附件', summary)}</p>}
+    {summary && <p className="settings-stats">{t('{threads} 个会话 · {runs} 项任务 · {attachments} 个附件 · {watches} 条关注', summary)}</p>}
     <div className="settings-card">
       <div className="settings-row"><span>{t('导出记忆')}</span><button className="button subtle" aria-label={t('导出记忆')} disabled={busy} onClick={() => void exportFile('memory')}>{t('导出')}</button></div>
       <div className="settings-row"><span>{t('导出工作台数据')}</span><button className="button subtle" aria-label={t('导出工作台数据')} disabled={busy} onClick={() => void exportFile('export')}>{t('导出')}</button></div>

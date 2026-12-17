@@ -21,6 +21,9 @@ import { catalogService, catalogTool, VISIBLE_CONNECTOR_CATALOG } from './catalo
 import { ConnectorCredentials } from './connector-credentials.ts';
 import { McpConnectorHost } from './mcp-host.ts';
 import { feishuApiRequest, figmaApiRequest, githubApiRequest, googleApiRequest, slackApiRequest } from './servers/helpers.ts';
+import type { WatchServiceId } from '../../../packages/contracts/watches.ts';
+import type { WatchConnectorSnapshot } from '../storage/watches.ts';
+import { fetchCalendarWatchCandidates, fetchGmailWatchCandidates, WatchSourceError } from '../watches/sources.ts';
 
 const figmaUser = z.object({
   id: z.string().min(1),
@@ -1215,5 +1218,166 @@ export class ConnectorManager {
       throw new HttpError(403, '请重新授权 Gmail 发信。');
     }
     return token;
+  }
+
+  // --- Watch dedicated read channel (isolated from MCP health status) ---
+
+  watchConnectorSnapshot(serviceId: WatchServiceId, demo = false): WatchConnectorSnapshot {
+    const permissionMode = this.#store.getPermission(serviceId);
+    if (serviceId === 'github') {
+      const account = this.#store.connectors.getAccount('github');
+      const service = this.#store.connectors.getService('github');
+      return {
+        permissionMode,
+        demo,
+        binding: account && service
+          ? {
+            providerId: 'github',
+            accountKey: account.accountKey,
+            subject: account.subject,
+            accountLabel: account.label,
+            serviceRevision: service.revision,
+          }
+          : null,
+      };
+    }
+    const account = this.#store.connectors.getAccount('google');
+    const service = this.#store.connectors.getService(serviceId);
+    const configured = this.googleOAuth !== undefined;
+    return {
+      permissionMode,
+      demo,
+      binding: configured && account && service
+        ? {
+          providerId: 'google',
+          accountKey: account.accountKey,
+          subject: account.subject,
+          accountLabel: account.label,
+          serviceRevision: service.revision,
+        }
+        : null,
+    };
+  }
+
+  markWatchAuthFailure(serviceId: WatchServiceId, expectedRevision: string, message: string): void {
+    const current = this.#store.connectors.getService(serviceId);
+    if (current && current.revision === expectedRevision) {
+      this.#store.connectors.saveService({ ...current, checkedAt: Date.now(), message });
+    }
+  }
+
+  async withWatchAccessToken<T>(
+    serviceId: WatchServiceId,
+    expected: { subject: string; serviceRevision: string },
+    action: (token: string) => Promise<T>,
+  ): Promise<T> {
+    const verifyBinding = () => {
+      const snapshot = this.watchConnectorSnapshot(serviceId);
+      if (
+        snapshot.permissionMode !== 'allow'
+        || !snapshot.binding
+        || snapshot.binding.subject !== expected.subject
+        || snapshot.binding.serviceRevision !== expected.serviceRevision
+      ) {
+        throw new WatchSourceError({
+          kind: 'transient',
+          code: 'connection_changed',
+          message: '连接状态或权限已更改。',
+        });
+      }
+      return snapshot.binding;
+    };
+
+    verifyBinding();
+
+    let token: string;
+    try {
+      if (serviceId === 'github') {
+        const account = required(this.#store.connectors.getAccount('github'), '请先在设置中连接 GitHub。');
+        const encryptedCredential = await this.#currentGitHubCredential(account.encryptedCredential);
+        const decrypted = this.#credentials.decrypt(encryptedCredential);
+        token = decrypted.startsWith('{') ? refreshableCredential.parse(JSON.parse(decrypted)).accessToken : decrypted;
+      } else {
+        token = await this.#currentGoogleToken();
+        const saved = required(this.#store.connectors.getAccount('google'), '请先在设置中连接 Google 服务。');
+        const credential = googleCredential.parse(JSON.parse(this.#credentials.decrypt(saved.encryptedCredential)));
+        if (!googleScopes[serviceId].every((scope) => credential.scopes.includes(scope))) {
+          throw new WatchSourceError({
+            kind: 'auth_invalid',
+            code: 'missing_scope',
+            message: 'Google 未授予所需权限，请重新连接并允许所选服务。',
+          });
+        }
+      }
+    } catch (error) {
+      if (error instanceof WatchSourceError) throw error;
+      if (error instanceof HttpError) {
+        if (error.statusCode === 401 || error.statusCode === 403) {
+          throw new WatchSourceError({ kind: 'auth_invalid', code: 'auth_invalid', message: error.message });
+        }
+        if (error.statusCode === 429) {
+          throw new WatchSourceError({ kind: 'rate_limited', code: 'rate_limited', message: error.message, retryAfterAt: Date.now() + 60_000 });
+        }
+        throw new WatchSourceError({ kind: 'transient', code: `http_${error.statusCode}`, message: error.message });
+      }
+      throw new WatchSourceError({ kind: 'transient', code: 'token_error', message: '无法获取服务访问凭据。' });
+    }
+
+    verifyBinding();
+    const result = await action(token);
+    verifyBinding();
+    return result;
+  }
+
+  async listGmailWatchCandidates(options: { query?: string; signal?: AbortSignal; demo?: boolean } = {}) {
+    const snapshot = this.watchConnectorSnapshot('gmail', options.demo);
+    if (snapshot.demo) throw new HttpError(409, '演示模式不支持读取外部 Gmail 邮件。');
+    if (snapshot.permissionMode === 'deny') throw new HttpError(403, '权限中心已禁止 Gmail 访问。');
+    if (snapshot.permissionMode !== 'allow') throw new HttpError(409, '请先将 Gmail 权限设为“允许”后再加载候选邮件。');
+    if (!snapshot.binding) throw new HttpError(409, '请先在设置中连接 Gmail。');
+    try {
+      const items = await this.withWatchAccessToken('gmail', snapshot.binding, (token) =>
+        fetchGmailWatchCandidates(token, { query: options.query, signal: options.signal }));
+      return { items };
+    } catch (error) {
+      if (error instanceof WatchSourceError) {
+        if (error.kind === 'auth_invalid') {
+          this.markWatchAuthFailure('gmail', snapshot.binding.serviceRevision, error.userMessage);
+          throw new HttpError(401, error.userMessage);
+        }
+        if (error.kind === 'rate_limited') throw new HttpError(429, error.userMessage);
+        if (error.kind === 'blocked') throw new HttpError(403, error.userMessage);
+        throw new HttpError(502, error.userMessage);
+      }
+      throw error;
+    }
+  }
+
+  async listCalendarWatchCandidates(options: { calendarId?: string; timezone: string; daysAhead?: number; signal?: AbortSignal; demo?: boolean }) {
+    const snapshot = this.watchConnectorSnapshot('calendar', options.demo);
+    if (snapshot.demo) throw new HttpError(409, '演示模式不支持读取外部日历。');
+    if (snapshot.permissionMode === 'deny') throw new HttpError(403, '权限中心已禁止 Google Calendar 访问。');
+    if (snapshot.permissionMode !== 'allow') throw new HttpError(409, '请先将 Google Calendar 权限设为“允许”后再加载候选日程。');
+    if (!snapshot.binding) throw new HttpError(409, '请先在设置中连接 Google Calendar。');
+    try {
+      return await this.withWatchAccessToken('calendar', snapshot.binding, (token) =>
+        fetchCalendarWatchCandidates(token, {
+          calendarId: options.calendarId,
+          timezone: options.timezone,
+          daysAhead: options.daysAhead,
+          signal: options.signal,
+        }));
+    } catch (error) {
+      if (error instanceof WatchSourceError) {
+        if (error.kind === 'auth_invalid') {
+          this.markWatchAuthFailure('calendar', snapshot.binding.serviceRevision, error.userMessage);
+          throw new HttpError(401, error.userMessage);
+        }
+        if (error.kind === 'rate_limited') throw new HttpError(429, error.userMessage);
+        if (error.kind === 'blocked') throw new HttpError(403, error.userMessage);
+        throw new HttpError(502, error.userMessage);
+      }
+      throw error;
+    }
   }
 }

@@ -32,6 +32,9 @@ import { figmaCallbackPath } from './connectors/auth/figma-oauth.ts';
 import { githubCallbackPath } from './connectors/auth/github-oauth.ts';
 import { githubInstalledPath, githubRegistrationPath } from './connectors/auth/github-registration.ts';
 import { slackCallbackPath } from './connectors/auth/slack-oauth.ts';
+import { registerWatchRoutes } from './watches/routes.ts';
+import { createConnectorWatchSourceReader } from './watches/sources.ts';
+import { WatchWorker } from './watches/worker.ts';
 
 const clientDirectory = fileURLToPath(new URL('../../dist/web', import.meta.url));
 const routeId = z.object({ id });
@@ -48,6 +51,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   let store: Store;
   let runtime: AgentRuntime;
   let connectors: ConnectorManager;
+  let watchWorker: WatchWorker;
   let cleanupPending = false;
   function reportResetCleanup(error: unknown) {
     cleanupPending = true;
@@ -72,7 +76,19 @@ export async function createServer(config: Config, options: { logger?: boolean; 
         },
         completion(event) { server.log.info(event, 'Agent task finished'); },
       }, nextConnectors);
-      return { store: nextStore, runtime: nextRuntime, connectors: nextConnectors };
+      const connectorsForWorker = nextConnectors;
+      const nextWatchWorker = new WatchWorker({
+        store: nextStore,
+        reader: createConnectorWatchSourceReader((serviceId, expected, action) =>
+          connectorsForWorker.withWatchAccessToken(serviceId, expected, action)),
+        connectorSnapshot: (serviceId) => connectorsForWorker.watchConnectorSnapshot(serviceId, config.demo),
+        onAuthFailure: (serviceId, serviceRevision, message) =>
+          connectorsForWorker.markWatchAuthFailure(serviceId, serviceRevision, message),
+        onReport: (error, watchId) => {
+          server.log.warn({ watchId, errorType: error instanceof Error ? error.name : 'watch_error' }, 'Watch worker event');
+        },
+      });
+      return { store: nextStore, runtime: nextRuntime, connectors: nextConnectors, watchWorker: nextWatchWorker };
     } catch (error) {
       await nextConnectors?.close();
       nextStore.close();
@@ -81,7 +97,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   }
   try {
     await recoverWorkspace(config.dataDir, { onCleanupError: reportResetCleanup });
-    ({ store, runtime, connectors } = await openWorkspace());
+    ({ store, runtime, connectors, watchWorker } = await openWorkspace());
   } catch (error) {
     release();
     throw error;
@@ -92,11 +108,14 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   let maintenance = false;
   let resetting = false;
   let workspaceOpen = true;
-  async function closeWorkspace(opened: { runtime: AgentRuntime; connectors: ConnectorManager; store: Store }) {
-    try { await opened.runtime.close(); }
+  async function closeWorkspace(opened: { runtime: AgentRuntime; connectors: ConnectorManager; store: Store; watchWorker: WatchWorker }) {
+    try { await opened.watchWorker.close(); }
     finally {
-      try { await opened.connectors.close(); }
-      finally { opened.store.close(); }
+      try { await opened.runtime.close(); }
+      finally {
+        try { await opened.connectors.close(); }
+        finally { opened.store.close(); }
+      }
     }
   }
   server.addHook('preClose', async () => { for (const stop of streams) stop(); });
@@ -107,7 +126,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   }, 5000);
   server.addHook('onClose', async () => {
     clearInterval(pushTimer);
-    try { if (workspaceOpen) await closeWorkspace({ runtime, connectors, store }); }
+    try { if (workspaceOpen) await closeWorkspace({ runtime, connectors, store, watchWorker }); }
     finally { release(); }
   });
 
@@ -171,10 +190,11 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     if (maintenance || mutations.size) throw new HttpError(409, '有数据操作正在处理，请稍后重试。');
     if (runtime.modelService.sessions.pending) throw new HttpError(409, '请先完成或取消模型连接，再导出或重置工作台。');
     maintenance = true;
-    await runtime.pauseAdmission();
+    await Promise.all([runtime.pauseAdmission(), watchWorker.pauseAndDrain()]);
     if (store.activeRuns().length) {
       maintenance = false;
       runtime.resumeAdmission();
+      watchWorker.resume();
       throw new HttpError(409, '请先等待或停止所有活跃任务，再导出或重置工作台。');
     }
   }
@@ -182,6 +202,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     if (!healthy) return;
     maintenance = false;
     runtime.resumeAdmission();
+    watchWorker.resume();
   }
   server.get('/health', async (_request, reply) => healthy && !resetting ? empty : reply.code(503).send({ ok: false }));
   server.get('/api/config', async () => ({ demo: config.demo }));
@@ -530,6 +551,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   server.get('/api/preferences', async () => store.getPreferences());
   server.put('/api/preferences', async (request) => store.setPreferences(preferences.parse(request.body)));
   registerConnectorRoutes(server, () => ({ connectors, runtime }));
+  registerWatchRoutes(server, () => ({ store, connectors, watchWorker, demo: config.demo }));
   server.get('/api/execution-security', async () => runtime.executionSecurity);
   server.put('/api/execution-security', async (request) => runtime.setExecutionMode(executionModeUpdate.parse(request.body).mode));
   server.get('/api/permissions', async () => store.getPermissions());
@@ -554,7 +576,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   });
   registerDataRoutes(server, {
     dataDir: config.dataDir,
-    current: () => ({ store, runtime, connectors }),
+    current: () => ({ store, runtime, connectors, watchWorker }),
     beginMaintenance,
     endMaintenance,
     setResetting: (value) => { resetting = value; },
@@ -566,7 +588,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     closeWorkspace,
     setWorkspaceOpen: (open) => { workspaceOpen = open; },
     assignWorkspace: (next) => {
-      ({ store, runtime, connectors } = next);
+      ({ store, runtime, connectors, watchWorker } = next);
       workspaceOpen = true;
     },
     watchRuntime,
@@ -585,6 +607,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   }
   try {
     await runtime.start();
+    watchWorker.start();
   } catch (error) {
     await server.close();
     throw error;

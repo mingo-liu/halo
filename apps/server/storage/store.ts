@@ -19,6 +19,7 @@ import { MailDrafts } from './mail-drafts.ts';
 import type { MailSender } from './mail-drafts.ts';
 import { MemoryStore, migrateMemoryPhase1, migrateMemoryPhase2, migrateMemoryPhase3, normalizedMemoryHash } from './memory-store.ts';
 import { ConnectorStore, migrateConnectorsUnified } from './connectors-store.ts';
+import { installWatches, Watches } from './watches.ts';
 import type { MailContent } from '../../../packages/contracts/mail.ts';
 
 const active = "('queued', 'running', 'retry_wait', 'waiting_approval')";
@@ -291,12 +292,15 @@ const migrations: readonly ((db: DatabaseSync) => void)[] = [
       db.exec('ALTER TABLE run_inputs ADD COLUMN timezone TEXT');
     }
   },
+  installWatches,
 ];
 
 export class Store {
   readonly #db: DatabaseSync;
   readonly #defaultExecutionMode: ExecutionMode;
+  readonly #watchBlockListeners = new Set<(watchIds: readonly string[]) => void>();
   readonly plans: Plans;
+  readonly watches: Watches;
   readonly mail: MailDrafts;
   readonly memory: MemoryStore;
   readonly connectors: ConnectorStore;
@@ -308,13 +312,31 @@ export class Store {
       this.#db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
       this.#migrate();
       this.plans = new Plans(this.#db, (change) => this.#transaction(change));
+      this.watches = new Watches(this.#db, (change) => this.#transaction(change), (eventId) => this.plans.queue(eventId));
       this.mail = new MailDrafts(this.#db);
       this.memory = new MemoryStore(this.#db, (change) => this.#transaction(change));
-      this.connectors = new ConnectorStore(this.#db, this.mail, (change) => this.#transaction(change));
+      this.connectors = new ConnectorStore(
+        this.#db,
+        this.mail,
+        this.watches,
+        (change) => this.#transaction(change),
+        (watchIds) => {
+          for (const listener of this.#watchBlockListeners) listener(watchIds);
+        },
+      );
     } catch (error) {
       this.#db.close();
       throw error;
     }
+  }
+
+  onWatchesBlocked(listener: (watchIds: readonly string[]) => void): () => void {
+    this.#watchBlockListeners.add(listener);
+    return () => { this.#watchBlockListeners.delete(listener); };
+  }
+
+  get isOpen(): boolean {
+    return this.#db.isOpen;
   }
 
   #migrate(): void {
@@ -432,7 +454,8 @@ export class Store {
     return dataSummary.parse(this.#db.prepare(`SELECT
       (SELECT count(*) FROM threads) AS threads, (SELECT count(*) FROM runs) AS runs,
       (SELECT count(*) FROM attachments) AS attachments,
-      (SELECT count(*) FROM schedules) AS schedules, (SELECT count(*) FROM runs WHERE status IN ${active}) AS activeRuns`).get());
+      (SELECT count(*) FROM schedules) AS schedules, (SELECT count(*) FROM watches) AS watches,
+      (SELECT count(*) FROM runs WHERE status IN ${active}) AS activeRuns`).get());
   }
 
   exportMemory() {
@@ -469,6 +492,7 @@ export class Store {
     yield* this.#exportRows('subagent', subagentRow, 'SELECT * FROM subagents ORDER BY createdAt');
     yield* this.#exportRows('operation', operationRow, 'SELECT * FROM tool_operations ORDER BY rowid');
     for (const item of this.listSchedules()) yield { kind: 'schedule', value: item };
+    yield* this.watches.exportRecords();
     yield* this.#exportRows('note', legacyNote, 'SELECT * FROM notes ORDER BY updatedAt');
     yield* this.#exportRows('report', artifactRow, 'SELECT * FROM artifacts ORDER BY createdAt');
     yield* this.#exportRows('source', source.extend({ runId: z.uuid() }), 'SELECT * FROM sources ORDER BY rowid');
@@ -987,6 +1011,18 @@ export class Store {
     });
   }
 
+  watchTool<T>(run: StoredRun, taskId: number, action: () => T) {
+    return this.#transaction(() => {
+      const receipt = this.toolReceipt(taskId);
+      if (receipt !== undefined) return receipt;
+      const current = required(this.getRun(run.id));
+      if (current.trigger !== 'manual' || current.scheduleId || this.subagentForRun(run.id)
+        || current.cancelRequested || isTerminal(current.status) || current.revision !== run.revision
+        || current.appliedRevision !== current.revision) throw new HttpError(409, '当前任务已改变。');
+      return this.#recordToolReceipt(taskId, JSON.stringify(action()));
+    });
+  }
+
   getPreferences() { return preferences.parse(this.#db.prepare('SELECT * FROM preferences WHERE id = 1').get()); }
   setPreferences(input: Preferences) {
     this.#db.prepare('UPDATE preferences SET language = ?, format = ?, topics = ? WHERE id = 1')
@@ -1003,9 +1039,14 @@ export class Store {
   listInbox() {
     const reminders = this.#all(reminderRow, reminderQuery + ' ORDER BY time DESC LIMIT 200');
     const items = this.#all(inboxRow, 'SELECT * FROM inbox WHERE approvalId IS NULL ORDER BY time DESC LIMIT 200');
-    return [...reminders, ...items].sort((a, b) => b.time - a.time).slice(0, 200);
+    const watches = this.watches.listInboxItems(200);
+    return [...reminders, ...items, ...watches].sort((a, b) => b.time - a.time).slice(0, 200);
   }
-  markRead(id: string) { this.#db.prepare('UPDATE reminders SET read = 1 WHERE id = ?').run(id); this.#db.prepare('UPDATE inbox SET read = 1 WHERE id = ?').run(id); }
+  markRead(id: string) {
+    this.#db.prepare('UPDATE reminders SET read = 1 WHERE id = ?').run(id);
+    this.#db.prepare('UPDATE inbox SET read = 1 WHERE id = ?').run(id);
+    this.watches.markRead(id);
+  }
   pendingSignals(runId: string) { return this.#all(accessRow, 'SELECT * FROM access_requests WHERE runId = ? AND signalPending = 1', runId); }
   markSignalSent(id: string) {
     this.#db.prepare('UPDATE access_requests SET signalPending = 0 WHERE id = ?').run(id);

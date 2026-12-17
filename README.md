@@ -90,6 +90,17 @@ Keep Halo running. After downtime, one-time reminders arrive late. One-time agen
 
 Retrying a failed or cancelled scheduled task or trial keeps its scheduled context and delivers the new result to the inbox. The retry has no access to long-term memory or email drafting tools.
 
+### Proactive watches
+
+Under **Reminders and schedules → Watches**, monitor specific targets without model calls or external writes:
+- **Gmail thread reply / deadline**: reads only thread metadata (`id`, `threadId`, `internalDate`, `labelIds`, `From`), never message bodies, attachments, or snippets.
+- **GitHub Issue state**: reads only the Issue resource ID, number, and `open`/`closed` state using conditional requests (`ETag`), excluding pull requests.
+- **Google Calendar single event instance**: reads only status, title, and start/end times for a single event or expanded recurring instance.
+
+Checks run on a configurable interval (5, 15, 30, or 60 minutes; default 15 minutes) only while the service is connected, its permission under **Settings → Permissions** is set to **Allow**, and the watch has been explicitly enabled. Chat proposals (`propose_watch`) always start as pending drafts and make no network calls until you confirm them. Switching permission to **Ask** or **Deny**, disconnecting, or changing accounts immediately blocks active watches without replaying old targets.
+
+During downtime, Halo skips missed polls and performs a single latest check on recovery (merging late Gmail replies instead of issuing a false timeout). Full backups (`npm run backup`) automatically quarantine active watches in the snapshot to **Paused** so restoring an older backup never replays historical alerts before you review them. Cancelling a watch stops checks while keeping history; deleting removes the watch, its event history, and pending push deliveries (read events older than 90 days are pruned automatically). Watch notifications appear in the inbox and can prefill an editable draft in the main conversation via **Continue in chat** without auto-sending.
+
 ### Read approvals
 
 Under **Settings → Permissions**, choose **Allow**, **Ask every time**, or **Deny** separately for public web search, GitHub, Gmail, Google Calendar, Google Drive, Google Docs, Google Sheets, Figma, Slack, and Feishu. Public web search is allowed by default; reads from private services require approval each time by default, and external write tools (Drive, Docs, Sheets, Figma comments, Slack messages, and Feishu messages) always require explicit one-shot approval per call in a user-initiated main conversation even when reads are allowed, and are blocked when set to **Deny**.

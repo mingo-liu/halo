@@ -6,6 +6,7 @@ import { workspaceDirectory } from '../agent/workspace-memory.ts';
 import { acquireDataLock } from './data-lock.ts';
 import { recoverWorkspace } from './data-files.ts';
 import { MailDrafts } from './mail-drafts.ts';
+import { Watches } from './watches.ts';
 
 const data = resolve(process.env.HALO_DATA_DIR ?? 'data');
 const destination = resolve(process.argv[2] ?? 'backups');
@@ -22,8 +23,10 @@ try {
     finally { db.close(); }
   }
   const copy = new DatabaseSync(join(working, 'app.sqlite'));
-  try { new MailDrafts(copy).quarantineBackup(); }
-  finally { copy.close(); }
+  try {
+    new MailDrafts(copy).quarantineBackup();
+    Watches.quarantineBackup(copy);
+  } finally { copy.close(); }
   if (existsSync(join(data, 'connector.key'))) {
     await copyFile(join(data, 'connector.key'), join(working, 'connector.key'));
     await chmod(join(working, 'connector.key'), 0o600);

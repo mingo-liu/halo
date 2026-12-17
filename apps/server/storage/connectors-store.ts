@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { permissionGroupId, permissionMode } from '../../../packages/contracts/permissions.ts';
 import type { PermissionMode } from '../../../packages/contracts/permissions.ts';
 import type { MailDrafts } from './mail-drafts.ts';
+import type { Watches } from './watches.ts';
 
 const accountRow = z.object({
   providerId: z.string().min(1),
@@ -135,12 +136,22 @@ export function migrateConnectorsUnified(db: DatabaseSync): void {
 export class ConnectorStore {
   readonly #db: DatabaseSync;
   readonly #mail: MailDrafts;
+  readonly #watches: Watches;
   readonly #transaction: <T>(change: () => T) => T;
+  readonly #onWatchesBlocked: (watchIds: readonly string[]) => void;
 
-  constructor(db: DatabaseSync, mail: MailDrafts, transaction: <T>(change: () => T) => T) {
+  constructor(
+    db: DatabaseSync,
+    mail: MailDrafts,
+    watches: Watches,
+    transaction: <T>(change: () => T) => T,
+    onWatchesBlocked: (watchIds: readonly string[]) => void = () => {},
+  ) {
     this.#db = db;
     this.#mail = mail;
+    this.#watches = watches;
     this.#transaction = transaction;
+    this.#onWatchesBlocked = onWatchesBlocked;
   }
 
   #one<T>(parser: z.ZodType<T>, sql: string, ...bindings: SQLInputValue[]): T | undefined {
@@ -188,6 +199,7 @@ export class ConnectorStore {
   }
 
   saveService(service: StoredConnectorService, invalidateAccess = false): void {
+    const blocked: string[] = [];
     this.#transaction(() => {
       this.#db.prepare(`
         INSERT INTO connector_services (serviceId, providerId, accountKey, revision, checkedAt, message, state)
@@ -208,8 +220,9 @@ export class ConnectorStore {
         service.message,
         JSON.stringify(service.state),
       );
-      if (invalidateAccess) this.#invalidateServiceAccess(service.serviceId);
+      if (invalidateAccess) blocked.push(...this.#invalidateServiceAccess(service.serviceId, 'connector_reauthorized'));
     });
+    if (blocked.length > 0) this.#onWatchesBlocked(blocked);
   }
 
   saveAccountAndServices(
@@ -218,7 +231,10 @@ export class ConnectorStore {
     servicesToDisable: readonly string[] = [],
     invalidatedServices: readonly string[] = [],
   ): void {
+    const blocked: string[] = [];
     this.#transaction(() => {
+      const previous = this.getAccount(account.providerId, account.accountKey);
+      const accountChanged = previous !== undefined && previous.subject !== account.subject;
       this.saveAccount(account);
       for (const serviceId of servicesToDisable) {
         this.#db.prepare('DELETE FROM connector_services WHERE serviceId = ?').run(serviceId);
@@ -244,30 +260,41 @@ export class ConnectorStore {
           JSON.stringify(service.state),
         );
       }
+      const disabledSet = new Set(servicesToDisable);
       for (const serviceId of new Set([...servicesToDisable, ...invalidatedServices])) {
-        this.#invalidateServiceAccess(serviceId);
+        const reason = disabledSet.has(serviceId)
+          ? 'connector_disconnected'
+          : accountChanged
+            ? 'account_changed'
+            : 'connector_reauthorized';
+        blocked.push(...this.#invalidateServiceAccess(serviceId, reason));
       }
     });
+    if (blocked.length > 0) this.#onWatchesBlocked(blocked);
   }
 
   deleteServices(serviceIds: readonly string[]): void {
+    const blocked: string[] = [];
     this.#transaction(() => {
       for (const serviceId of serviceIds) {
         this.#db.prepare('DELETE FROM connector_services WHERE serviceId = ?').run(serviceId);
-        this.#invalidateServiceAccess(serviceId);
+        blocked.push(...this.#invalidateServiceAccess(serviceId, 'connector_disconnected'));
       }
     });
+    if (blocked.length > 0) this.#onWatchesBlocked(blocked);
   }
 
   deleteAccount(providerId: string, accountKey = 'default'): void {
+    const blocked: string[] = [];
     this.#transaction(() => {
       const services = this.#all(z.object({ serviceId: z.string() }), 'SELECT serviceId FROM connector_services WHERE providerId = ? AND accountKey = ?', providerId, accountKey);
       this.#db.prepare('DELETE FROM connector_services WHERE providerId = ? AND accountKey = ?').run(providerId, accountKey);
       this.#db.prepare('DELETE FROM connector_accounts WHERE providerId = ? AND accountKey = ?').run(providerId, accountKey);
       for (const { serviceId } of services) {
-        this.#invalidateServiceAccess(serviceId);
+        blocked.push(...this.#invalidateServiceAccess(serviceId, 'connector_disconnected'));
       }
     });
+    if (blocked.length > 0) this.#onWatchesBlocked(blocked);
   }
 
   getApp(providerId: string): string | undefined {
@@ -301,7 +328,8 @@ export class ConnectorStore {
   }
 
   setPermissions(input: Record<string, PermissionMode>): Record<string, PermissionMode> {
-    return this.#transaction(() => {
+    const blocked: string[] = [];
+    const result = this.#transaction(() => {
       const upsert = this.#db.prepare(`
         INSERT INTO permission_policies (groupId, mode) VALUES (?, ?)
         ON CONFLICT(groupId) DO UPDATE SET mode = excluded.mode
@@ -313,13 +341,19 @@ export class ConnectorStore {
         if (parsedMode === 'deny') {
           this.#db.prepare(`UPDATE access_requests SET status = 'rejected', signalPending = 1 WHERE "group" = ? AND status IN ('pending', 'approved')`).run(parsedGroup);
         }
+        if (parsedMode !== 'allow') {
+          blocked.push(...this.#watches.blockByService(parsedGroup, 'permission_changed'));
+        }
       }
       return this.getPermissions();
     });
+    if (blocked.length > 0) this.#onWatchesBlocked(blocked);
+    return result;
   }
 
-  #invalidateServiceAccess(serviceId: string): void {
+  #invalidateServiceAccess(serviceId: string, reason: string): string[] {
     if (serviceId === 'gmailSend') this.#mail.staleGrant();
     this.#db.prepare(`UPDATE access_requests SET status = 'cancelled', signalPending = 1 WHERE "group" = ? AND status IN ('pending', 'approved')`).run(serviceId);
+    return this.#watches.blockByService(serviceId, reason);
   }
 }
