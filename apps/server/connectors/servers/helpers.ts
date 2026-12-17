@@ -1,5 +1,5 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { z } from 'zod';
+import { z } from 'zod';
 import { HttpError } from '../../errors.ts';
 
 export type TokenExecutor = <T>(serviceId: string, action: (token: string) => Promise<T>) => Promise<T>;
@@ -141,6 +141,100 @@ export async function googleTextRequest(
     if (error instanceof HttpError) throw error;
     if (signal?.aborted) throw new HttpError(409, 'Google 读取已取消。');
     throw new HttpError(502, '无法连接 Google，请检查网络后重试。');
+  }
+}
+
+const slackApiEnvelope = z.object({
+  ok: z.boolean(),
+  error: z.string().optional(),
+});
+
+function mapSlackApiError(errorCode: string | undefined): HttpError {
+  switch (errorCode) {
+    case 'invalid_auth':
+    case 'token_revoked':
+    case 'token_expired':
+    case 'not_authed':
+    case 'account_inactive':
+      return new HttpError(401, 'Slack 授权已失效，请重新连接。');
+    case 'missing_scope':
+    case 'not_in_channel':
+    case 'is_archived':
+    case 'restricted_action':
+    case 'cant_post_general':
+    case 'ekm_access_denied':
+      return new HttpError(403, 'Slack 拒绝访问，请检查授权范围或频道权限。');
+    case 'channel_not_found':
+    case 'thread_not_found':
+    case 'message_not_found':
+    case 'user_not_found':
+      return new HttpError(404, '找不到指定的 Slack 频道或消息。');
+    case 'ratelimited':
+      return new HttpError(429, 'Slack 请求过于频繁，请稍后重试。');
+    case 'invalid_arguments':
+    case 'invalid_cursor':
+    case 'msg_too_long':
+    case 'no_text':
+      return new HttpError(400, 'Slack 请求参数无效，请检查后重试。');
+    default:
+      return new HttpError(502, 'Slack 暂时无法完成请求。');
+  }
+}
+
+export async function slackApiRequest<T>(
+  apiMethod: string,
+  token: string,
+  schema: z.ZodType<T>,
+  options: {
+    method?: 'GET' | 'POST';
+    params?: Record<string, string>;
+    body?: Record<string, unknown>;
+    signal?: AbortSignal;
+  } = {},
+): Promise<T> {
+  const httpMethod = options.method ?? 'GET';
+  const url = new URL(`https://slack.com/api/${apiMethod}`);
+  if (options.params) {
+    for (const [key, value] of Object.entries(options.params)) {
+      url.searchParams.set(key, value);
+    }
+  }
+  const headers: Record<string, string> = {
+    accept: 'application/json',
+    authorization: `Bearer ${token}`,
+  };
+  let body: string | undefined;
+  if (httpMethod === 'POST' && options.body !== undefined) {
+    headers['content-type'] = 'application/json; charset=utf-8';
+    body = JSON.stringify(options.body);
+  }
+  try {
+    const response = await fetch(url.href, {
+      method: httpMethod,
+      headers,
+      ...(body !== undefined ? { body } : {}),
+      redirect: 'error',
+      signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      if (response.status === 401) throw new HttpError(401, 'Slack 授权已失效，请重新连接。');
+      if (response.status === 403) throw new HttpError(403, 'Slack 拒绝访问，请检查授权范围或频道权限。');
+      if (response.status === 404) throw new HttpError(404, '找不到指定的 Slack 频道或消息。');
+      if (response.status === 429) throw new HttpError(429, 'Slack 请求过于频繁，请稍后重试。');
+      throw new HttpError(502, 'Slack 暂时无法完成请求。');
+    }
+    const value: unknown = await response.json();
+    const envelope = slackApiEnvelope.safeParse(value);
+    if (!envelope.success) throw new HttpError(502, 'Slack 返回了无法识别的数据。');
+    if (!envelope.data.ok) throw mapSlackApiError(envelope.data.error);
+    const parsed = schema.safeParse(value);
+    if (!parsed.success) throw new HttpError(502, 'Slack 返回了无法识别的数据。');
+    return parsed.data;
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    if (options.signal?.aborted) throw new HttpError(409, 'Slack 操作已取消。');
+    throw new HttpError(502, '无法连接 Slack，请检查网络后重试。');
   }
 }
 

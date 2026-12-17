@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import {
-  CONNECTOR_WRITE_TOOL_NAMES,
   calendarListCalendarsArgs,
   calendarListEventsArgs,
   docsAppendTextArgs,
@@ -22,11 +21,17 @@ import {
   gmailGetMessageArgs,
   gmailGetThreadArgs,
   gmailSearchMessagesArgs,
+  isConnectorWriteTool,
   sheetsAppendRowsArgs,
   sheetsCreateSpreadsheetArgs,
   sheetsGetSpreadsheetArgs,
   sheetsReadRangeArgs,
   sheetsUpdateRangeArgs,
+  slackGetChannelHistoryArgs,
+  slackGetThreadRepliesArgs,
+  slackListChannelsArgs,
+  slackSearchMessagesArgs,
+  slackSendMessageArgs,
 } from '../../../packages/contracts/connectors.ts';
 import type { AccessRequest, TimelineItem } from '../../../packages/contracts/index.ts';
 import { pdfAccessScope, sandboxAccessScope } from '../../../packages/contracts/permissions.ts';
@@ -40,9 +45,7 @@ const mailResult = z.discriminatedUnion('resource', [
 ]);
 export type GmailMessageMetadata = z.infer<typeof mailMetadata>;
 
-export function isConnectorWriteTool(tool: string): boolean {
-  return CONNECTOR_WRITE_TOOL_NAMES.has(tool);
-}
+export { isConnectorWriteTool };
 
 export function gmailMessageId(item: Pick<AccessRequest, 'tool' | 'scope'>): string | undefined {
   if (item.tool !== 'gmail__get_message') return;
@@ -213,6 +216,31 @@ export function accessRequestSummary(item: Pick<AccessRequest, 'tool' | 'scope'>
         });
       }
       return t('发布 Figma 评论（{fileKey}）：{message}', { fileKey: parsed.data.fileKey, message: preview });
+    }
+    case 'slack__list_channels': {
+      const parsed = slackListChannelsArgs.safeParse(scope);
+      return parsed.success ? t('查看 Slack 频道列表') : fallback;
+    }
+    case 'slack__get_channel_history': {
+      const parsed = slackGetChannelHistoryArgs.safeParse(scope);
+      return parsed.success ? t('频道：{channelId}', { channelId: parsed.data.channelId }) : fallback;
+    }
+    case 'slack__get_thread_replies': {
+      const parsed = slackGetThreadRepliesArgs.safeParse(scope);
+      return parsed.success ? t('频道 {channelId} · 线索回复', { channelId: parsed.data.channelId }) : fallback;
+    }
+    case 'slack__search_messages': {
+      const parsed = slackSearchMessagesArgs.safeParse(scope);
+      return parsed.success ? t('搜索 Slack 消息：{query}', { query: parsed.data.query }) : fallback;
+    }
+    case 'slack__send_message': {
+      const parsed = slackSendMessageArgs.safeParse(scope);
+      if (!parsed.success) return fallback;
+      const preview = parsed.data.text.replace(/\s+/g, ' ').trim();
+      const clipped = preview.length > 80 ? `${preview.slice(0, 80)}…` : preview;
+      return parsed.data.threadTs
+        ? t('向频道 {channelId} 线索回复：{text}', { channelId: parsed.data.channelId, text: clipped })
+        : t('向频道 {channelId} 发送消息：{text}', { channelId: parsed.data.channelId, text: clipped });
     }
     case 'search_web':
     case 'read_source': {

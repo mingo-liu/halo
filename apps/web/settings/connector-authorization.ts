@@ -26,6 +26,12 @@ export const figmaAuthorizationMessages: Record<string, string> = {
   failed: 'Figma 授权失败，请重新连接。',
 };
 
+export const slackAuthorizationMessages: Record<string, string> = {
+  denied: 'Slack 授权已取消。',
+  expired: 'Slack 授权已过期或校验失败，请重新连接。',
+  failed: 'Slack 授权失败，请重新连接。',
+};
+
 export const googleAuthorizationChannel = (state: string) => `halo.google.oauth.${state}`;
 
 export async function authorizeConnector(

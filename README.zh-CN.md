@@ -15,7 +15,7 @@ Halo 是一款基于 [Pi Durable](https://github.com/earendil-works/pi/tree/main
 | 理解一份文件 | PDF、Word、文本、代码及图片附件；支持 PDF 图表和扫描页分析，取决于模型能力 |
 | 处理本地工作 | 读取、编辑和写入文件，执行 shell 命令，查看工具调用及执行结果 |
 | 同时推进独立工作 | 前台或后台子代理，隔离上下文，汇总调研和附件分析结果 |
-| 整理已有信息 | 读取授权范围内的 GitHub 仓库与 Issue、Gmail 邮件及会话、Google 日历与日程、Google Drive / Docs / Sheets，以及 Figma 文件结构、节点、评论和导出的节点图片；可选在显式审批后发送纯文本 Gmail 邮件或执行 Drive / Docs / Sheets / Figma 写入操作 |
+| 整理已有信息 | 读取授权范围内的 GitHub 仓库与 Issue、Gmail 邮件及会话、Google 日历与日程、Google Drive / Docs / Sheets、Figma 文件结构、节点、评论和导出的节点图片，以及 Slack 频道、消息历史、线索回复与搜索；可选在显式审批后发送纯文本 Gmail 邮件或执行 Drive / Docs / Sheets / Figma / Slack 写入操作 |
 | 定期获得更新 | 按时区设置每日或每周计划，立即试跑、暂停或编辑，在站内收件箱接收交付 |
 | 下次继续协作 | 持久化对话、审批和任务状态，以及可编辑的人格与长期记忆 |
 
@@ -86,7 +86,7 @@ Halo 可将独立工作交给子代理。前台子代理的结果会用于当前
 
 ### 读取审批
 
-在“设置 → 权限中心”中，为公开搜索、GitHub、Gmail、Google Calendar、Google Drive、Google Docs、Google Sheets 和 Figma 分别选择“允许”“每次询问”或“禁止”。默认允许公开搜索，私有服务读取默认每次询问；Drive、Docs、Sheets 和 Figma 的外部写入操作仅限用户发起的主对话调用，且即使在允许读取时也始终强制每次单独审批。
+在“设置 → 权限中心”中，为公开搜索、GitHub、Gmail、Google Calendar、Google Drive、Google Docs、Google Sheets、Figma 和 Slack 分别选择“允许”“每次询问”或“禁止”。默认允许公开搜索，私有服务读取默认每次询问；Drive、Docs、Sheets、Figma 和 Slack 的外部写入操作仅限用户发起的主对话调用，即使在允许读取时也始终强制每次单独审批，设为“禁止”时会被直接阻止。
 
 待审批时，打开右侧助理面板的“审批”页签，或点击聊天中的“查看审批”；窄屏可用右上角面板按钮打开。核对范围后选择“允许读取 / 拒绝”。本次批准仅适用于该次读取，处理状态会保留；“动态”页签展示执行计划和会话动态。
 
@@ -171,6 +171,17 @@ GitHub App 的回调地址必须与 `HALO_ORIGIN` 对应。修改访问域名时
 
 Figma 文件和节点数据会在返回给模型前进行结构化精简与数量限制。发表评论（`figma__post_comment`）仅允许在用户发起的主对话中执行，且即使 Figma 权限设为“允许”也始终需要逐次人工确认。
 
+### Slack
+
+通过 Slack OAuth v2 连接 Slack 工作区，支持列出频道、读取频道历史与线索回复、搜索消息，以及经逐次人工审批后发送消息。
+
+1. 确保 `HALO_ORIGIN` 配置为 **HTTPS** 地址（Slack OAuth v2 强制要求 HTTPS 回调地址；使用本地 Docker Compose 时，Caddy 默认提供 `https://halo.localhost`）。
+2. 在 [Slack API Apps](https://api.slack.com/apps) 创建应用，进入 **OAuth & Permissions**，在 **Redirect URLs** 中添加 `<HALO_ORIGIN>/api/connectors/slack/oauth/callback`。
+3. 在 **User Token Scopes** 中配置权限：`channels:read`、`groups:read`、`im:read`、`mpim:read`、`channels:history`、`groups:history`、`im:history`、`mpim:history`、`search:read`、`chat:write` 和 `users:read`。
+4. 从 **Basic Information** 复制 **Client ID** 和 **Client Secret**，在 `.env` 中设置 `SLACK_CLIENT_ID` 和 `SLACK_CLIENT_SECRET`，重启 Halo 后在“设置 → 第三方连接”中点击“连接”。
+
+同时支持开启令牌轮换（自动刷新）和永不过期的用户令牌。读取结果会发送给当前模型服务；发送消息（`slack__send_message`）仅限用户发起的主对话使用，每次发送前都必须经人工一次性审批确认。
+
 ## 人格与长期记忆
 
 首次启动会在 `~/.halo/workspace/` 创建以下文件，已有文件会保留。可在“设置 → 人格与记忆”中编辑，关闭设置时自动保存，下一项适用任务生效。
@@ -204,6 +215,7 @@ Figma 文件和节点数据会在返回给模型前进行结构化精简与数�
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | 可选，使用自己的 GitHub App 时成对设置 |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | 连接 Google 服务所需的 Web OAuth 客户端凭据 |
 | `FIGMA_CLIENT_ID` / `FIGMA_CLIENT_SECRET` | 可选，连接 Figma 所需的 OAuth 2.0 客户端凭据 |
+| `SLACK_CLIENT_ID` / `SLACK_CLIENT_SECRET` | 可选，连接 Slack 所需的 OAuth v2 客户端凭据（需要 HTTPS 的 `HALO_ORIGIN`） |
 
 Compose 会显式传入其中部分变量，完整配置以 [compose.yaml](compose.yaml) 为准。客户端密钥只保存在服务端，不要提交到 Git。
 
@@ -231,7 +243,7 @@ Manual 下，工作区内的离线操作直接进 SRT。Manual 清单中的现�
 - **本地工具沙箱。** Pi Durable 的 `read`、`write`、`edit` 和 `bash` 在 Anthropic SRT 中运行，Docker 部署同样使用 SRT。工具的工作目录为 `~/.halo/workspace/`。出站网络默认关闭，访问范围由部署策略决定。沙箱限制对 Halo 数据目录、`SOUL.md` 和 `MEMORY.md` 的访问。SRT 启动自检失败时，本地工具停用。macOS 原生部署使用 Seatbelt，需要 `ripgrep`。Linux 需要 `bubblewrap`、`socat` 和 `ripgrep`，服务镜像已包含这些依赖。Docker 宿主机需允许 bubblewrap 在服务容器内创建命名空间。
 - **数据边界**：自托管保留应用状态，云端模型仍会收到对话及任务使用的资料。连接凭据加密不等于数据库、附件或整个工作目录加密。
 - **恢复边界**：对话、审批和任务状态会持久化。恢复时复用已完成操作的回执；文件写入或命令执行结果不确定时，停止自动重放，需要核实后手动发起任务。
-- **能力范围**：GitHub 和 Google Calendar 连接目前只读；Gmail 支持可选的纯文本发信，每封草稿均需在已授权浏览器中经用户显式审批；Google Drive、Google Docs、Google Sheets 和 Figma 支持读取（含 Figma 节点图片导出）与非破坏性写入，且每次外部写入均需在用户发起的主对话中完成一次性审批。搜索、图片理解和 PDF 视觉分析受模型能力约束。子代理有独立的工具限制，定时任务不能修改长期记忆或执行外部写入操作。
+- **能力范围**：GitHub 和 Google Calendar 连接目前只读；Gmail 支持可选的纯文本发信，每封草稿均需在已授权浏览器中经用户显式审批；Google Drive、Google Docs、Google Sheets、Figma 和 Slack 支持读取（含 Figma 节点图片导出）与非破坏性写入，且每次外部写入均需在用户发起的主对话中完成一次性审批。搜索、图片理解和 PDF 视觉分析受模型能力约束。子代理有独立的工具限制，定时任务不能修改长期记忆或执行外部写入操作。
 
 ## 部署与备份
 

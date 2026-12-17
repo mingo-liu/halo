@@ -140,6 +140,7 @@ export class AgentRuntime {
     github: config.github,
     google: config.google,
     figma: config.figma,
+    slack: config.slack,
     origin: config.origin ?? `http://${config.host}:${config.port}`,
     mailEnabled: !!config.google && !config.demo,
   })) {

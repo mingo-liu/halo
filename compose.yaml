@@ -12,6 +12,8 @@ services:
       GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
       FIGMA_CLIENT_ID: ${FIGMA_CLIENT_ID:-}
       FIGMA_CLIENT_SECRET: ${FIGMA_CLIENT_SECRET:-}
+      SLACK_CLIENT_ID: ${SLACK_CLIENT_ID:-}
+      SLACK_CLIENT_SECRET: ${SLACK_CLIENT_SECRET:-}
     volumes:
       - halo-data:/data
       - halo-workspace:/home/node/.halo/workspace

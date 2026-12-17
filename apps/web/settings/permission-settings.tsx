@@ -18,6 +18,7 @@ const builtInGroupLabels: Record<string, string> = {
   docs: 'Google Docs 读取',
   sheets: 'Google Sheets 读取',
   figma: 'Figma 读取（写入始终询问）',
+  slack: 'Slack 读取',
 };
 
 export function PermissionSettings({ ref, requests, refresh, onUnsavedChange }: {

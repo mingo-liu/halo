@@ -36,6 +36,14 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
     figmaTools.map((tool) => tool.name).sort(),
     ['export_node_image', 'get_file_summary', 'get_node', 'list_comments', 'post_comment'],
   );
+  const slackTools = await connectors.listMcpTools('slack');
+  assert.deepEqual(slackTools.map((tool) => tool.name).sort(), [
+    'get_channel_history',
+    'get_thread_replies',
+    'list_channels',
+    'search_messages',
+    'send_message',
+  ]);
 
   for (const name of [
     'github__list_repositories',
@@ -54,6 +62,10 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
     'figma__get_node',
     'figma__list_comments',
     'figma__export_node_image',
+    'slack__list_channels',
+    'slack__get_channel_history',
+    'slack__get_thread_replies',
+    'slack__search_messages',
   ]) {
     assert.equal(replayPolicy(name), 'safe');
     assert.equal(hasSideEffect(name), false);
@@ -70,6 +82,7 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
     'sheets__update_range',
     'sheets__append_rows',
     'figma__post_comment',
+    'slack__send_message',
   ]) {
     assert.equal(replayPolicy(name), 'unsafe');
     assert.equal(hasSideEffect(name), true);
@@ -89,6 +102,7 @@ test('in-process MCP servers expose fine-grained read-only tools and catalog enf
     { id: 'docs', category: 'productivity', featured: true },
     { id: 'sheets', category: 'productivity', featured: true },
     { id: 'github', category: 'developer', featured: true },
+    { id: 'slack', category: 'communication', featured: true },
     { id: 'figma', category: 'design', featured: true },
   ]);
 });

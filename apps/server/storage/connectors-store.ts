@@ -43,6 +43,7 @@ export const DEFAULT_PERMISSION_POLICIES: Readonly<Record<string, PermissionMode
   docs: 'ask',
   sheets: 'ask',
   figma: 'ask',
+  slack: 'ask',
 };
 
 const activeRunStatuses = "('queued', 'running', 'retry_wait', 'waiting_approval')";

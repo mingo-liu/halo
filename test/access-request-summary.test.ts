@@ -62,6 +62,17 @@ test('unrecognized stored scopes point to the original details instead of guessi
   }
 });
 
+test('Slack read and write summaries format channel, query, and message preview', () => {
+  assert.equal(accessRequestSummary({ tool: 'slack__list_channels', scope: '{}' }), '查看 Slack 频道列表');
+  assert.equal(accessRequestSummary({ tool: 'slack__get_channel_history', scope: JSON.stringify({ channelId: 'C123' }) }), '频道：C123');
+  assert.equal(accessRequestSummary({ tool: 'slack__get_thread_replies', scope: JSON.stringify({ channelId: 'C123', threadTs: '1700000000.000100' }) }), '频道 C123 · 线索回复');
+  assert.equal(accessRequestSummary({ tool: 'slack__search_messages', scope: JSON.stringify({ query: 'deploy' }) }), '搜索 Slack 消息：deploy');
+  assert.equal(accessRequestSummary({ tool: 'slack__send_message', scope: JSON.stringify({ channelId: 'C123', text: 'Hello team' }) }), '向频道 C123 发送消息：Hello team');
+  assert.equal(accessRequestSummary({ tool: 'slack__send_message', scope: JSON.stringify({ channelId: 'C123', text: 'Replying in thread', threadTs: '1700000000.000100' }) }), '向频道 C123 线索回复：Replying in thread');
+  assert.equal(isConnectorWriteTool('slack__send_message'), true);
+  assert.equal(isConnectorWriteTool('slack__list_channels'), false);
+});
+
 test('Google Drive, Docs, and Sheets summaries and write-tool detection work accurately', () => {
   assert.equal(accessRequestSummary({ tool: 'drive__list_files', scope: JSON.stringify({ query: 'roadmap' }) }), '搜索云端硬盘：roadmap');
   assert.equal(accessRequestSummary({ tool: 'drive__list_files', scope: JSON.stringify({ folderId: 'folder_1' }) }), '查看云端硬盘文件夹：folder_1');
@@ -85,6 +96,7 @@ test('Google Drive, Docs, and Sheets summaries and write-tool detection work acc
   assert.equal(isConnectorWriteTool('docs__append_text'), true);
   assert.equal(isConnectorWriteTool('sheets__update_range'), true);
   assert.equal(isConnectorWriteTool('figma__post_comment'), true);
+  assert.equal(isConnectorWriteTool('slack__send_message'), true);
   assert.equal(isConnectorWriteTool('drive__list_files'), false);
   assert.equal(isConnectorWriteTool('docs__get_document'), false);
   assert.equal(isConnectorWriteTool('sheets__read_range'), false);

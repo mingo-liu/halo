@@ -11,18 +11,20 @@ import {
   figmaAuthorizationMessages,
   githubAuthorizationMessages,
   googleAuthorizationMessages,
+  slackAuthorizationMessages,
 } from './connector-authorization.ts';
-import { FigmaIcon, GitHubIcon, GmailIcon, GoogleCalendarIcon, GoogleDocsIcon, GoogleDriveIcon, GoogleSheetsIcon } from './connector-icons.tsx';
+import { FigmaIcon, GitHubIcon, GmailIcon, GoogleCalendarIcon, GoogleDocsIcon, GoogleDriveIcon, GoogleSheetsIcon, SlackIcon } from './connector-icons.tsx';
 
 type DirectoryTab = 'available' | 'connected';
 
 const categoryTitles: Record<ConnectorCategory, string> = {
   productivity: '效率工具',
+  communication: '通讯协作',
   developer: '开发工具',
   design: '设计工具',
 };
 
-const categoryOrder: readonly ConnectorCategory[] = ['productivity', 'developer', 'design'];
+const categoryOrder: readonly ConnectorCategory[] = ['productivity', 'communication', 'developer', 'design'];
 
 const capabilityTitles: Record<string, string> = {
   gmail: '读取邮件（MCP）',
@@ -38,6 +40,7 @@ function ConnectorIcon({ icon }: { icon: ConnectorView['icon'] }) {
     case 'docs': return <GoogleDocsIcon />;
     case 'sheets': return <GoogleSheetsIcon />;
     case 'figma': return <FigmaIcon />;
+    case 'slack': return <SlackIcon />;
   }
 }
 
@@ -52,9 +55,10 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
   const [tokenInput, setTokenInput] = useState('');
   const [statusMessage, setStatusMessage] = useState(() => {
     const params = new URLSearchParams(location.search);
-    if (params.get('github') === 'connected') return 'GitHub 已连接。';
-    if (params.get('google') === 'connected') return 'Google 服务已连接。';
-    if (params.get('figma') === 'connected') return 'Figma 已连接。';
+    if (params.get('github') === 'connected') return t('GitHub 已连接。');
+    if (params.get('google') === 'connected') return t('Google 服务已连接。');
+    if (params.get('figma') === 'connected') return t('Figma 已连接。');
+    if (params.get('slack') === 'connected') return t('Slack 已连接。');
     return '';
   });
   const [error, setError] = useState(() => {
@@ -65,6 +69,8 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
     if (Object.hasOwn(googleAuthorizationMessages, google)) return googleAuthorizationMessages[google] ?? '';
     const figma = params.get('figma') ?? '';
     if (Object.hasOwn(figmaAuthorizationMessages, figma)) return figmaAuthorizationMessages[figma] ?? '';
+    const slack = params.get('slack') ?? '';
+    if (Object.hasOwn(slackAuthorizationMessages, slack)) return slackAuthorizationMessages[slack] ?? '';
     return '';
   });
   const authorization = useRef<AbortController | undefined>(undefined);
@@ -86,10 +92,11 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
       .catch((cause: unknown) => { if (!controller.signal.aborted) setError(errorMessage(cause)); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     const url = new URL(location.href);
-    if (url.searchParams.has('github') || url.searchParams.has('google') || url.searchParams.has('figma')) {
+    if (url.searchParams.has('github') || url.searchParams.has('google') || url.searchParams.has('figma') || url.searchParams.has('slack')) {
       url.searchParams.delete('github');
       url.searchParams.delete('google');
       url.searchParams.delete('figma');
+      url.searchParams.delete('slack');
       history.replaceState(null, '', url.pathname + url.search + url.hash);
     }
     return () => { controller.abort(); authorization.current?.abort(); };
