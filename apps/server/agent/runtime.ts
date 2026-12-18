@@ -770,19 +770,18 @@ export class AgentRuntime {
       this.#store.markWaiting(item.id, false);
       const current = required(this.#store.getRun(item.id));
       if (current.revision !== attempt.revision || current.cancelRequested) return;
-      const operations = this.#store.operationsForRun(item.id);
+      const operations = this.#store.operationsForRun(item.id).filter((entry) => entry.revision === current.revision);
       if (operations.some((entry) => entry.replay === 'unsafe' && (entry.status === 'uncertain' || entry.status === 'started'))) {
         await this.#finish(current, 'failed', '操作可能已部分执行，执行结果不确定。请核实文件或外部系统后，再手动发起任务。', last, 'unsafe_operation');
         return;
       }
       if (state.status === 'unanswered') {
         const reason = state.reason ?? 'unknown';
-        const entries = await this.#entries(conversation, current.firstEntry ?? attempt.afterEntry);
+        const entries = await this.#entries(conversation, attempt.afterEntry, last);
         const messages = entries.flatMap((entry) => entry.model ?? []);
         const failure = messages.findLast((message) => message.role === 'assistant' && message.stopReason === 'error');
         const retryable = transientFailure(reason, failure?.role === 'assistant' ? failure : undefined);
-        const denied = this.#store.accessRequestsForRun(item.id)
-          .some((entry) => ['rejected', 'expired'].includes(entry.status));
+        const denied = this.#store.hasDeniedAccess(item.id, attempt.revision);
         const unsafe = operations.some((entry) => entry.replay === 'unsafe') || messages.some((message) => message.role === 'assistant'
           && message.content.some((part) => part.type === 'toolCall' && hasSideEffect(part.name)
             && !operations.some((entry) => entry.callId === part.id && entry.replay === 'safe' && entry.status === 'completed')));

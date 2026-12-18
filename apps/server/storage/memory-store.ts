@@ -858,7 +858,8 @@ export class MemoryStore {
       `SELECT j.id, j.threadId, j.generation, j.fromSeq, j.targetSeq, j.state,
         COALESCE(q.attempts, 0) AS attempts, q.lastError, j.createdAt, j.updatedAt
        FROM memory_distill_jobs j
-       LEFT JOIN memory_distill_queue q ON q.threadId = j.threadId
+       LEFT JOIN memory_distill_queue q ON q.threadId = j.threadId AND q.generation = j.generation
+         AND j.state IN ('extracting', 'planned', 'parked')
        WHERE j.state IN ('extracting', 'planned', 'parked') OR j.rowid IN (
          SELECT rowid FROM memory_distill_jobs ORDER BY updatedAt DESC LIMIT ?
        )

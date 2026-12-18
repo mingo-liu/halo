@@ -28,7 +28,7 @@ test('fresh Store sets PRAGMA user_version to latest schema version', async (t) 
   } finally {
     store.close();
   }
-  assert.equal(getUserVersion(path), 8);
+  assert.equal(getUserVersion(path), 9);
 });
 
 test('reopening an already-migrated DB skips v1 migrations and preserves data', async (t) => {
@@ -58,7 +58,7 @@ test('reopening an already-migrated DB skips v1 migrations and preserves data', 
     store.close();
   }
 
-  assert.equal(getUserVersion(path), 8);
+  assert.equal(getUserVersion(path), 9);
   const check = new DatabaseSync(path, { readOnly: true });
   try {
     const index = z.object({ sql: z.string() }).parse(
@@ -70,7 +70,7 @@ test('reopening an already-migrated DB skips v1 migrations and preserves data', 
   }
 });
 
-test('legacy user_version = 0 database upgrades to version 1 and preserves data', async (t) => {
+test('legacy user_version = 0 database upgrades to the latest version and preserves data', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'halo-store-legacy-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, 'app.sqlite');
@@ -97,7 +97,7 @@ test('legacy user_version = 0 database upgrades to version 1 and preserves data'
   } finally {
     store.close();
   }
-  assert.equal(getUserVersion(path), 8);
+  assert.equal(getUserVersion(path), 9);
 });
 
 test('v1 database migrates memory_records into memory_entries_meta and preserves tombstones', async (t) => {
@@ -130,7 +130,7 @@ test('v1 database migrates memory_records into memory_entries_meta and preserves
   } finally {
     store.close();
   }
-  assert.equal(getUserVersion(path), 8);
+  assert.equal(getUserVersion(path), 9);
 });
 
 test('opening a DB with a newer PRAGMA user_version throws without mutating the database', async (t) => {
@@ -152,4 +152,67 @@ test('opening a DB with a newer PRAGMA user_version throws without mutating the 
   } finally {
     check.close();
   }
+});
+
+test('v9 quarantines orphan rows, repairs optional links and enforces foreign keys on reopen', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'halo-store-v9-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'app.sqlite');
+  const seed = new Store(path);
+  const run = seed.createRun({ prompt: 'keep', trigger: 'manual', requestKey: randomUUID() });
+  seed.dispatchAttempt(seed.createAttempt(run.id, 0), 1);
+  const request = seed.createAccessRequest({ runId: run.id, taskId: 1, group: 'web', tool: 'search_web',
+    scope: '{}', digest: 'test', expiresAt: Date.now() + 60_000 });
+  seed.decideAccessRequest(request.id, 'rejected');
+  const lost = seed.createRun({ prompt: 'recoverable', trigger: 'manual', requestKey: randomUUID() });
+  seed.close();
+
+  const db = new DatabaseSync(path);
+  try {
+    db.exec(`PRAGMA foreign_keys = OFF;
+      ALTER TABLE access_requests DROP COLUMN revision;
+      PRAGMA user_version = 8;
+      INSERT INTO connector_services (serviceId, providerId, revision, checkedAt) VALUES ('github', 'github', 'missing', 0);
+      INSERT INTO memory_batch_files VALUES ('missing', 'MEMORY.md', 0, 1, '', '', '', 'recoverable');`);
+    db.prepare('DELETE FROM threads WHERE id = ?').run(lost.threadId);
+    db.prepare('UPDATE runs SET retryOf = ? WHERE id = ?').run(lost.id, run.id);
+  } finally { db.close(); }
+
+  for (let i = 0; i < 2; i++) {
+    const store = new Store(path);
+    try {
+      const sql = store.plans.db;
+      assert.deepEqual(sql.prepare('PRAGMA foreign_key_check').all(), []);
+      assert.equal(store.getRun(run.id)?.retryOf, null);
+      assert.equal(store.hasDeniedAccess(run.id, run.revision), true);
+      assert.equal(store.getRun(lost.id), undefined);
+      assert.equal(sql.prepare('SELECT prompt FROM orphaned_v9_run_inputs').get()?.prompt, 'recoverable');
+      assert.equal(sql.prepare('SELECT afterContent FROM orphaned_v9_memory_batch_files').get()?.afterContent, 'recoverable');
+      assert.equal(store.connectors.getService('github'), undefined);
+      assert.throws(() => sql.prepare("INSERT INTO run_models VALUES ('missing', '{}')").run(), /FOREIGN KEY/);
+      sql.exec(`INSERT INTO memory_batches VALUES ('b', 'key', '{}', 'ui', 'pending', 1, 1);
+        INSERT INTO memory_batch_files VALUES ('b', 'MEMORY.md', 0, 1, '', '', '', '');
+        DELETE FROM memory_batches WHERE id = 'b';`);
+      assert.deepEqual(store.memory.getBatchFiles('b'), []);
+    } finally { store.close(); }
+  }
+});
+
+test('an unrecognized foreign key violation rolls back v9 repairs and preserves the old version', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'halo-store-v9-rollback-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'app.sqlite');
+  new Store(path).close();
+  const db = new DatabaseSync(path);
+  try {
+    db.exec(`PRAGMA user_version = 8;
+      PRAGMA foreign_keys = OFF;
+      CREATE TABLE extra (runId TEXT REFERENCES runs(id));
+      INSERT INTO extra VALUES ('missing');
+      INSERT INTO run_models VALUES ('missing', '{}');`);
+    assert.throws(() => new Store(path), /Unresolved foreign key violations/);
+    assert.equal(getUserVersion(path), 8);
+    assert.equal(db.prepare('SELECT runId FROM run_models').get()?.runId, 'missing');
+    assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'orphaned_v9_run_models'").get(), undefined);
+  } finally { db.close(); }
 });

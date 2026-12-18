@@ -8,6 +8,8 @@ import { readConfig } from '../apps/server/config.ts';
 import { GitHubOAuth, githubCallbackPath } from '../apps/server/connectors/auth/github-oauth.ts';
 import { ConnectorManager } from '../apps/server/connectors/manager.ts';
 import { createServer } from '../apps/server/http.ts';
+import { createConnectorWatchSourceReader } from '../apps/server/watches/sources.ts';
+import { WatchWorker } from '../apps/server/watches/worker.ts';
 import { Store } from '../apps/server/storage/store.ts';
 import { connectorAuthorizeResponse, connectorView } from '../packages/contracts/index.ts';
 
@@ -144,7 +146,27 @@ test('refresh rotates encrypted credentials once for concurrent readers and disc
     assert.doesNotMatch(JSON.stringify(store.connectors.getAccount('github')), secrets);
     t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 9 * 60 * 60_000 });
     failRefresh = true;
-    await assert.rejects(connectors.check('github'), /授权失败/);
+    await assert.rejects(connectors.check('github'), { statusCode: 401, message: /授权失败/ });
+    store.setPermissions({ ...store.getPermissions(), github: 'allow' });
+    const snapshot = connectors.watchConnectorSnapshot('github');
+    assert.ok(snapshot.binding);
+    const watch = store.watches.create({
+      title: 'Issue', timezone: 'UTC', intervalMinutes: 15,
+      rule: { kind: 'github.issue_state', owner: 'octo', repository: 'halo', number: 1 },
+    });
+    store.watches.enable(watch.id, watch.version, snapshot.binding.serviceRevision, snapshot);
+    const worker = new WatchWorker({
+      store, connectorSnapshot: (service) => connectors.watchConnectorSnapshot(service),
+      reader: createConnectorWatchSourceReader((service, expected, action) => connectors.withWatchAccessToken(service, expected, action)),
+      onAuthFailure: (service, revision, message) => connectors.markWatchAuthFailure(service, revision, message),
+    });
+    try {
+      assert.equal(await worker.tick(), 1);
+      await worker.drain();
+      assert.partialDeepStrictEqual(store.watches.get(watch.id), { status: 'blocked', statusReason: 'auth_invalid' });
+      assert.equal(store.watches.getState(watch.id)?.nextCheckAt, null);
+      assert.equal(await worker.tick(), 0);
+    } finally { await worker.close(); }
     assert.equal(connectors.view('github').connection.status, 'error');
     failRefresh = false;
     let finish: (response: Response) => void = () => { throw new Error('Refresh not started'); };
@@ -223,4 +245,20 @@ test('unconfigured authorization starts registration and does not affect existin
     assert.equal((await server.inject({ method: 'PUT', url: '/api/connectors/github/token', headers, payload: { token: 'github_pat_fixture' } })).statusCode, 200);
     assert.equal(connectorView.parse((await server.inject({ method: 'POST', url: '/api/connectors/github/check', headers })).json()).connection.status, 'connected');
   } finally { await server.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('GitHub token exchange distinguishes invalid credentials from temporary and malformed responses', async (t) => {
+  const github = new GitHubOAuth(oauth);
+  let response: Response;
+  t.mock.method(globalThis, 'fetch', async () => response);
+  for (const [providerResponse, statusCode] of [
+    [new Response(null, { status: 401 }), 401],
+    [Response.json({ error: 'invalid_grant' }, { status: 400 }), 401],
+    [Response.json({ error: 'temporarily_unavailable' }), 502],
+    [Response.json({ error: 'bad_refresh_token' }, { status: 503 }), 502],
+    [Response.json({}), 502],
+  ] as const) {
+    response = providerResponse;
+    await assert.rejects(github.exchange({ grant_type: 'refresh_token' }), { statusCode });
+  }
 });
