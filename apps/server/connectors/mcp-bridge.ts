@@ -36,25 +36,33 @@ export function buildConnectorTools(
     description: spec.modelDescription,
     parameters: spec.parameters,
     async execute(args, api, context) {
-      const run = currentRun(api.conversationId);
       if (spec.mode === 'write') {
-        if (run.trigger !== 'manual' || run.scheduleId !== null || store.subagentForRun(run.id)) {
-          throw new HttpError(403, '只有用户发起的主对话可以执行外部写入操作。');
+        let started = false;
+        try {
+          const run = currentRun(api.conversationId);
+          if (run.trigger !== 'manual' || run.scheduleId !== null || store.subagentForRun(run.id)) {
+            throw new HttpError(403, '只有用户发起的主对话可以执行外部写入操作。');
+          }
+          if (store.getPermission(spec.permissionGroup) === 'deny') {
+            throw new HttpError(403, '权限中心已禁止此操作。');
+          }
+          const revision = connectors.serviceRevision(spec.serviceId);
+          if (revision === null) {
+            throw new HttpError(409, '请先在设置中连接所需服务。');
+          }
+          const digest = connectorWriteDigest(run, api.callId, spec.haloName, args, revision);
+          if (!store.claimAccess(api.taskId, spec.permissionGroup, digest)) {
+            throw new HttpError(403, '本次外部写入授权无效或已被使用。');
+          }
+          started = true;
+          const output = await connectors.callTool(spec.serviceId, spec.mcpName, args, context.abortSignal);
+          return textResult(output);
+        } catch (error) {
+          if (!started) store.settleOperation(api.taskId, true, false);
+          throw error;
         }
-        if (store.getPermission(spec.permissionGroup) === 'deny') {
-          throw new HttpError(403, '权限中心已禁止此操作。');
-        }
-        const revision = connectors.serviceRevision(spec.serviceId);
-        if (revision === null) {
-          throw new HttpError(409, '请先在设置中连接所需服务。');
-        }
-        const digest = connectorWriteDigest(run, api.callId, spec.haloName, args, revision);
-        if (!store.claimAccess(api.taskId, spec.permissionGroup, digest)) {
-          throw new HttpError(403, '本次外部写入授权无效或已被使用。');
-        }
-        const output = await connectors.callTool(spec.serviceId, spec.mcpName, args, context.abortSignal);
-        return textResult(output);
       }
+      currentRun(api.conversationId);
       const output = await permitted(
         spec.permissionGroup,
         api.taskId,

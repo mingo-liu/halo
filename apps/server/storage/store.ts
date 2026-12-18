@@ -1099,10 +1099,11 @@ export class Store {
       return required(this.#one(operationRow, 'SELECT * FROM tool_operations WHERE id = ?', id));
     });
   }
-  settleOperation(taskId: number, failed: boolean) {
-    this.#db.prepare(`UPDATE tool_operations SET status = CASE WHEN replay = 'unsafe' AND ? = 1 THEN 'uncertain'
+  settleOperation(taskId: number, failed: boolean, uncertain = failed) {
+    this.#db.prepare(`UPDATE tool_operations SET status = CASE WHEN replay = 'unsafe' AND ? = 1 AND ? = 1 THEN 'uncertain'
       WHEN ? = 1 THEN 'failed' ELSE 'completed' END, updatedAt = ?
-      WHERE taskId = ? AND (replay = 'unsafe' OR status != 'completed')`).run(Number(failed), Number(failed), Date.now(), taskId);
+      WHERE taskId = ? AND status = 'started'`)
+      .run(Number(failed), Number(uncertain), Number(failed), Date.now(), taskId);
   }
   reuseOperation(runId: string, operationId: string) {
     const parent = required(this.getRun(runId));

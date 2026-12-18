@@ -441,3 +441,34 @@ test('stale completion cannot settle another attempt, cancel its work or overrid
     assert.equal(store.listInbox().length, 1);
   } finally { store.close(); }
 });
+
+test('a non-zero bash exit code settles as failed rather than uncertain and allows subsequent tool calls', { timeout: 15_000 }, async (t) => {
+  const state = await fixture(t, (_body, response, index) => {
+    if (index === 0) call(response, 'bash', { command: 'exit 1' });
+    else if (index === 1) call(response, 'bash', { command: 'printf ok > recovered.txt' });
+    else answer(response, '测试失败后已修复并重跑成功');
+  });
+  const path = join(state.workspace, 'recovered.txt');
+  const original = await submit(state);
+  const done = await waitFor(state, original.id, (view) => isTerminal(view.run.status));
+  assert.equal(done.run.status, 'succeeded');
+  assert.equal(done.operations.length, 2);
+  assert.equal(done.operations[0]?.status, 'failed');
+  assert.equal(done.operations[1]?.status, 'completed');
+  assert.equal(await readFile(path, 'utf8'), 'ok');
+  assert.equal(state.requests(), 3);
+});
+
+test('a model failure after a non-zero bash exit still blocks automatic retry', { timeout: 15_000 }, async (t) => {
+  const state = await fixture(t, (_body, response, index) => index === 0
+    ? call(response, 'bash', { command: 'printf x >> nonzero.txt; exit 2' }) : fail(response));
+  const path = join(state.workspace, 'nonzero.txt');
+  const original = await submit(state);
+  const done = await waitFor(state, original.id, (view) => isTerminal(view.run.status));
+  assert.equal(done.run.status, 'failed');
+  assert.equal(done.run.lastErrorCode, 'unsafe_operation');
+  assert.equal(done.run.retryCount, 0);
+  assert.equal(done.operations[0]?.status, 'failed');
+  assert.equal(await readFile(path, 'utf8'), 'x');
+  assert.equal(state.requests(), 2);
+});
