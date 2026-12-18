@@ -368,3 +368,67 @@ test('bounded backlog, parked job retries, and HTTP settings/jobs endpoints', as
   assert.match(readWorkspaceFile(localDir, 'MEMORY.md'), /Always use UTC timestamps/);
   assert.equal(store.memory.getDistillJob(parked!.id)?.state, 'completed');
 });
+
+test('MemoryDistiller pause drains in-flight work, blocks consolidation while running/paused, and resumes cleanly', async (t) => {
+  const localDir = mkdtempSync(join(tmpdir(), 'halo-mem-p2-pause-'));
+  t.after(() => rmSync(localDir, { recursive: true, force: true }));
+  initializeWorkspace(localDir);
+  const store = new Store(join(localDir, 'app.sqlite'));
+  t.after(() => store.close());
+  store.memory.setAutoDistillEnabled(true);
+
+  const thread = store.createThread('Pause test');
+  const { run, input } = finishManualRun(store, thread.id, 'Remember to use ISO-8601 dates');
+  // Make hot memory eligible for consolidation if not blocked by running/paused state.
+  store.memory.incrementAutoWrites(25);
+
+  let enteredExtractor!: () => void;
+  const extractorEntered = new Promise<void>((resolve) => { enteredExtractor = resolve; });
+  let extractorAborted = false;
+  let blockExtractor = true;
+
+  const distiller = new MemoryDistiller(localDir, store, undefined, false, {
+    idleDebounceMs: 0,
+    maxWaitMs: 0,
+    retryBaseMs: 0,
+    extractor: async ({ signal }) => {
+      if (blockExtractor) {
+        enteredExtractor();
+        return await new Promise<string>((_resolve, reject) => {
+          signal.addEventListener('abort', () => {
+            extractorAborted = true;
+            reject(signal.reason ?? new Error('aborted'));
+          }, { once: true });
+        });
+      }
+      return JSON.stringify({
+        actions: [{
+          action: 'remember',
+          text: 'Use ISO-8601 dates',
+          category: 'rule',
+          runId: run.id,
+          inputId: input.id,
+          quote: 'use ISO-8601 dates',
+        }],
+      });
+    },
+  });
+
+  const inFlight = distiller.tick(Date.now() + 600_000);
+  await extractorEntered;
+  // While #running is active, shouldConsolidate() must return false.
+  assert.equal(distiller.shouldConsolidate(Date.now() + 8 * 86_400_000), false);
+
+  await distiller.pause();
+  await inFlight;
+  assert.equal(extractorAborted, true);
+  // While paused, tick() and shouldConsolidate() both return false.
+  assert.equal(await distiller.tick(Date.now() + 600_000), false);
+  assert.equal(distiller.shouldConsolidate(Date.now() + 8 * 86_400_000), false);
+
+  // Resume allows distillation to complete normally.
+  blockExtractor = false;
+  distiller.resume();
+  assert.equal(await distiller.tick(Date.now() + 600_000), true);
+  assert.match(readWorkspaceFile(localDir, 'MEMORY.md'), /Use ISO-8601 dates/);
+});
