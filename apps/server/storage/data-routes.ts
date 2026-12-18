@@ -59,27 +59,33 @@ export function registerDataRoutes(server: FastifyInstance, context: DataRouteCo
       released = true;
       context.endMaintenance();
     }
-    async function* records() {
-      try {
-        const { store, runtime, connectors } = context.current();
-        yield JSON.stringify({ kind: 'manifest', version: 1, exportedAt: new Date().toISOString(), format: 'halo-ndjson' }) + '\n';
-        for (const record of store.exportRecords()) yield JSON.stringify(record) + '\n';
-        for (const record of store.mail.exportRecords()) yield JSON.stringify(record) + '\n';
-        yield JSON.stringify({ kind: 'connectors', value: connectors.listViews() }) + '\n';
-        for (const item of store.listThreads(true)) {
-          let before: number | undefined;
-          do {
-            const page = await runtime.history(item.id, before);
-            for (const entry of page.items) yield JSON.stringify({ kind: 'history', threadId: item.id, value: entry }) + '\n';
-            before = page.cursor === null ? undefined : Number(page.cursor);
-          } while (before !== undefined);
-        }
-        yield JSON.stringify({ kind: 'end', completed: true }) + '\n';
-      } finally { releaseExport(); }
+    try {
+      async function* records() {
+        try {
+          const { store, runtime, connectors } = context.current();
+          yield JSON.stringify({ kind: 'manifest', version: 1, exportedAt: new Date().toISOString(), format: 'halo-ndjson' }) + '\n';
+          for (const record of store.exportRecords()) yield JSON.stringify(record) + '\n';
+          for (const record of store.mail.exportRecords()) yield JSON.stringify(record) + '\n';
+          yield JSON.stringify({ kind: 'connectors', value: connectors.listViews() }) + '\n';
+          for (const item of store.listThreads(true)) {
+            let before: number | undefined;
+            do {
+              const page = await runtime.history(item.id, before);
+              for (const entry of page.items) yield JSON.stringify({ kind: 'history', threadId: item.id, value: entry }) + '\n';
+              before = page.cursor === null ? undefined : Number(page.cursor);
+            } while (before !== undefined);
+          }
+          yield JSON.stringify({ kind: 'end', completed: true }) + '\n';
+        } finally { releaseExport(); }
+      }
+      const stream = Readable.from(records());
+      stream.once('close', releaseExport);
+      reply.raw.once('close', releaseExport);
+      return reply.type('application/x-ndjson').header('content-disposition', 'attachment; filename="halo-data.ndjson"').send(stream);
+    } catch (error) {
+      releaseExport();
+      throw error;
     }
-    const stream = Readable.from(records());
-    stream.once('close', releaseExport);
-    return reply.type('application/x-ndjson').header('content-disposition', 'attachment; filename="halo-data.ndjson"').send(stream);
   });
   server.post('/api/data/reset', async (request) => {
     z.object({ confirmation: z.literal('重置 Halo') }).strict().parse(request.body);

@@ -173,6 +173,7 @@ export class MemoryDistiller {
 
   #running: Promise<boolean> | undefined;
   #inFlight: { threadId: string; generation: number; controller: AbortController } | undefined;
+  #paused = false;
   #stopping = false;
 
   constructor(directory: string, store: Store, models?: ModelService, demo = false, options: MemoryDistillerOptions = {}) {
@@ -205,6 +206,17 @@ export class MemoryDistiller {
     this.#inFlight?.controller.abort(new Error('Automatic memory distillation disabled or stopping.'));
   }
 
+  async pause(): Promise<void> {
+    this.#paused = true;
+    this.abortAll();
+    await this.#running?.catch(() => undefined);
+  }
+
+  resume(): void {
+    if (this.#stopping) return;
+    this.#paused = false;
+  }
+
   async stop(): Promise<void> {
     this.#stopping = true;
     this.abortAll();
@@ -212,7 +224,7 @@ export class MemoryDistiller {
   }
 
   tick(now = Date.now()): Promise<boolean> {
-    if (this.#stopping) return Promise.resolve(false);
+    if (this.#stopping || this.#paused) return Promise.resolve(false);
     if (this.#running) return this.#running;
     this.#running = this.#processOne(now)
       .catch((error: unknown) => {
@@ -224,7 +236,7 @@ export class MemoryDistiller {
   }
 
   #isStillEligible(threadId: string, generation: number, jobId: string): boolean {
-    if (this.#stopping) return false;
+    if (this.#stopping || this.#paused) return false;
     const settings = this.#store.memory.getSettings();
     if (!settings.autoDistillEnabled || settings.generation !== generation) return false;
     if (!this.#store.getThread(threadId)) return false;
@@ -549,6 +561,7 @@ export class MemoryDistiller {
   }
 
   shouldConsolidate(now = Date.now()): boolean {
+    if (this.#stopping || this.#paused || this.#running) return false;
     const settings = this.#store.memory.getSettings();
     if (!settings.autoDistillEnabled) return false;
     if (this.#store.memory.uncertainFilePaths().size > 0) return false;

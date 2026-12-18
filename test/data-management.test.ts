@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { setTimeout } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -248,4 +249,23 @@ test('aborted mutation request releases mutation tracking so export succeeds', a
     const exported = await server.inject({ url: '/api/data/export', headers });
     assert.equal(exported.statusCode, 200);
   } finally { await server.close(); await rm(fixture.root, { recursive: true, force: true }); }
+});
+
+test('export releases maintenance lock if stream creation throws before send', async (t) => {
+  const fixture = await workspace();
+  t.after(async () => {
+    await fixture.server.close();
+    await rm(fixture.root, { recursive: true, force: true });
+  });
+
+  t.mock.method(Readable, 'from', () => {
+    throw new Error('stream setup boom');
+  }, { times: 1 });
+
+  const failed = await fixture.server.inject({ url: '/api/data/export', headers });
+  assert.equal(failed.statusCode, 500);
+
+  // Maintenance lock must be released so subsequent API calls succeed instead of 503.
+  const summary = await fixture.server.inject({ url: '/api/data/summary' });
+  assert.equal(summary.statusCode, 200);
 });

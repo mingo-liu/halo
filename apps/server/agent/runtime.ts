@@ -323,11 +323,12 @@ export class AgentRuntime {
 
   async pauseAdmission(): Promise<void> {
     this.#admissionPaused = true;
-    await Promise.all([this.#cycle, this.#mailCycle]);
+    await Promise.all([this.#cycle, this.#mailCycle, this.#historyCleanup, this.#distiller.pause()]);
   }
 
   resumeAdmission(): void {
     this.#admissionPaused = false;
+    this.#distiller.resume();
     void this.tick();
   }
 
