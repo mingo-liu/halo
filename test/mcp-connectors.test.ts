@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { hasSideEffect, replayPolicy } from '../apps/server/agent/execution-policy.ts';
+import { ConnectorCredentials } from '../apps/server/connectors/connector-credentials.ts';
 import { ConnectorManager } from '../apps/server/connectors/manager.ts';
 import { Store } from '../apps/server/storage/store.ts';
 
@@ -179,4 +180,106 @@ test('v5 upgrade drops legacy connector tables and safely cancels pending legacy
       assert.ok(tables.includes(unified), `Expected unified table ${unified} to exist`);
     }
   } finally { check.close(); }
+});
+
+test('missing or rotated connector.key does not crash startup and allows Google disconnect and reconnect', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'halo-key-recovery-'));
+  const store = new Store(join(directory, 'app.sqlite'));
+  t.after(async () => {
+    store.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  // Seed encrypted GitHub App and Google account with an initial connector.key, then delete connector.key.
+  const initialCreds = new ConnectorCredentials(directory);
+  store.connectors.saveApp('github', initialCreds.encrypt(JSON.stringify({
+    clientId: 'Iv1.test',
+    clientSecret: 'secret',
+    callbackUrl: 'http://127.0.0.1:8788/api/connectors/github/callback',
+  })));
+  const now = Date.now();
+  store.connectors.saveAccountAndServices(
+    {
+      providerId: 'google',
+      accountKey: 'default',
+      subject: 'sub-123',
+      label: 'alice@example.com',
+      encryptedCredential: initialCreds.encrypt(JSON.stringify({
+        accessToken: 'old-access',
+        refreshToken: 'old-refresh',
+        expiresAt: now + 3_600_000,
+        scopes: ['openid', 'email', 'https://www.googleapis.com/auth/gmail.readonly'],
+        clientId: 'google-client',
+        sendCapable: true,
+        refreshExpiresAt: null,
+      })),
+      metadata: { sendCapable: true },
+      updatedAt: now,
+    },
+    [{
+      serviceId: 'gmail',
+      providerId: 'google',
+      accountKey: 'default',
+      revision: randomUUID(),
+      checkedAt: now,
+      message: '',
+      state: {},
+    }],
+  );
+  await unlink(join(directory, 'connector.key'));
+
+  // 1. Startup must not crash even though saved GitHub App cannot be decrypted.
+  const manager = new ConnectorManager(store, directory, {
+    google: {
+      clientId: 'google-client',
+      clientSecret: 'google-secret',
+      callbackUrl: 'http://127.0.0.1:8788/api/connectors/google/callback',
+    },
+  });
+  t.after(() => manager.close());
+  assert.equal(manager.githubOAuth, undefined);
+
+  // 2. Same-account Google reconnect with unreadable previous credential preserves metadata.sendCapable protection.
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes('oauth2.googleapis.com/token')) {
+      return new Response(JSON.stringify({
+        access_token: 'new-access',
+        refresh_token: 'new-refresh',
+        expires_in: 3600,
+        scope: 'openid email https://www.googleapis.com/auth/gmail.readonly',
+        token_type: 'Bearer',
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.includes('openidconnect.googleapis.com/v1/userinfo')) {
+      return new Response(JSON.stringify({
+        sub: 'sub-123',
+        email: 'alice@example.com',
+        email_verified: true,
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  }) as typeof fetch;
+  try {
+    // 2. Same-account Google reconnect with unreadable previous credential succeeds and preserves metadata.sendCapable protection.
+    const auth = manager.beginAuthorize('gmail', 'http://127.0.0.1:8788', { service: 'gmail', granular: false });
+    assert.equal(auth.kind, 'popup');
+    const cookie = auth.cookie.split(';')[0]!;
+    await manager.completeGoogleAuthorization({ code: 'auth-code', state: auth.state }, cookie);
+    const refreshed = store.connectors.getAccount('google');
+    assert.ok(refreshed);
+    assert.equal(refreshed.metadata.sendCapable, true);
+    const freshCreds = new ConnectorCredentials(directory);
+    const decrypted = JSON.parse(freshCreds.decrypt(refreshed.encryptedCredential));
+    assert.equal(decrypted.refreshToken, 'new-refresh');
+    assert.equal(decrypted.sendCapable, true);
+
+    // 3. Corrupting connector.key again: disconnectProvider('google') still deletes the local account cleanly.
+    await writeFile(join(directory, 'connector.key'), Buffer.alloc(32, 7));
+    await manager.disconnectProvider('google');
+    assert.equal(store.connectors.getAccount('google'), undefined);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
