@@ -27,6 +27,12 @@ export const approvalSignal = defineSignal({ name: 'halo.approval', version: 1, 
 export const approvalKey = 'resume';
 const localToolNames = new Set(['read', 'write', 'edit', 'bash']);
 const demoUrl = 'https://sqlite.org/wal.html';
+const bashStructuredOutput = z.object({
+  exitCode: z.number().int(),
+  truncated: z.boolean(),
+  fullOutputPath: z.string().optional(),
+});
+const preExecutionDiagnosticCodes = new Set(['tool_unavailable', 'invalid_arguments', 'blocked']);
 
 function result(text: string) {
   const type: 'text' = 'text';
@@ -324,14 +330,17 @@ export function haloTools(store: Store, config: Config, connectors = new Connect
         return allow();
       },
       afterTool(_call, output, api) {
-        store.settleOperation(api.taskId, output.isError === true);
+        const failed = output.isError === true;
+        const bashResult = _call.name === 'bash' ? bashStructuredOutput.safeParse(output.structuredOutput) : null;
+        const preExecutionFailure = failed && (output.diagnostics?.some((item) => item.code !== undefined && preExecutionDiagnosticCodes.has(item.code)) ?? false);
+        const cleanBashExit = failed && bashResult !== null && bashResult.success;
+        store.settleOperation(api.taskId, failed, failed && !cleanBashExit && !preExecutionFailure);
         if (_call.name === 'bash') {
           const shell = shellDetails.safeParse(output.details);
-          const result = z.object({ exitCode: z.number().int(), truncated: z.boolean(), fullOutputPath: z.string().optional() }).safeParse(output.structuredOutput);
           return { ...output, details: {
             ...(shell.success ? shell.data : {}),
-            ...(result.success ? { exitCode: result.data.exitCode, outputTruncated: result.data.truncated,
-              ...(result.data.fullOutputPath ? { fullOutputPath: result.data.fullOutputPath } : {}) } : {}),
+            ...(bashResult?.success ? { exitCode: bashResult.data.exitCode, outputTruncated: bashResult.data.truncated,
+              ...(bashResult.data.fullOutputPath ? { fullOutputPath: bashResult.data.fullOutputPath } : {}) } : {}),
           } };
         }
         return output;

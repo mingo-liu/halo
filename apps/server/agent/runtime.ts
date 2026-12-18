@@ -47,6 +47,7 @@ function sandboxTool(tool: ToolRegistration, sandboxPolicy: (run: StoredRun) => 
     async execute(args, api, toolContext) {
       const env = api.env;
       if (!(env instanceof SrtExecutionEnv)) throw new Error('SRT is unavailable.');
+      let started = false;
       try {
         const run = required(store.activeByPiId(api.conversationId), '当前任务已经结束。');
         const policy = sandboxPolicy(run);
@@ -61,7 +62,11 @@ function sandboxTool(tool: ToolRegistration, sandboxPolicy: (run: StoredRun) => 
         }
         if (tool.name === 'read') env.restrictWrites();
         env.grant(plan.grant);
+        started = true;
         return await tool.execute(args, api, toolContext);
+      } catch (error) {
+        if (!started) store.settleOperation(api.taskId, true, false);
+        throw error;
       } finally { await env.cleanup(); }
     },
   };
