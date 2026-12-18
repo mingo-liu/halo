@@ -294,3 +294,159 @@ test('interrupted multi-file batch recovers as uncertain, isolates paths, and re
   const consolidated = consolidationResult.parse((await app.inject({ method: 'POST', url: '/api/memory/consolidate', headers })).json());
   assert.equal(consolidated.ran, true);
 });
+
+test('pre-write 409 conflict marks batch failed instead of uncertain and does not quarantine memory files', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'halo-mem-p3-prewrite-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  initializeWorkspace(dir);
+  const store = new Store(join(dir, 'app.sqlite'));
+  t.after(() => store.close());
+  const service = new MemoryMutationService(dir, store);
+
+  const initial = readWorkspaceFile(dir, 'MEMORY.md');
+  const initialVersion = contentHash(initial);
+
+  // Intercept createPendingBatch to simulate a concurrent external edit right before writeFileAtomically runs.
+  const originalCreate = store.memory.createPendingBatch.bind(store.memory);
+  let injected = false;
+  store.memory.createPendingBatch = (input) => {
+    originalCreate(input);
+    if (!injected) {
+      injected = true;
+      writeFileSync(join(dir, 'MEMORY.md'), `${initial}\n<!-- concurrent external edit -->\n`);
+    }
+  };
+  try {
+    assert.throws(
+      () => service.replaceMemoryFileFromUi({
+        filePath: 'MEMORY.md',
+        content: `${initial}\n- [ ] UI edit\n`,
+        version: initialVersion,
+      }),
+      /文件已有新版本/,
+    );
+  } finally {
+    store.memory.createPendingBatch = originalCreate;
+  }
+
+  assert.deepEqual(service.listUncertainBatches(), []);
+  assert.equal(store.memory.uncertainFilePaths().size, 0);
+});
+
+test('resolveUncertainBatch restores a corrupt or oversized file and cleans up associated memory_writes', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'halo-mem-p3-corrupt-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  initializeWorkspace(dir);
+  const store = new Store(join(dir, 'app.sqlite'));
+  t.after(() => store.close());
+  const service = new MemoryMutationService(dir, store);
+
+  const beforeHot = readWorkspaceFile(dir, 'MEMORY.md');
+  const afterHot = `${beforeHot}\nAfter hot content\n`;
+  const run = store.createRun({ prompt: 'test', requestKey: randomUUID(), trigger: 'manual' });
+  const taskId = 4242;
+  const batchId = randomUUID();
+  store.prepareMemoryWrite({
+    taskId,
+    runId: run.id,
+    entryId: 'm-corrupt-1',
+    filePath: 'MEMORY.md',
+    beforeHash: contentHash(beforeHot),
+    afterHash: contentHash(afterHot),
+    contentHash: contentHash('After hot content'),
+    result: 'ok',
+    action: 'remember',
+    state: 'pending',
+  });
+  store.memory.createPendingBatch({
+    id: batchId,
+    operationKey: `corrupt-test:${batchId}`,
+    plan: JSON.stringify({ kind: 'entry_change', taskId, runId: run.id, summary: 'Corrupt write', revisions: [] }),
+    source: 'tool',
+    files: [{
+      filePath: 'MEMORY.md',
+      beforeExists: true,
+      afterExists: true,
+      beforeHash: contentHash(beforeHot),
+      afterHash: contentHash(afterHot),
+      beforeContent: beforeHot,
+      afterContent: afterHot,
+    }],
+  });
+  // Corrupt MEMORY.md with invalid UTF-8 bytes so readMemoryFileState throws.
+  writeFileSync(join(dir, 'MEMORY.md'), Buffer.from([0xff, 0xfe, 0xfd]));
+
+  const uncertain = service.listUncertainBatches();
+  assert.equal(uncertain.length, 1);
+  assert.equal(uncertain[0]?.files[0]?.currentHash, null);
+  assert.equal(uncertain[0]?.files[0]?.currentExists, false);
+  assert.equal(store.getMemoryWrite(taskId)?.state, 'uncertain');
+
+  const expectedFiles = uncertain[0]!.files.map(({ filePath, currentExists, currentHash }) =>
+    ({ filePath, currentExists, currentHash }));
+  const resolved = service.resolveUncertainBatch(batchId, 'restore_before', expectedFiles);
+  assert.equal(resolved.resolved, true);
+  assert.deepEqual(service.listUncertainBatches(), []);
+  assert.equal(readWorkspaceFile(dir, 'MEMORY.md'), beforeHot);
+  assert.equal(store.getMemoryWrite(taskId), undefined);
+});
+
+test('revertBatch writes files in reverse order of the original batch to preserve zero-data-loss invariant', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'halo-mem-p3-revert-order-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  initializeWorkspace(dir);
+  const store = new Store(join(dir, 'app.sqlite'));
+  t.after(() => store.close());
+  const service = new MemoryMutationService(dir, store);
+
+  const beforeHot = readWorkspaceFile(dir, 'MEMORY.md');
+  const added = service.applyEntryChange({
+    operationKey: 'seed-1',
+    source: 'tool',
+    origin: 'explicit_tool',
+    runId: null,
+    threadId: null,
+    version: contentHash(beforeHot),
+    change: { action: 'remember', text: 'Archive me' },
+  });
+  const entryMeta = store.memory.getEntryMeta(added.entryId)!;
+  const hotWithEntry = readWorkspaceFile(dir, 'MEMORY.md');
+  const entryBlock = hotWithEntry.slice(beforeHot.length).trim();
+  const archiveAfter = `${topicTemplate('archive')}\n${entryBlock}\n`;
+
+  // Original multi-file batch writes archive.md FIRST, then MEMORY.md SECOND.
+  const applied = service.applyMultiFileBatch({
+    operationKey: `consolidate-order:${randomUUID()}`,
+    source: 'consolidation',
+    summary: 'Archive entry',
+    files: [
+      {
+        filePath: 'memories/archive.md',
+        expectedVersion: contentHash(''),
+        afterExists: true,
+        afterContent: archiveAfter,
+        beforeMetadata: [],
+        afterMetadata: [{ ...entryMeta, filePath: 'memories/archive.md' }],
+        action: 'consolidate',
+      },
+      {
+        filePath: 'MEMORY.md',
+        expectedVersion: contentHash(hotWithEntry),
+        afterExists: true,
+        afterContent: beforeHot,
+        beforeMetadata: [entryMeta],
+        afterMetadata: [],
+        action: 'consolidate',
+      },
+    ],
+  });
+
+  const reverted = service.revertBatch(applied.batchId);
+  const revertBatchFiles = store.memory.getBatchFiles(reverted.batchId);
+  assert.deepEqual(
+    revertBatchFiles.map((file) => file.filePath),
+    ['MEMORY.md', 'memories/archive.md'],
+  );
+  assert.equal(readWorkspaceFile(dir, 'MEMORY.md'), hotWithEntry);
+  assert.equal(readWorkspaceFile(dir, 'memories/archive.md'), '');
+});

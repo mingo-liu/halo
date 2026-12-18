@@ -404,6 +404,9 @@ export class Store {
   prepareMemoryWrite(input: z.input<typeof memoryWrite>) {
     this.#db.prepare('INSERT INTO memory_writes VALUES (?, ?, ?)').run(input.taskId, input.runId, JSON.stringify(memoryWrite.parse(input)));
   }
+  deleteMemoryWrite(taskId: number) {
+    this.#db.prepare('DELETE FROM memory_writes WHERE taskId = ?').run(taskId);
+  }
   markMemoryUncertain(taskId: number) {
     this.#transaction(() => {
       const item = required(this.getMemoryWrite(taskId));

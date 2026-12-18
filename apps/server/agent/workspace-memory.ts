@@ -228,20 +228,32 @@ export function readMemoryFileState(directory: string, filePath: MemoryFilePath)
   return readBoundedFile(fullPath, filePath, limit);
 }
 
-function writeFileAtomically(directory: string, name: WorkspaceFileName | MemoryFilePath, content: string, version: string, afterExists = true): void {
+function writeFileAtomically(directory: string, name: WorkspaceFileName | MemoryFilePath, content: string, version: string | null, afterExists = true): void {
   const { fullPath, limit } = resolveEditablePath(directory, name, afterExists);
   if (afterExists && Buffer.byteLength(content) > limit) {
     throw new HttpError(413, '文件超过容量上限，请缩短内容后保存。');
   }
-  const current = readBoundedFile(fullPath, name, limit);
-  if (afterExists && current.exists && current.content === content) return;
-  if (!afterExists && !current.exists) return;
-  if (current.hash !== version) {
-    throw new HttpError(409, '文件已有新版本，草稿已保留。请核对最新内容后重新编辑。');
+  if (version !== null) {
+    const current = readBoundedFile(fullPath, name, limit);
+    if (afterExists && current.exists && current.content === content) return;
+    if (!afterExists && !current.exists) return;
+    if (current.hash !== version) {
+      throw new HttpError(409, '文件已有新版本，草稿已保留。请核对最新内容后重新编辑。');
+    }
+  } else {
+    // Expect the file to still be unreadable/corrupt when restoring over an unhashed state.
+    let readable = false;
+    try {
+      readBoundedFile(fullPath, name, limit);
+      readable = true;
+    } catch { /* Still unreadable as expected. */ }
+    if (readable) {
+      throw new HttpError(409, '文件已有新版本，草稿已保留。请核对最新内容后重新编辑。');
+    }
   }
   const parent = dirname(fullPath);
   if (!afterExists) {
-    unlinkSync(fullPath);
+    if (existsSync(fullPath)) unlinkSync(fullPath);
     const dirFd = openSync(parent, 'r');
     try { fsyncSync(dirFd); } finally { closeSync(dirFd); }
     return;
@@ -251,7 +263,7 @@ function writeFileAtomically(directory: string, name: WorkspaceFileName | Memory
     const fd = openSync(temporary, 'wx', 0o600);
     try { writeFileSync(fd, content); fsyncSync(fd); } finally { closeSync(fd); }
     // Synchronous replacement serializes browser saves with agent writes in this process.
-    if (readBoundedFile(fullPath, name, limit).hash !== version) {
+    if (version !== null && readBoundedFile(fullPath, name, limit).hash !== version) {
       throw new HttpError(409, '文件已有新版本，草稿已保留。请核对最新内容后重新编辑。');
     }
     renameSync(temporary, fullPath);
@@ -481,6 +493,17 @@ export class MemoryMutationService {
       this.store.markMemoryUncertain(plan.taskId);
     }
     return false;
+  }
+
+  #abortBatchOnError(batchId: string, error: unknown, writtenCount: number, taskId?: number): void {
+    if (writtenCount === 0 && error instanceof HttpError && (error.statusCode === 409 || error.statusCode === 413)) {
+      this.store.memory.transaction(() => {
+        this.store.memory.setBatchState(batchId, 'failed', Date.now());
+        if (taskId !== undefined) this.store.deleteMemoryWrite(taskId);
+      });
+      return;
+    }
+    this.#recoverBatch(batchId);
   }
 
   #finalizeBatch(batchId: string, plan: z.infer<typeof batchPlanSchema>, source: z.infer<typeof batchPlanSchema>['kind'] extends never ? never : 'tool' | 'auto_distill' | 'consolidation' | 'ui' | 'revert'): void {
@@ -959,13 +982,15 @@ export class MemoryMutationService {
       });
     });
 
+    let writtenCount = 0;
     try {
       writeFileAtomically(this.directory, filePath, after, version, true);
+      writtenCount += 1;
       this.#finalizeBatch(batchId, plan, input.source);
       if (input.source === 'auto_distill') this.store.memory.incrementAutoWrites(1);
       return { result: resultPayload, entryId: id, filePath, version: afterHash, batchId, noop: false };
     } catch (error) {
-      this.#recoverBatch(batchId);
+      this.#abortBatchOnError(batchId, error, writtenCount, input.taskId);
       throw error;
     }
   }
@@ -1081,9 +1106,11 @@ export class MemoryMutationService {
       now,
     });
 
+    let writtenCount = 0;
     try {
       for (const file of verifiedFiles) {
         writeFileAtomically(this.directory, file.filePath, file.afterContent, file.beforeHash, file.afterExists);
+        writtenCount += 1;
       }
       this.#finalizeBatch(batchId, plan, input.source);
       return {
@@ -1091,7 +1118,7 @@ export class MemoryMutationService {
         versions: Object.fromEntries(verifiedFiles.map((file) => [file.filePath, file.afterHash])),
       };
     } catch (error) {
-      this.#recoverBatch(batchId);
+      this.#abortBatchOnError(batchId, error, writtenCount);
       throw error;
     }
   }
@@ -1134,27 +1161,43 @@ export class MemoryMutationService {
       throw new HttpError(409, '该记忆批次已处理。');
     }
     const files = this.store.memory.getBatchFiles(batchId);
+    const plan = batchPlanSchema.parse(JSON.parse(batch.plan));
     const now = Date.now();
     // Check every path against the snapshot the user reviewed before writing any file.
     const states = files.map((file) => {
       const path = memoryFilePath.parse(file.filePath);
-      const current = readMemoryFileState(this.directory, path);
+      let currentExists = false;
+      let currentHash: string | null = null;
+      try {
+        const current = readMemoryFileState(this.directory, path);
+        currentExists = current.exists;
+        currentHash = current.hash;
+      } catch {
+        currentExists = false;
+        currentHash = null;
+      }
       const expected = expectedFiles.find((item) => item.filePath === path);
-      if (files.length !== expectedFiles.length || !expected || expected.currentExists !== current.exists
-        || expected.currentHash !== current.hash) {
+      if (files.length !== expectedFiles.length || !expected || expected.currentExists !== currentExists
+        || expected.currentHash !== currentHash) {
         throw new HttpError(409, '记忆文件已变化，请刷新并重新核对后再处理。');
       }
-      return { file, path, current };
+      return { file, path, currentExists, currentHash };
     });
     if (decision === 'restore_before') {
-      for (const { file, path, current } of states) {
-        if (current.exists !== file.beforeExists || current.hash !== file.beforeHash) {
-          writeFileAtomically(this.directory, path, file.beforeContent, current.hash, file.beforeExists);
+      for (const { file, path, currentExists, currentHash } of states) {
+        if (currentHash === null || currentExists !== file.beforeExists || currentHash !== file.beforeHash) {
+          writeFileAtomically(this.directory, path, file.beforeContent, currentHash, file.beforeExists);
         }
       }
-      this.store.memory.setBatchState(batchId, 'failed', now);
+      this.store.memory.transaction(() => {
+        this.store.memory.setBatchState(batchId, 'failed', now);
+        if (plan.taskId !== undefined) this.store.deleteMemoryWrite(plan.taskId);
+      });
     } else {
-      this.store.memory.setBatchState(batchId, 'completed', now);
+      this.store.memory.transaction(() => {
+        this.store.memory.setBatchState(batchId, 'completed', now);
+        if (plan.taskId !== undefined) this.store.deleteMemoryWrite(plan.taskId);
+      });
     }
     this.syncIndex();
     return { batchId, resolved: true };
@@ -1277,12 +1320,14 @@ export class MemoryMutationService {
       now,
     });
 
+    let writtenCount = 0;
     try {
       writeFileAtomically(this.directory, filePath, afterContent, state.hash, afterExists);
+      writtenCount += 1;
       this.#finalizeBatch(batchId, plan, 'ui');
       return { filePath, content: afterContent, version: afterHash, bytes: Buffer.byteLength(afterContent) };
     } catch (error) {
-      this.#recoverBatch(batchId);
+      this.#abortBatchOnError(batchId, error, writtenCount);
       throw error;
     }
   }
@@ -1335,12 +1380,14 @@ export class MemoryMutationService {
       }],
       now,
     });
+    let writtenCount = 0;
     try {
       writeFileAtomically(this.directory, target.filePath, planned.restoredContent, planned.currentHash, planned.restoredExists);
+      writtenCount += 1;
       this.#finalizeBatch(batchId, plan, 'revert');
       return { batchId, revertedRevisionId: target.id, filePath: target.filePath, version: planned.restoredHash };
     } catch (error) {
-      this.#recoverBatch(batchId);
+      this.#abortBatchOnError(batchId, error, writtenCount);
       throw error;
     }
   }
@@ -1352,7 +1399,9 @@ export class MemoryMutationService {
     if (revisions.every((item) => item.revertedAt !== null)) throw new HttpError(409, '这个变更批次已经撤销。');
 
     // Preflight every affected file before the first disk write.
-    const plannedFiles = revisions.map((rev) => ({ rev, planned: this.#planRevisionUndo(rev) }));
+    // Reverse order mirrors the original write sequence (e.g. restore MEMORY.md before removing archive.md)
+    // so an interruption during revert duplicates rather than loses entries.
+    const plannedFiles = [...revisions].reverse().map((rev) => ({ rev, planned: this.#planRevisionUndo(rev) }));
     const batchId = randomUUID();
     const now = Date.now();
     const plan: z.infer<typeof batchPlanSchema> = {
@@ -1388,9 +1437,11 @@ export class MemoryMutationService {
       })),
       now,
     });
+    let writtenCount = 0;
     try {
       for (const { rev, planned } of plannedFiles) {
         writeFileAtomically(this.directory, rev.filePath, planned.restoredContent, planned.currentHash, planned.restoredExists);
+        writtenCount += 1;
       }
       this.#finalizeBatch(batchId, plan, 'revert');
       return {
@@ -1398,7 +1449,7 @@ export class MemoryMutationService {
         versions: Object.fromEntries(plannedFiles.map(({ rev, planned }) => [rev.filePath, planned.restoredHash])),
       };
     } catch (error) {
-      this.#recoverBatch(batchId);
+      this.#abortBatchOnError(batchId, error, writtenCount);
       throw error;
     }
   }
