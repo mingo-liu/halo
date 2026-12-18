@@ -55,10 +55,10 @@ test('backup and restore retain generated workspace files, permissions and relat
   } finally { await rm(state.directory, { recursive: true, force: true }); }
 });
 
-test('older instances without a workspace can still be backed up', async () => {
+test('older instances without a workspace can be backed up to a new nested directory', async () => {
   const state = await fixture();
   try {
-    const { stdout } = await execute(process.execPath, [backupScript, join(state.directory, 'backups')], { env: state.env });
+    const { stdout } = await execute(process.execPath, [backupScript, join(state.directory, 'new', 'backups')], { env: state.env });
     assert.deepEqual((await readdir(stdout.trim())).sort(), ['app.sqlite', 'pi.sqlite']);
   } finally { await rm(state.directory, { recursive: true, force: true }); }
 });
@@ -79,7 +79,20 @@ test('backup restricts database permissions and leaves the schema of older datab
   } finally { await rm(state.directory, { recursive: true, force: true }); }
 });
 
-test('backup includes changes left only in the WAL after an unclean shutdown', async () => {
+test('backup fails without creating a missing source database or publishing a snapshot', async () => {
+  const state = await fixture();
+  try {
+    const missing = join(state.data, 'pi.sqlite');
+    await rm(missing);
+    const destination = join(state.directory, 'backups');
+    await mkdir(destination);
+    await assert.rejects(execute(process.execPath, [backupScript, destination], { env: state.env }), /Missing Halo database .*pi\.sqlite/);
+    await assert.rejects(stat(missing), { code: 'ENOENT' });
+    assert.deepEqual(await readdir(destination), []);
+  } finally { await rm(state.directory, { recursive: true, force: true }); }
+});
+
+test('backup recovers WAL-only commits in both the snapshot and source after an unclean shutdown', async () => {
   const state = await fixture();
   const live = join(state.directory, 'live');
   try {
@@ -95,9 +108,14 @@ test('backup includes changes left only in the WAL after an unclean shutdown', a
     }
     const { stdout } = await execute(process.execPath, [backupScript, join(state.directory, 'backups')], { env: state.env });
     for (const name of ['app.sqlite', 'pi.sqlite']) {
-      const db = new DatabaseSync(join(stdout.trim(), name), { readOnly: true });
-      try { assert.equal(db.prepare('SELECT value FROM marker').get()?.value, 'WAL_ONLY_MARKER'); }
-      finally { db.close(); }
+      // Read the recovered main file in isolation so SQLite cannot replay the source WAL during verification.
+      const recovered = join(state.directory, name);
+      await copyFile(join(state.data, name), recovered);
+      for (const path of [join(stdout.trim(), name), recovered]) {
+        const db = new DatabaseSync(path, { readOnly: true });
+        try { assert.equal(db.prepare('SELECT value FROM marker').get()?.value, 'WAL_ONLY_MARKER'); }
+        finally { db.close(); }
+      }
     }
   } finally { await rm(state.directory, { recursive: true, force: true }); }
 });
