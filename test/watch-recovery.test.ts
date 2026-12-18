@@ -349,3 +349,106 @@ test('429 cooldown persists across restarts, 3 consecutive transient errors emit
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('WatchWorker catches snapshot/callback/commit errors without unhandled rejections and truncates long summaries', async () => {
+  const store = new Store(':memory:');
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const rev = randomUUID();
+    let now = 1_700_000_000_000;
+    const reported: Array<{ error: unknown; watchId?: string }> = [];
+
+    // Case 1: connectorSnapshot throws before try/catch in #execute.
+    const w1 = store.watches.create(ghInput, { now });
+    store.watches.enable(w1.id, w1.version, rev, ghSnapshot(rev), now);
+    const worker1 = new WatchWorker({
+      store,
+      reader: {
+        async observe() {
+          throw new Error('should not be reached');
+        },
+      },
+      connectorSnapshot: () => {
+        throw new Error('snapshot boom');
+      },
+      clock: () => now,
+      jitter: () => 0,
+      onReport: (error, watchId) => reported.push({ error, watchId }),
+    });
+    assert.equal(await worker1.tick(), 1);
+    await worker1.drain();
+    assert.equal(worker1.metrics.inFlight, 0);
+    assert.equal(reported.length, 1);
+    assert.equal(reported[0]?.watchId, w1.id);
+    assert.match(String(reported[0]?.error), /snapshot boom/);
+    await worker1.close();
+
+    // Case 2: onAuthFailure throws and oversized userMessage is truncated to <= 1000 chars.
+    now += 61_000;
+    reported.length = 0;
+    const longMsg = 'x'.repeat(1500);
+    const worker2 = new WatchWorker({
+      store,
+      reader: {
+        async observe() {
+          throw new WatchSourceError({ kind: 'auth_invalid', code: 'auth_invalid', message: longMsg });
+        },
+      },
+      connectorSnapshot: () => ghSnapshot(rev),
+      onAuthFailure: () => {
+        throw new Error('auth callback boom');
+      },
+      clock: () => now,
+      jitter: () => 0,
+      onReport: (error, watchId) => reported.push({ error, watchId }),
+    });
+    assert.equal(await worker2.tick(), 1);
+    await worker2.drain();
+    assert.equal(reported.length, 1);
+    assert.match(String(reported[0]?.error), /auth callback boom/);
+    assert.equal(store.watches.get(w1.id)?.status, 'blocked');
+    const events = store.watches.listEvents(w1.id).items;
+    assert.equal(events.length, 1);
+    assert.ok(events[0]!.delta.summary.length <= 1000);
+    await worker2.close();
+
+    // Case 3: commitCheck throws inside catch branch (e.g. SQLITE_BUSY).
+    const w3 = store.watches.create({ ...ghInput, title: 'Commit Fail Watch' }, { now });
+    store.watches.enable(w3.id, w3.version, rev, ghSnapshot(rev), now);
+    reported.length = 0;
+    const originalCommit = store.watches.commitCheck.bind(store.watches);
+    store.watches.commitCheck = () => {
+      throw new Error('SQLITE_BUSY');
+    };
+    try {
+      const worker3 = new WatchWorker({
+        store,
+        reader: {
+          async observe() {
+            throw new WatchSourceError({ kind: 'blocked', code: 'not_found', message: 'gone' });
+          },
+        },
+        connectorSnapshot: () => ghSnapshot(rev),
+        clock: () => now,
+        jitter: () => 0,
+        onReport: (error, watchId) => reported.push({ error, watchId }),
+      });
+      assert.equal(await worker3.tick(), 1);
+      await worker3.drain();
+      assert.equal(worker3.metrics.inFlight, 0);
+      assert.equal(reported.length, 1);
+      assert.equal(reported[0]?.watchId, w3.id);
+      assert.match(String(reported[0]?.error), /SQLITE_BUSY/);
+      await worker3.close();
+    } finally {
+      store.watches.commitCheck = originalCommit;
+    }
+
+    assert.equal(unhandled.length, 0);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    store.close();
+  }
+});

@@ -11,6 +11,14 @@ export const WATCH_LEASE_MS = 60_000;
 export const WATCH_MAX_CONCURRENCY = 3;
 const WATCH_CLEANUP_INTERVAL_MS = 3_600_000;
 const RATE_LIMIT_DEGRADED_MS = 3_600_000;
+const MAX_SUMMARY_CHARS = 1000;
+
+function truncateSummary(text: string, fallback = '检查目标状态时发生错误。'): string {
+  const trimmed = text.trim();
+  if (!trimmed) return fallback;
+  if (trimmed.length <= MAX_SUMMARY_CHARS) return trimmed;
+  return `${trimmed.slice(0, MAX_SUMMARY_CHARS - 1)}…`;
+}
 
 export type WatchWorkerMetrics = {
   checks: number;
@@ -168,12 +176,16 @@ export class WatchWorker {
     const slot = `${claimed.providerId}:${claimed.accountKey}:${claimed.serviceId}`;
     const controller = new AbortController();
     this.#busySlots.add(slot);
-    const promise = this.#execute(claimed, controller.signal).finally(() => {
-      this.#inFlight.delete(claimed.watch.id);
-      this.#busySlots.delete(slot);
-      this.metrics.inFlight = this.#inFlight.size;
-      if (!this.#closed && !this.#paused) this.nudge();
-    });
+    const promise = this.#execute(claimed, controller.signal)
+      .catch((error: unknown) => {
+        this.#onReport?.(error, claimed.watch.id);
+      })
+      .finally(() => {
+        this.#inFlight.delete(claimed.watch.id);
+        this.#busySlots.delete(slot);
+        this.metrics.inFlight = this.#inFlight.size;
+        if (!this.#closed && !this.#paused) this.nudge();
+      });
     this.#inFlight.set(claimed.watch.id, { slot, controller, promise });
     this.metrics.inFlight = this.#inFlight.size;
   }
@@ -258,10 +270,30 @@ export class WatchWorker {
       this.metrics.errorsByCode[sourceError.code] = (this.metrics.errorsByCode[sourceError.code] ?? 0) + 1;
 
       const now = this.#clock();
-      const postConnector = this.#connectorSnapshot(claimed.serviceId);
+      let postConnector: WatchConnectorSnapshot;
+      try {
+        postConnector = this.#connectorSnapshot(claimed.serviceId);
+      } catch (snapshotError) {
+        this.#onReport?.(snapshotError, claimed.watch.id);
+        return;
+      }
+
+      const commitError = (input: Parameters<Store['watches']['commitCheck']>[0]): void => {
+        try {
+          const committed = this.#store.watches.commitCheck(input);
+          if (committed.stale) this.metrics.staleDrops += 1;
+          else if (committed.event) this.metrics.eventsEmitted += 1;
+        } catch (commitErr) {
+          this.#onReport?.(commitErr, claimed.watch.id);
+        }
+      };
 
       if (sourceError.kind === 'auth_invalid') {
-        this.#onAuthFailure?.(claimed.serviceId, claimed.serviceRevision, sourceError.userMessage);
+        try {
+          this.#onAuthFailure?.(claimed.serviceId, claimed.serviceRevision, sourceError.userMessage);
+        } catch (authError) {
+          this.#onReport?.(authError, claimed.watch.id);
+        }
         const event: WatchCommitEvent = {
           kind: 'blocked',
           observedAt: now,
@@ -269,12 +301,12 @@ export class WatchWorker {
           enqueuePush: true,
           delta: {
             title: claimed.watch.input.title,
-            summary: sourceError.userMessage,
+            summary: truncateSummary(sourceError.userMessage),
             sourceUrl: watchSourceUrl(claimed.watch.input.rule),
             details: { reason: sourceError.code },
           },
         };
-        const committed = this.#store.watches.commitCheck({
+        commitError({
           claimed,
           now,
           connector: postConnector,
@@ -290,8 +322,6 @@ export class WatchWorker {
           errorCode: sourceError.code,
           event,
         });
-        if (committed.stale) this.metrics.staleDrops += 1;
-        else if (committed.event) this.metrics.eventsEmitted += 1;
         return;
       }
 
@@ -303,12 +333,12 @@ export class WatchWorker {
           enqueuePush: true,
           delta: {
             title: claimed.watch.input.title,
-            summary: sourceError.userMessage,
+            summary: truncateSummary(sourceError.userMessage),
             sourceUrl: watchSourceUrl(claimed.watch.input.rule),
             details: { reason: sourceError.code },
           },
         };
-        const committed = this.#store.watches.commitCheck({
+        commitError({
           claimed,
           now,
           connector: postConnector,
@@ -324,8 +354,6 @@ export class WatchWorker {
           errorCode: sourceError.code,
           event,
         });
-        if (committed.stale) this.metrics.staleDrops += 1;
-        else if (committed.event) this.metrics.eventsEmitted += 1;
         return;
       }
 
@@ -347,7 +375,7 @@ export class WatchWorker {
             },
           }
           : null;
-        const committed = this.#store.watches.commitCheck({
+        commitError({
           claimed,
           now,
           connector: postConnector,
@@ -363,8 +391,6 @@ export class WatchWorker {
           cooldownUntil: retryAfterAt,
           event,
         });
-        if (committed.stale) this.metrics.staleDrops += 1;
-        else if (committed.event) this.metrics.eventsEmitted += 1;
         return;
       }
 
@@ -380,14 +406,14 @@ export class WatchWorker {
           enqueuePush: false,
           delta: {
             title: claimed.watch.input.title,
-            summary: `连续 ${nextFailureCount} 次检查失败（${sourceError.userMessage}），Halo 会自动退避重试。`,
+            summary: truncateSummary(`连续 ${nextFailureCount} 次检查失败（${sourceError.userMessage}），Halo 会自动退避重试。`),
             sourceUrl: watchSourceUrl(claimed.watch.input.rule),
             details: { errorCode: sourceError.code, failureCount: nextFailureCount },
           },
         }
         : null;
 
-      const committed = this.#store.watches.commitCheck({
+      commitError({
         claimed,
         now,
         connector: postConnector,
@@ -402,8 +428,6 @@ export class WatchWorker {
         errorCode: sourceError.code,
         event,
       });
-      if (committed.stale) this.metrics.staleDrops += 1;
-      else if (committed.event) this.metrics.eventsEmitted += 1;
     }
   }
 }
