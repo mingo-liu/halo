@@ -126,8 +126,11 @@ export class MailDrafts {
     this.#db.prepare("UPDATE mail_drafts SET state = 'unknown', updatedAt = ? WHERE state = 'sending'").run(Date.now());
   }
 
-  quarantineBackup() {
-    this.#db.prepare(`UPDATE mail_drafts SET state = CASE state WHEN 'pending' THEN 'stale' ELSE 'unknown' END,
-      updatedAt = ? WHERE state IN ('pending', 'queued', 'sending')`).run(Date.now());
+  // Static so backups of older databases are not given a mail_drafts table by the constructor.
+  static quarantineBackup(db: DatabaseSync, now = Date.now()): void {
+    const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mail_drafts'").get();
+    if (!hasTable) return;
+    db.prepare(`UPDATE mail_drafts SET state = CASE state WHEN 'pending' THEN 'stale' ELSE 'unknown' END,
+      updatedAt = ? WHERE state IN ('pending', 'queued', 'sending')`).run(now);
   }
 }
