@@ -29,11 +29,19 @@ const workspace = workspaceDirectory();
 const release = acquireDataLock(data);
 let working: string | undefined;
 try {
-  await recoverWorkspace(data);
-  await mkdir(destination, { recursive: true, mode: 0o700 });
+  // Validate both files first because a writable SQLite open can create a missing database.
+  await recoverWorkspace(data, { requireWorkspace: true });
+  const firstCreated = await mkdir(destination, { recursive: true, mode: 0o700 });
+  if (firstCreated) {
+    // Persist each new directory entry, including the first one in its existing parent.
+    for (let dir = destination; dir !== dirname(firstCreated); dir = dirname(dir)) {
+      await fsyncPath(dirname(dir));
+    }
+  }
   working = await mkdtemp(join(destination, '.halo-'));
   for (const name of ['app.sqlite', 'pi.sqlite']) {
-    const db = new DatabaseSync(join(data, name), { readOnly: true });
+    // The data lock excludes Halo while SQLite recovers and checkpoints an interrupted WAL.
+    const db = new DatabaseSync(join(data, name));
     try { await backup(db, join(working, name)); }
     finally { db.close(); }
     // Databases hold VAPID private keys and encrypted connector credentials.
