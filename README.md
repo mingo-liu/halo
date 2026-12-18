@@ -99,6 +99,8 @@ Under **Reminders and schedules → Watches**, monitor specific targets without 
 
 Checks run on a configurable interval (5, 15, 30, or 60 minutes; default 15 minutes) only while the service is connected, its permission under **Settings → Permissions** is set to **Allow**, and the watch has been explicitly enabled. Chat proposals (`propose_watch`) always start as pending drafts and make no network calls until you confirm them. Switching permission to **Ask** or **Deny**, disconnecting, or changing accounts immediately blocks active watches without replaying old targets.
 
+If GitHub rejects a refresh token, Halo blocks the affected watch. Reconnect GitHub and enable the watch again. Halo logs a warning when it skips a corrupt watch or event in a list. A data export stops on a corrupt record. A complete NDJSON export ends with an `end` record containing `"completed":true`.
+
 During downtime, Halo skips missed polls and performs a single latest check on recovery (merging late Gmail replies instead of issuing a false timeout). Full backups (`npm run backup`) automatically quarantine active watches in the snapshot to **Paused** so restoring an older backup never replays historical alerts before you review them. Cancelling a watch stops checks while keeping history; deleting removes the watch, its event history, and pending push deliveries (read events older than 90 days are pruned automatically). Watch notifications appear in the inbox and can prefill an editable draft in the main conversation via **Continue in chat** without auto-sending.
 
 ### Read approvals
@@ -108,6 +110,8 @@ Under **Settings → Permissions**, choose **Allow**, **Ask every time**, or **D
 When approval is needed, open the **Approvals** tab in the right-hand assistant panel or click **View approvals** in the conversation. On narrow screens, use the panel button in the top-right corner. Review the scope, then choose **Allow reading** or **Reject**. Approval applies only to that read, and its status is retained. The **Activity** tab shows the execution plan and conversation activity.
 
 Approval cards show the scope and status directly, with raw arguments and other information under **Details**. Email subjects and senders are reused only from information already saved in the current task. Halo does not read Gmail in advance just to populate an approval card.
+
+When you correct a running task, Halo keeps earlier approval decisions in its history. A rejection from an earlier revision does not block automatic recovery from a temporary model error in the corrected task.
 
 Tasks waiting for approval free an execution slot so other conversations and scheduled tasks can run. Halo saves the decision and resumes the task when a slot is available. Active tasks, pending access requests, and drafts awaiting review or sending remain visible alongside recent history.
 
@@ -293,6 +297,8 @@ npm run backup -- ./backups
 ```
 
 Each snapshot includes `app.sqlite`, `pi.sqlite`, the connection key `connector.key` if present, and `workspace/` if present. Back up deployment configuration such as `.env`, files outside the workspace, and external files targeted by symbolic links separately. Web data exports do not replace full backups.
+
+The schema version 9 upgrade checks existing SQLite foreign keys. It clears broken optional links to previous runs or attachment inputs and moves records with missing required parents into `orphaned_v9_<table>` tables in `app.sqlite`. These records remain in full backups for manual recovery and are excluded from normal execution and web exports.
 
 If a workspace reset is interrupted before it commits, the next startup or backup command restores the previous databases and connection key together. After the reset commits, Halo keeps the new workspace and finishes cleaning up the staged files. If the reset record is invalid or a `.reset-*` directory has no matching record, Halo preserves the files and reports their location for manual recovery.
 

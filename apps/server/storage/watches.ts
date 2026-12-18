@@ -74,9 +74,17 @@ export type WatchBaseline = z.infer<typeof watchBaselineSchema>;
 
 const sqlBoolean = z.union([z.literal(0), z.literal(1)]).transform(Boolean);
 
+const storedJson = z.string().transform((value, ctx): unknown => {
+  try { return JSON.parse(value); }
+  catch {
+    ctx.addIssue({ code: 'custom', message: 'Invalid stored JSON' });
+    return z.NEVER;
+  }
+});
+
 const storedWatchRow = z.object({
   id: z.uuid(),
-  input: z.string().transform((value) => watchInput.parse(JSON.parse(value))),
+  input: storedJson.pipe(watchInput),
   status: watchStatus,
   statusReason: z.string().nullable(),
   version: z.number().int().positive(),
@@ -116,11 +124,26 @@ const storedWatchEventRow = z.object({
   generation: z.number().int().positive(),
   sequence: z.number().int().positive(),
   kind: watchEventKind,
-  delta: z.string().transform((value) => watchEventDelta.parse(JSON.parse(value))),
+  delta: storedJson.pipe(watchEventDelta),
   observedAt: z.number().int(),
   sourceAt: z.number().int().nullable(),
   read: sqlBoolean,
 });
+
+const eventKey = storedWatchEventRow.pick({ observedAt: true, id: true });
+
+type WatchTable = 'watches' | 'watch_events';
+function readWatchRow<T>(schema: z.ZodType<T>, raw: unknown, table: WatchTable, strict: true): T;
+function readWatchRow<T>(schema: z.ZodType<T>, raw: unknown, table: WatchTable): T | undefined;
+function readWatchRow<T>(schema: z.ZodType<T>, raw: unknown, table: WatchTable, strict = false): T | undefined {
+  const parsed = schema.safeParse(raw);
+  if (parsed.success) return parsed.data;
+  const id = z.object({ id: z.uuid() }).safeParse(raw).data?.id ?? 'unknown';
+  const message = `Invalid record in ${table} (id ${id})`;
+  if (strict) throw new Error(message);
+  process.emitWarning(message, { code: 'HALO_INVALID_WATCH_ROW' });
+  return undefined;
+}
 
 const requestRow = z.object({
   key: z.uuid(),
@@ -358,8 +381,8 @@ export class Watches {
     const rows = this.#db.prepare('SELECT * FROM watches ORDER BY createdAt DESC, id DESC').all();
     const items: StoredWatch[] = [];
     for (const raw of rows) {
-      const parsed = storedWatchRow.safeParse(raw);
-      if (parsed.success) items.push(parsed.data);
+      const watch = readWatchRow(storedWatchRow, raw, 'watches');
+      if (watch) items.push(watch);
     }
     return items;
   }
@@ -673,9 +696,8 @@ export class Watches {
 
       for (const raw of candidates) {
         if (claimed.length >= options.maxClaims) break;
-        const parsed = storedWatchRow.safeParse(raw);
-        if (!parsed.success) continue;
-        const watch = parsed.data;
+        const watch = readWatchRow(storedWatchRow, raw, 'watches');
+        if (!watch) continue;
         if (!watch.providerId || !watch.accountKey || !watch.subject || !watch.serviceRevision) continue;
         const serviceId = watchServiceForRule(watch.input.rule);
         const slot = `${watch.providerId}:${watch.accountKey}:${serviceId}`;
@@ -821,14 +843,14 @@ export class Watches {
       'SELECT * FROM watch_events WHERE watchId = ? ORDER BY observedAt DESC, id DESC LIMIT 1',
     ).get(watchId);
     if (!raw) return null;
-    const parsed = storedWatchEventRow.safeParse(raw);
-    return parsed.success ? watchEvent.parse(parsed.data) : null;
+    return readWatchRow(storedWatchEventRow, raw, 'watch_events') ?? null;
   }
 
   listEvents(watchId: string, options: { cursor?: string; limit?: number } = {}): { items: WatchEvent[]; nextCursor: string | null } {
     required(this.get(watchId), '找不到该关注规则。');
     const limit = Math.min(100, Math.max(1, options.limit ?? 30));
-    let rows: unknown[];
+    const bindings: SQLInputValue[] = [watchId];
+    let boundary = '';
     if (options.cursor) {
       const split = options.cursor.indexOf(':');
       const observedAt = split > 0 ? Number(options.cursor.slice(0, split)) : Number.NaN;
@@ -836,32 +858,27 @@ export class Watches {
       if (!Number.isSafeInteger(observedAt) || !z.uuid().safeParse(cursorId).success) {
         throw new HttpError(400, '分页游标无效。');
       }
-      rows = this.#db.prepare(`
-        SELECT * FROM watch_events
-        WHERE watchId = ? AND (observedAt < ? OR (observedAt = ? AND id < ?))
-        ORDER BY observedAt DESC, id DESC
-        LIMIT ?
-      `).all(watchId, observedAt, observedAt, cursorId, limit + 1);
-    } else {
-      rows = this.#db.prepare(`
-        SELECT * FROM watch_events
-        WHERE watchId = ?
-        ORDER BY observedAt DESC, id DESC
-        LIMIT ?
-      `).all(watchId, limit + 1);
+      boundary = 'AND (observedAt, id) < (?, ?)';
+      bindings.push(observedAt, cursorId);
     }
-    const parsed: WatchEvent[] = [];
+    const rows = this.#db.prepare(`
+      SELECT * FROM watch_events WHERE watchId = ? ${boundary}
+      ORDER BY observedAt DESC, id DESC
+    `).iterate(...bindings);
+    const items: WatchEvent[] = [];
+    let count = 0;
+    let cursor: string | null = null;
     for (const raw of rows) {
-      const item = storedWatchEventRow.safeParse(raw);
-      if (item.success) parsed.push(watchEvent.parse(item.data));
+      if (count === limit) return { items, nextCursor: cursor };
+      const event = readWatchRow(storedWatchEventRow, raw, 'watch_events');
+      if (event) items.push(event);
+      // Corrupt payloads still advance the page. Never issue a cursor the next request cannot parse.
+      const key = event ?? eventKey.safeParse(raw).data;
+      if (!key) continue;
+      cursor = `${key.observedAt}:${key.id}`;
+      count += 1;
     }
-    const hasMore = parsed.length > limit;
-    const items = hasMore ? parsed.slice(0, limit) : parsed;
-    const last = items[items.length - 1];
-    return {
-      items,
-      nextCursor: hasMore && last ? `${last.observedAt}:${last.id}` : null,
-    };
+    return { items, nextCursor: null };
   }
 
   listInboxItems(limit = 200): WatchInboxItem[] {
@@ -870,9 +887,8 @@ export class Watches {
     ).all(limit);
     const items: WatchInboxItem[] = [];
     for (const raw of rows) {
-      const parsed = storedWatchEventRow.safeParse(raw);
-      if (!parsed.success) continue;
-      const event = parsed.data;
+      const event = readWatchRow(storedWatchEventRow, raw, 'watch_events');
+      if (!event) continue;
       items.push(watchInboxItem.parse({
         id: event.id,
         runId: null,
@@ -1000,9 +1016,7 @@ export class Watches {
 
   *exportRecords(): Generator<{ kind: 'watch' | 'watchEvent'; value: unknown }> {
     for (const raw of this.#db.prepare('SELECT * FROM watches ORDER BY createdAt, id').iterate()) {
-      const parsed = storedWatchRow.safeParse(raw);
-      if (!parsed.success) continue;
-      const item = parsed.data;
+      const item = readWatchRow(storedWatchRow, raw, 'watches', true);
       yield {
         kind: 'watch',
         value: {
@@ -1021,9 +1035,7 @@ export class Watches {
       };
     }
     for (const raw of this.#db.prepare('SELECT * FROM watch_events ORDER BY observedAt, id').iterate()) {
-      const parsed = storedWatchEventRow.safeParse(raw);
-      if (!parsed.success) continue;
-      yield { kind: 'watchEvent', value: watchEvent.parse(parsed.data) };
+      yield { kind: 'watchEvent', value: readWatchRow(storedWatchEventRow, raw, 'watch_events', true) };
     }
   }
 

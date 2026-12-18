@@ -212,6 +212,38 @@ function readUserVersion(db: DatabaseSync): number {
   return userVersion.parse(db.prepare('PRAGMA user_version').get()).user_version;
 }
 
+function migrateIntegrity(db: DatabaseSync): void {
+  if (db.prepare('PRAGMA foreign_key_check').get()) {
+    // Visit parents before dependants. Removing a parent can expose another broken reference.
+    for (const table of [
+      'runs', 'run_inputs', 'approvals', 'inbox', 'attachments', 'run_attempts', 'subagents',
+      'run_models', 'workspace_snapshots', 'memory_writes', 'artifacts', 'tool_operations', 'tool_budget',
+      'sources', 'access_requests', 'mail_drafts', 'memory_batch_files', 'connector_services',
+    ]) {
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)) continue;
+      // Keep valid runs and attachments even when an optional link has lost its target.
+      if (table === 'runs') db.exec('UPDATE runs SET retryOf = NULL WHERE retryOf NOT IN (SELECT id FROM runs)');
+      if (table === 'attachments') db.exec('UPDATE attachments SET inputId = NULL WHERE inputId NOT IN (SELECT id FROM run_inputs)');
+      const broken = `SELECT rowid FROM pragma_foreign_key_check('${table}')`;
+      if (!db.prepare(broken).get()) continue;
+      db.exec(`CREATE TABLE orphaned_v9_${table} AS SELECT rowid AS originalRowId, * FROM ${table} WHERE rowid IN (${broken});
+        DELETE FROM ${table} WHERE rowid IN (SELECT originalRowId FROM orphaned_v9_${table});`);
+      if (table === 'runs') db.exec('UPDATE runs SET retryOf = NULL WHERE retryOf IN (SELECT id FROM orphaned_v9_runs)');
+    }
+    if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Unresolved foreign key violations during migration.');
+  }
+
+  const columns = db.prepare('PRAGMA table_info(access_requests)').all();
+  if (columns.length && !columns.some(column => column.name === 'revision')) {
+    // Older read approvals lack operation receipts. Conservatively associate them with the last applied revision.
+    db.exec(`ALTER TABLE access_requests ADD COLUMN revision INTEGER;
+      UPDATE access_requests SET revision = COALESCE(
+        (SELECT revision FROM tool_operations WHERE taskId = access_requests.taskId AND runId = access_requests.runId),
+        (SELECT COALESCE(NULLIF(appliedRevision, 0), revision) FROM runs WHERE id = access_requests.runId)
+      );`);
+  }
+}
+
 const migrations: readonly ((db: DatabaseSync) => void)[] = [
   (db) => {
     db.exec(schema);
@@ -293,6 +325,7 @@ const migrations: readonly ((db: DatabaseSync) => void)[] = [
     }
   },
   installWatches,
+  migrateIntegrity,
 ];
 
 export class Store {
@@ -311,6 +344,8 @@ export class Store {
     try {
       this.#db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
       this.#migrate();
+      this.#db.exec('PRAGMA foreign_keys = ON');
+      if (this.#db.prepare('PRAGMA foreign_keys').get()?.foreign_keys !== 1) throw new Error('SQLite foreign keys unavailable.');
       this.plans = new Plans(this.#db, (change) => this.#transaction(change));
       this.watches = new Watches(this.#db, (change) => this.#transaction(change), (eventId) => this.plans.queue(eventId));
       this.mail = new MailDrafts(this.#db);
@@ -345,6 +380,8 @@ export class Store {
       throw new Error(`Unsupported database schema version ${current} (max supported: ${migrations.length}).`);
     }
     if (current === migrations.length) return;
+    // Avoid cascading deletes while v9 moves legacy orphans to recovery tables. The migration checks all links before commit.
+    if (current < 9) this.#db.exec('PRAGMA foreign_keys = OFF');
     this.#transaction(() => {
       const version = readUserVersion(this.#db);
       if (version > migrations.length) {
@@ -525,6 +562,10 @@ export class Store {
   }
   accessForTask(taskId: number) { return this.#one(accessRow, 'SELECT * FROM access_requests WHERE taskId = ?', taskId); }
   accessRequestsForRun(runId: string) { return this.#all(accessRequest, 'SELECT * FROM access_requests WHERE runId = ? ORDER BY rowid', runId); }
+  hasDeniedAccess(runId: string, revision: number): boolean {
+    return Boolean(this.#db.prepare(`SELECT 1 FROM access_requests WHERE runId = ? AND revision = ?
+      AND status IN ('rejected', 'expired') LIMIT 1`).get(runId, revision));
+  }
   listAccessRequests() {
     return this.#all(accessRequest, `SELECT * FROM access_requests
       WHERE status = 'pending' OR rowid IN (
@@ -535,9 +576,9 @@ export class Store {
     return this.#transaction(() => {
       const existing = this.accessForTask(input.taskId);
       if (existing) return existing;
-      this.#db.prepare(`INSERT INTO access_requests (id, runId, taskId, "group", tool, scope, digest, expiresAt, status)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')`)
-        .run(randomUUID(), input.runId, input.taskId, input.group, input.tool, input.scope, input.digest, input.expiresAt);
+      this.#db.prepare(`INSERT INTO access_requests (id, runId, taskId, "group", tool, scope, digest, expiresAt, status, revision)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', (SELECT revision FROM runs WHERE id = ?))`)
+        .run(randomUUID(), input.runId, input.taskId, input.group, input.tool, input.scope, input.digest, input.expiresAt, input.runId);
       this.markWaiting(input.runId, true);
       return required(this.accessForTask(input.taskId));
     });

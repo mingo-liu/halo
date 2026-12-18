@@ -472,3 +472,54 @@ test('a model failure after a non-zero bash exit still blocks automatic retry', 
   assert.equal(await readFile(path, 'utf8'), 'x');
   assert.equal(state.requests(), 2);
 });
+
+test('a rejected request blocks a retry only until the user corrects the run', { timeout: 20_000 }, async (t) => {
+  for (const correct of [false, true]) await t.test(correct ? 'corrected' : 'same revision', async (t) => {
+    const state = await fixture(t, (body, response, index) => {
+      if (index === 0) return call(response, 'github__list_repositories', { page: 1 });
+      if (correct && body.messages.findLast(message => message.role === 'user')?.content !== '只回答问题') return;
+      if (index <= 2) return fail(response);
+      answer(response, '已完成');
+    });
+    const original = await submit(state);
+    const waiting = await waitFor(state, original.id, view => view.run.status === 'waiting_approval');
+    const request = waiting.accessRequests[0];
+    assert.ok(request);
+    const decision = await state.app.inject({ method: 'POST', url: `/api/access-requests/${request.id}/decision`,
+      headers, payload: { decision: 'rejected' } });
+    assert.equal(decision.statusCode, 200);
+    if (correct) {
+      await waitFor(state, original.id, () => state.requests() === 2);
+      assert.equal((await submit(state, '只回答问题', original.threadId)).id, original.id);
+    }
+    const result = await waitFor(state, original.id, view => isTerminal(view.run.status) || view.run.status === 'retry_wait');
+    assert.equal(result.accessRequests[0]?.status, 'rejected');
+    if (!correct) {
+      assert.equal(result.run.lastErrorCode, 'approval_rejected');
+      assert.equal(result.run.retryCount, 0);
+      return;
+    }
+    assert.equal(result.run.status, 'retry_wait');
+    assert.equal(result.run.lastErrorCode, 'model_error');
+    makeDue(state, original.id);
+    await waitFor(state, original.id, view => view.run.status === 'succeeded');
+  });
+});
+
+test('a corrected attempt can retry after an earlier completed shell command without repeating it', { timeout: 15_000 }, async (t) => {
+  const state = await fixture(t, (_body, response, index) => {
+    if (index === 0) return call(response, 'bash', { command: 'printf x >> before-correction.txt' });
+    if (index === 1) return; // Hold the first attempt open until the correction aborts it.
+    if (index === 2) return fail(response);
+    answer(response, '已按新要求完成');
+  });
+  const original = await submit(state);
+  await waitFor(state, original.id, () => state.requests() === 2);
+  await submit(state, '停止执行命令，只回答问题', original.threadId);
+  const result = await waitFor(state, original.id, view => isTerminal(view.run.status) || view.run.status === 'retry_wait');
+  assert.equal(result.run.status, 'retry_wait');
+  makeDue(state, original.id);
+  const done = await waitFor(state, original.id, view => view.run.status === 'succeeded');
+  assert.equal(done.operations.length, 1);
+  assert.equal(await readFile(join(state.workspace, 'before-correction.txt'), 'utf8'), 'x');
+});

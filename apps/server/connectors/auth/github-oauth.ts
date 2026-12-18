@@ -16,6 +16,7 @@ export const refreshableCredential = z.object({
   accessToken: z.string().min(1), refreshToken: z.string().min(1),
   expiresAt: z.number(), refreshExpiresAt: z.number(),
 });
+const invalidGrant = z.object({ error: z.enum(['bad_refresh_token', 'invalid_grant', 'bad_verification_code', 'incorrect_client_credentials']) });
 const tokenResponse = z.union([
   z.object({ access_token: z.string().min(1), expires_in: z.number().int().positive(),
     refresh_token: z.string().min(1), refresh_token_expires_in: z.number().int().positive() }),
@@ -76,8 +77,17 @@ export class GitHubOAuth {
         body: new URLSearchParams({ client_id: this.config.clientId, client_secret: this.config.clientSecret, ...parameters }),
         redirect: 'error', signal: AbortSignal.timeout(15_000),
       });
-      if (!response.ok) { await response.body?.cancel(); throw new HttpError(502, 'GitHub 授权失败，请重新连接。'); }
-      const parsed = tokenResponse.safeParse(await response.json());
+      if (!response.ok && response.status !== 400) {
+        await response.body?.cancel();
+        throw new HttpError(response.status === 401 ? 401 : 502, 'GitHub 授权失败，请重新连接。');
+      }
+      const body: unknown = await response.json();
+      // GitHub can return OAuth errors in a successful HTTP response.
+      if (invalidGrant.safeParse(body).success) {
+        throw new HttpError(401, 'GitHub 授权失败，请重新连接。');
+      }
+      if (!response.ok) throw new HttpError(502, 'GitHub 授权失败，请重新连接。');
+      const parsed = tokenResponse.safeParse(body);
       if (!parsed.success) throw new HttpError(502, 'GitHub 授权失败，请重新连接。');
       const token = parsed.data;
       return token.expires_in === undefined ? token.access_token : {
