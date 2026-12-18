@@ -102,7 +102,14 @@ export class ConnectorManager {
     this.#store = store;
     this.#credentials = new ConnectorCredentials(dataDir);
     const savedApp = !options.github ? store.connectors.getApp('github') : undefined;
-    this.#githubApp = savedApp ? registeredGitHubApp.parse(JSON.parse(this.#credentials.decrypt(savedApp))) : undefined;
+    if (savedApp) {
+      try {
+        this.#githubApp = registeredGitHubApp.parse(JSON.parse(this.#credentials.decrypt(savedApp)));
+      } catch {
+        // Keep startup resilient if connector.key is missing or rotated; user can re-register or reconnect.
+        this.#githubApp = undefined;
+      }
+    }
     const configuredGitHub = options.github ?? this.#githubApp;
     this.#githubOAuth = configuredGitHub ? new GitHubOAuth(configuredGitHub) : undefined;
     const origin = options.origin ?? 'http://127.0.0.1:8788';
@@ -514,15 +521,23 @@ export class ConnectorManager {
       throw new HttpError(409, '请使用已连接的 Google 账号，更换账号前请断开所有 Google 服务。');
     }
 
-    const previous = sameAccount
-      ? googleCredential.parse(JSON.parse(this.#credentials.decrypt(sameAccount.encryptedCredential)))
-      : undefined;
+    let previous: z.infer<typeof googleCredential> | undefined;
+    if (sameAccount) {
+      try {
+        previous = googleCredential.parse(JSON.parse(this.#credentials.decrypt(sameAccount.encryptedCredential)));
+      } catch {
+        previous = undefined;
+      }
+    }
     const scopes = token.scope?.split(/\s+/).filter(Boolean) ?? [];
     const granted = (name: GoogleService) => googleScopes[name].every((scope) => scopes.includes(scope));
     const selected = granularGmail ? requested.filter(granted) : requested;
     if (selected.length === 0) throw new HttpError(403, 'Google 未授予所需权限，请重新连接并允许所选服务。');
 
-    const sendCapable = grantsGmailSend(scopes) || previous?.sendCapable === true || grantsGmailSend(previous?.scopes ?? []);
+    const sendCapable = grantsGmailSend(scopes)
+      || previous?.sendCapable === true
+      || grantsGmailSend(previous?.scopes ?? [])
+      || sameAccount?.metadata.sendCapable === true;
     if (sendCapable && !this.protectsSendCredentials()) throw new HttpError(403, '请从 Gmail 权限设置中单独授权发信。');
 
     const disabled = replaceGmail ? gmailServices.filter((name) => !selected.includes(name) && savedServices.has(name)) : [];
@@ -780,7 +795,14 @@ export class ConnectorManager {
     if (!saved) return this.listViews();
     this.#googleRevoking = true;
     try {
-      const credential = googleCredential.parse(JSON.parse(this.#credentials.decrypt(saved.encryptedCredential)));
+      let credential: z.infer<typeof googleCredential>;
+      try {
+        credential = googleCredential.parse(JSON.parse(this.#credentials.decrypt(saved.encryptedCredential)));
+      } catch {
+        // Local credential is unreadable (e.g. connector.key missing or rotated); remove local record so user can reconnect.
+        this.#store.connectors.deleteAccount('google');
+        return this.listViews();
+      }
       const response = await fetch('https://oauth2.googleapis.com/revoke', {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },

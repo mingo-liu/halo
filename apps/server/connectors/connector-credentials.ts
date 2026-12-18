@@ -11,7 +11,15 @@ export class ConnectorCredentials {
   constructor(dataDir: string) { this.#path = join(dataDir, 'connector.key'); }
 
   #key(create: boolean): Buffer {
-    if (create && !existsSync(this.#path)) writeFileSync(this.#path, randomBytes(32), { flag: 'wx', mode: 0o600 });
+    if (create && !existsSync(this.#path)) {
+      try {
+        writeFileSync(this.#path, randomBytes(32), { flag: 'wx', mode: 0o600 });
+      } catch (error) {
+        if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) {
+          throw new HttpError(503, '无法读取连接密钥，请恢复 connector.key 或重新连接服务。');
+        }
+      }
+    }
     try {
       const key = readFileSync(this.#path);
       if (key.length === 32) return key;
