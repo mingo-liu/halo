@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -60,6 +60,45 @@ test('older instances without a workspace can still be backed up', async () => {
   try {
     const { stdout } = await execute(process.execPath, [backupScript, join(state.directory, 'backups')], { env: state.env });
     assert.deepEqual((await readdir(stdout.trim())).sort(), ['app.sqlite', 'pi.sqlite']);
+  } finally { await rm(state.directory, { recursive: true, force: true }); }
+});
+
+test('backup restricts database permissions and leaves the schema of older databases unchanged', async () => {
+  const state = await fixture();
+  try {
+    const { stdout } = await execute(process.execPath, [backupScript, join(state.directory, 'backups')], { env: state.env });
+    const snapshot = stdout.trim();
+    for (const name of ['app.sqlite', 'pi.sqlite']) {
+      assert.equal((await stat(join(snapshot, name))).mode & 0o777, 0o600);
+    }
+    const db = new DatabaseSync(join(snapshot, 'app.sqlite'), { readOnly: true });
+    try {
+      const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name);
+      assert.deepEqual(tables, ['marker']);
+    } finally { db.close(); }
+  } finally { await rm(state.directory, { recursive: true, force: true }); }
+});
+
+test('backup includes changes left only in the WAL after an unclean shutdown', async () => {
+  const state = await fixture();
+  const live = join(state.directory, 'live');
+  try {
+    await mkdir(live);
+    for (const name of ['app.sqlite', 'pi.sqlite']) {
+      const db = new DatabaseSync(join(live, name));
+      try {
+        db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE marker (value TEXT); INSERT INTO marker VALUES ('WAL_ONLY_MARKER')");
+        // Copy while the connection is open so the change exists only in the -wal file and no -shm is present.
+        await copyFile(join(live, name), join(state.data, name));
+        await copyFile(join(live, `${name}-wal`), join(state.data, `${name}-wal`));
+      } finally { db.close(); }
+    }
+    const { stdout } = await execute(process.execPath, [backupScript, join(state.directory, 'backups')], { env: state.env });
+    for (const name of ['app.sqlite', 'pi.sqlite']) {
+      const db = new DatabaseSync(join(stdout.trim(), name), { readOnly: true });
+      try { assert.equal(db.prepare('SELECT value FROM marker').get()?.value, 'WAL_ONLY_MARKER'); }
+      finally { db.close(); }
+    }
   } finally { await rm(state.directory, { recursive: true, force: true }); }
 });
 

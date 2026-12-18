@@ -16,6 +16,7 @@ import { googleCallbackPath, googleCredential, googleScopes } from '../apps/serv
 import { ConnectorCredentials } from '../apps/server/connectors/connector-credentials.ts';
 import { ConnectorManager } from '../apps/server/connectors/manager.ts';
 import { createServer } from '../apps/server/http.ts';
+import { MailDrafts } from '../apps/server/storage/mail-drafts.ts';
 import { Store } from '../apps/server/storage/store.ts';
 import { connectorAuthorizeResponse, connectorView, permissions, run, runView, thread } from '../packages/contracts/index.ts';
 import type { ConnectorAuthorizeRequest, GoogleService, RunView } from '../packages/contracts/index.ts';
@@ -733,7 +734,7 @@ test('mail recovery resumes queued work and quarantines interrupted sends and ba
   store.mail.recover();
   assert.equal(store.mail.get(sending.id)?.state, 'unknown');
   assert.equal(store.mail.next()?.id, queued.id);
-  store.mail.quarantineBackup();
+  MailDrafts.quarantineBackup(store.plans.db);
   assert.equal(store.mail.get(pending.id)?.state, 'stale');
   assert.equal(store.mail.get(queued.id)?.state, 'unknown');
   assert.equal(store.mail.next(), undefined);
