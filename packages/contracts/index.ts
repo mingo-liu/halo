@@ -71,7 +71,7 @@ export const scheduleInput = z.object({
   period: z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('once'), at: z.number().int().positive().max(253402300799999) }),
     z.object({ kind: z.literal('monthly'), day: z.union([z.literal('last'), z.number().int().min(1).max(31)]) }),
-    z.object({ kind: z.literal('weekdays'), days: z.array(z.number().int().min(1).max(7)).min(1).max(7) }),
+    z.object({ kind: z.literal('weekdays'), days: z.array(z.number().int().min(1).max(7)).min(1).max(7).transform((days) => [...new Set(days)]) }),
     z.object({ kind: z.literal('daily') }),
     z.object({ kind: z.literal('weekly'), weekday: z.number().int().min(1).max(7) }),
   ]),

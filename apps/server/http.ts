@@ -133,7 +133,9 @@ export async function createServer(config: Config, options: { logger?: boolean; 
 
   server.setErrorHandler((error, request, reply) => {
     if (error instanceof z.ZodError) {
-      void reply.code(400).send({ error: error.issues[0]?.message ?? '输入无效。' });
+      const issue = error.issues[0];
+      const tooLarge = issue?.code === 'custom' && issue.params?.workspaceTooLarge;
+      void reply.code(tooLarge ? 413 : 400).send({ error: issue?.message ?? '输入无效。' });
       return;
     }
     if (error instanceof HttpError) {

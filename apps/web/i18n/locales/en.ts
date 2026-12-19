@@ -1137,6 +1137,7 @@ export const english: Readonly<Record<string, string>> = {
   "联网目的地不在部署允许的范围内。": "This deployment does not allow that network destination.",
   "联网目的地不在部署允许申请的范围内。": "This deployment does not allow requesting access to that network destination.",
   "只有用户对话可以管理计划。": "Only user conversations can manage schedules.",
+  "相对时间必须为正整数且不能超过 365 天。": "Use a positive whole number for relative time, up to 365 days.",
   "请选择一个月以内的日期范围。": "Select a date range of one month or less.",
   "只能推迟单次计划。": "Only one-time schedules can be postponed.",
   "此操作的权限已被撤回，结果未交给模型。": "Permission was revoked. Halo withheld the result from the model.",

@@ -9,9 +9,13 @@ export const topicSlug = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/, '主题�
 export type TopicSlug = z.infer<typeof topicSlug>;
 export const memoryFilePath = z.string().regex(/^(?:MEMORY\.md|memories\/[a-z0-9][a-z0-9-]{0,63}\.md)$/, '无效的记忆文件路径。');
 export type MemoryFilePath = z.infer<typeof memoryFilePath>;
-const content = z.string().max(MEMORY_FILE_LIMIT).refine((value) => value.isWellFormed(), '文件包含无效的 Unicode 字符。');
+const encoder = new TextEncoder();
+const workspaceSizeError = { message: '文件超过容量上限，请缩短内容后保存。', params: { workspaceTooLarge: true } };
+const content = z.string().refine((value) => value.isWellFormed(), '文件包含无效的 Unicode 字符。')
+  .refine((value) => encoder.encode(value).length <= MEMORY_FILE_LIMIT, workspaceSizeError);
 const version = z.string().regex(/^[a-f0-9]{64}$/);
-export const workspaceFile = z.object({ name: workspaceFileName, content, version });
+export const workspaceFile = z.object({ name: workspaceFileName, content, version })
+  .refine((file) => encoder.encode(file.content).length <= workspaceFileLimits[file.name], workspaceSizeError);
 export type WorkspaceFile = z.infer<typeof workspaceFile>;
 export const workspaceFileUpdate = z.object({ content, version }).strict();
 
@@ -32,7 +36,7 @@ export type TopicSummary = z.infer<typeof topicSummary>;
 export const memoryTopicFile = z.object({
   topic: topicSlug,
   filePath: memoryFilePath,
-  content: z.string(),
+  content,
   version,
   bytes: z.number().int().nonnegative(),
 });

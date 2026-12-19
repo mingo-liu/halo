@@ -4,27 +4,27 @@ import { z } from 'zod';
 import { watchInput } from '../../../packages/contracts/watches.ts';
 import type { WatchRule } from '../../../packages/contracts/watches.ts';
 import { HttpError } from '../errors.ts';
-import { absoluteTime, localAt } from '../schedules.ts';
+import { absoluteTime, localAt, relativeAmount } from '../schedules.ts';
 import type { Store, StoredRun } from '../storage/store.ts';
 import { formatWatchInstant } from '../storage/watches.ts';
 import { isPrivateConversationRun } from './workspace-memory.ts';
 
 export const watchToolNames = ['propose_watch'] as const;
 
-function parseWatchDeadline(value: string, timezone: string, base: number): number {
+function parseWatchDeadline(value: string, timezone: string, base: () => number): number {
   const trimmed = value.trim();
   const offset = /^\+(\d+)(m|h|d)$/.exec(trimmed);
   if (offset) {
-    const amount = Number(offset[1]);
+    const amount = relativeAmount(offset[1]!, offset[2]!);
     const unit = offset[2]!;
-    if (unit === 'm') return base + amount * 60_000;
-    if (unit === 'h') return base + amount * 3_600_000;
-    const baseLocal = localAt(base, timezone);
+    if (unit === 'm') return base() + amount * 60_000;
+    if (unit === 'h') return base() + amount * 3_600_000;
+    const baseLocal = localAt(base(), timezone);
     return baseLocal.add({ days: amount }).epochMilliseconds;
   }
   const relativeDate = /^\+(\d+)d (\d\d:\d\d)$/.exec(trimmed);
   if (relativeDate) {
-    const date = localAt(base, timezone).toPlainDate().add({ days: Number(relativeDate[1]) }).toString();
+    const date = localAt(base(), timezone).toPlainDate().add({ days: relativeAmount(relativeDate[1]!, 'd') }).toString();
     return absoluteTime(date, relativeDate[2]!, timezone);
   }
   const localDateTime = /^(\d{4}-\d{2}-\d{2}) (\d\d:\d\d)$/.exec(trimmed);
@@ -69,10 +69,6 @@ export function watchTools(store: Store, current: (id: number) => StoredRun) {
           throw new HttpError(403, '只有用户发起的主对话可以创建关注草案。');
         }
         const timezone = store.runTimezone(run);
-        const inputs = store.inputsForRun(run.id);
-        const anchorInput = inputs.find((item) => item.id === run.revision) ?? inputs[inputs.length - 1];
-        const base = anchorInput?.createdAt ?? Date.now();
-
         const output = store.watchTool(run, api.taskId, () => {
           let rule: WatchRule;
           if (args.kind === 'gmail.reply') {
@@ -84,7 +80,7 @@ export function watchTools(store: Store, current: (id: number) => StoredRun) {
               threadId: args.threadId,
               sentMessageId: args.sentMessageId,
               ...(args.from ? { from: args.from } : {}),
-              ...(args.deadline ? { deadlineAt: parseWatchDeadline(args.deadline, timezone, base) } : {}),
+              ...(args.deadline ? { deadlineAt: parseWatchDeadline(args.deadline, timezone, () => store.scheduleContext(run)) } : {}),
             };
           } else if (args.kind === 'github.issue_state') {
             if (!args.owner || !args.repository || args.number === undefined) {

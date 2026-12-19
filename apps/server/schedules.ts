@@ -2,6 +2,15 @@ import { Temporal } from '@js-temporal/polyfill';
 import type { ScheduleInput } from '../../packages/contracts/index.ts';
 import { HttpError } from './errors.ts';
 
+export function relativeAmount(value: string, unit: string): number {
+  const amount = Number(value);
+  const limit = unit === 'd' ? 365 : unit === 'h' ? 8760 : 525600;
+  if (!Number.isSafeInteger(amount) || amount < 1 || amount > limit) {
+    throw new HttpError(400, '相对时间必须为正整数且不能超过 365 天。');
+  }
+  return amount;
+}
+
 export function localAt(at: number, zone: string) {
   return Temporal.Instant.fromEpochMilliseconds(at).toZonedDateTimeISO(zone);
 }

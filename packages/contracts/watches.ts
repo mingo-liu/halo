@@ -33,7 +33,7 @@ export const gmailReplyRule = z.object({
   kind: z.literal('gmail.reply'),
   threadId: gmailId,
   sentMessageId: gmailId,
-  from: z.email('发件人邮箱格式无效。').trim().max(320).transform((value) => value.toLowerCase()).optional(),
+  from: z.string().trim().max(320).pipe(z.email('发件人邮箱格式无效。')).transform((value) => value.toLowerCase()).optional(),
   deadlineAt: z.number().int().positive().max(maxTimestamp).optional(),
 }).strict();
 
