@@ -50,11 +50,12 @@ function sandboxTool(tool: ToolRegistration, sandboxPolicy: (run: StoredRun) => 
       let started = false;
       try {
         const run = required(store.activeByPiId(api.conversationId), '当前任务已经结束。');
+        if (run.cancelRequested || store.isSuperseding(run)) throw new HttpError(409, '任务正在停止或已被替换。');
         const policy = sandboxPolicy(run);
         const plan = policy.plan(tool.name, args);
         if (plan.approval) {
           const operation = store.operationForTask(api.taskId);
-          if (run.cancelRequested || store.isSuperseding(run) || !operation || operation.revision !== run.revision
+          if (!operation || operation.revision !== run.revision
             || operation.runId !== run.id || operation.callId !== api.callId
             || !store.claimAccess(api.taskId, 'sandbox', policy.digest(run, api.callId, tool.name, operation.arguments, plan.approval))) {
             throw new HttpError(403, '本次沙箱授权无效或已被使用。');

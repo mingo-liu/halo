@@ -115,7 +115,7 @@ export class SrtExecutionEnv implements ExecutionEnv {
       const settings = join(session, 'policy.json');
       const protectedFiles = [join(root, '.env'), join(workspace, 'SOUL.md'), join(workspace, 'MEMORY.md'), join(workspace, 'memories'),
         ...(this.#policyFile ? [await realpath(this.#policyFile)] : [])];
-      const exactPaths = this.#grant.writePaths.map((path) => ({ path, literal: true }));
+      const literal = (path: string) => ({ path, literal: true });
       const runtime = [
         '/usr', '/bin', '/lib', '/lib64', '/etc/ld.so.cache', '/etc/ssl/certs',
         '/System', '/private/etc/ssl', '/opt/homebrew/Cellar', '/opt/homebrew/opt', '/opt/homebrew/bin',
@@ -124,11 +124,11 @@ export class SrtExecutionEnv implements ExecutionEnv {
       ];
       await writeFile(settings, JSON.stringify({
         filesystem: {
-          denyRead: ['/', dataDir, ...protectedFiles],
-          allowRead: [workspace, scratch, ...runtime, ...exactPaths],
-          allowWrite: this.#readOnly ? [scratch] : [workspace, scratch, ...exactPaths],
+          denyRead: ['/', dataDir, ...protectedFiles].map(literal),
+          allowRead: [workspace, scratch, ...runtime, ...this.#grant.writePaths].map(literal),
+          allowWrite: (this.#readOnly ? [scratch] : [workspace, scratch, ...this.#grant.writePaths]).map(literal),
           // When a workspace is nested under dataDir, the workspace write allowlist already excludes its siblings.
-          denyWrite: [...(inside(dataDir, workspace) ? [] : [dataDir]), ...protectedFiles, settings],
+          denyWrite: [...(inside(dataDir, workspace) ? [] : [dataDir]), ...protectedFiles, settings].map(literal),
         },
         network: {
           allowedDomains: this.#grant.domains, deniedDomains: [], strictAllowlist: true,
