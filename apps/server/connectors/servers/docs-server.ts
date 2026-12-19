@@ -6,6 +6,7 @@ import {
   docsGetDocumentArgs,
   docsReplaceTextArgs,
 } from '../../../../packages/contracts/connectors.ts';
+import { HttpError } from '../../errors.ts';
 import { googleApiRequest, runMcpHandler } from './helpers.ts';
 import type { TokenExecutor } from './helpers.ts';
 
@@ -131,19 +132,24 @@ export function createDocsMcpServer(withToken: TokenExecutor): McpServer {
       });
       let revisionId = created.revisionId ?? null;
       if (args.body && args.body.length > 0) {
-        const updated = await googleApiRequest(
-          `${base}/${encodeURIComponent(created.documentId)}:batchUpdate`,
-          token,
-          batchUpdateResponse,
-          {
-            method: 'POST',
-            body: {
-              requests: [{ insertText: { location: { index: 1 }, text: args.body } }],
+        try {
+          const updated = await googleApiRequest(
+            `${base}/${encodeURIComponent(created.documentId)}:batchUpdate`,
+            token,
+            batchUpdateResponse,
+            {
+              method: 'POST',
+              body: {
+                requests: [{ insertText: { location: { index: 1 }, text: args.body } }],
+              },
+              signal: extra.signal,
             },
-            signal: extra.signal,
-          },
-        );
-        revisionId = updated.writeControl?.requiredRevisionId ?? revisionId;
+          );
+          revisionId = updated.writeControl?.requiredRevisionId ?? revisionId;
+        } catch (error) {
+          throw new HttpError(error instanceof HttpError ? error.statusCode : 502,
+            `Google 文档已创建（documentId: ${created.documentId}），正文写入未确认，请检查原文档。`);
+        }
       }
       return {
         resource: 'document' as const,

@@ -365,6 +365,13 @@ export async function runMcpHandler(action: () => Promise<unknown>): Promise<Cal
     const data = await action();
     return { content: [{ type: 'text', text: JSON.stringify(data) }] };
   } catch (error) {
+    if (error instanceof z.ZodError) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: error.issues[0]?.message ?? '输入无效。' }],
+        _meta: { haloStatusCode: 400 },
+      };
+    }
     if (error instanceof HttpError) {
       return {
         isError: true,
