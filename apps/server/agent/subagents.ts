@@ -3,7 +3,7 @@ import type { ConversationId } from '@earendil-works/pi-durable';
 import { bool, obj, oneOf, str } from '@earendil-works/pi-schema';
 import { isTerminal } from '../../../packages/contracts/index.ts';
 import { catalogChildToolNames } from '../connectors/catalog.ts';
-import { HttpError, required } from '../errors.ts';
+import { required } from '../errors.ts';
 import type { Store, StoredRun } from '../storage/store.ts';
 
 export const subagentDone = defineSignal({ name: 'halo.subagent.done', version: 1, schema: obj({ done: bool() }) });
@@ -33,10 +33,9 @@ export function subagentTool(store: Store, currentRun: (conversationId: number) 
       store.setConversation(child.childThreadId, conversationId);
       if (args.mode === 'background') return { output: [{ type: 'text', text: required(store.toolReceipt(api.taskId)) }] };
       const run = required(store.getRun(child.childRunId));
-      if (!isTerminal(run.status)) return { kind: 'sleep', signals: [subagentDone.key('done')] };
+      if (!isTerminal(run.status) || child.result === null) return { kind: 'sleep', signals: [subagentDone.key('done')] };
       // Older versions could deliver 'done' before the parent recorded that it had resumed.
       if (currentRun(api.conversationId).status === 'waiting_approval') return { kind: 'sleep', signals: [subagentDone.key('resume')] };
-      if (child.result === null) throw new HttpError(409, '子代理结果尚未准备好。');
       const text = store.finishForegroundTool(parent.id, api.taskId, JSON.stringify({ taskId: run.id, title: child.title, status: run.status, result: child.result,
         reports: store.artifactsForRun(run.id).map(({ id, title }) => ({ id, title })) }));
       return { output: [{ type: 'text', text }], isError: run.status !== 'succeeded' };

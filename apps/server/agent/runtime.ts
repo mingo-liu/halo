@@ -276,10 +276,12 @@ export class AgentRuntime {
   async close(): Promise<void> {
     this.#stopping = true;
     clearInterval(this.#timer);
-    try { await Promise.all([this.#cycle, this.#historyCleanup, this.#distiller.stop()]); }
-    finally {
-      try { await this.#mailCycle; }
-      finally { try { await this.#harness.close(context); } finally { await this.modelService.close(); } }
+    try {
+      const drained = await Promise.allSettled([this.#cycle, this.#historyCleanup, this.#mailCycle, this.#distiller.stop()]);
+      const failure = drained.find((entry) => entry.status === 'rejected');
+      if (failure) throw failure.reason;
+    } finally {
+      try { await this.#harness.close(context); } finally { await this.modelService.close(); }
     }
   }
 

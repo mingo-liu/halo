@@ -1138,7 +1138,6 @@ export const english: Readonly<Record<string, string>> = {
   "只有用户对话可以管理计划。": "Only user conversations can manage schedules.",
   "请选择一个月以内的日期范围。": "Select a date range of one month or less.",
   "只能推迟单次计划。": "Only one-time schedules can be postponed.",
-  "子代理结果尚未准备好。": "The subagent result is not ready yet.",
   "此操作的权限已被撤回，结果未交给模型。": "Permission was revoked. Halo withheld the result from the model.",
   "任务正在停止。": "The task is stopping.",
   "正在根据新要求调整任务。": "Updating the task to follow your new instructions.",
