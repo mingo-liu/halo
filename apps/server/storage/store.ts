@@ -61,6 +61,7 @@ const subagentRow = subagent.omit({ status: true, delivered: true }).extend({
 });
 export type StoredSubagent = z.infer<typeof subagentRow>;
 const receipt = z.object({ result: z.string() });
+const idRow = z.object({ id: z.string() });
 const accessRow = accessRequest.extend({ taskId: z.number(), digest: z.string(), signalPending: sqlBoolean });
 export type StoredRun = z.infer<typeof runRow>;
 export type StoredInput = z.infer<typeof inputRow>;
@@ -747,6 +748,10 @@ export class Store {
     return Boolean(this.#db.prepare('SELECT 1 FROM subagents WHERE childThreadId = ?').get(threadId));
   }
   subagentForRun(runId: string) { return this.#one(subagentRow, 'SELECT s.* FROM subagents s JOIN runs r ON r.threadId = s.childThreadId WHERE r.id = ?', runId); }
+  activeSubagentRunIds(): Set<string> {
+    return new Set(this.#all(idRow, `SELECT r.id FROM runs r JOIN subagents s ON s.childThreadId = r.threadId
+      WHERE r.status IN ${active}`).map((row) => row.id));
+  }
   subagentForTask(taskId: number) { return this.#one(subagentRow, 'SELECT * FROM subagents WHERE ownerTaskId = ?', taskId); }
   pendingSubagents() { return this.#all(subagentRow, `SELECT s.* FROM subagents s JOIN runs r ON r.id = s.childRunId
     WHERE r.status IN ${active} OR s.result IS NULL OR (s.mode = 'foreground' AND s.signalSent = 0)
@@ -1145,7 +1150,12 @@ export class Store {
   markSignalSent(id: string) {
     this.#db.prepare('UPDATE access_requests SET signalPending = 0 WHERE id = ?').run(id);
   }
+  hasExpirableApprovals(now = Date.now()): boolean {
+    return Boolean(this.#db.prepare(`SELECT 1 FROM access_requests
+      WHERE status IN ('pending', 'approved') AND expiresAt <= ? LIMIT 1`).get(now));
+  }
   expireApprovals(now = Date.now()) {
+    if (!this.hasExpirableApprovals(now)) return;
     this.#db.prepare(`UPDATE access_requests SET status = 'expired', signalPending = 1
       WHERE status IN ('pending', 'approved') AND expiresAt <= ?`).run(now);
   }
