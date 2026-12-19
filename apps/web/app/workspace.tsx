@@ -113,14 +113,16 @@ export function Workspace({ demo }: { demo: boolean }) {
       setError(errorMessage(cause));
     }
   }, []);
+  const pollingInterval = data.runs.some((item) => !isTerminal(item.status)) ? 3200 : 15000;
   useEffect(() => {
     const controller = new AbortController();
     const stop = startVisibilityPolling({
-      intervalMs: 3200,
+      intervalMs: pollingInterval,
+      immediate: !prefsLoadedRef.current,
       poll: () => refresh({ signal: controller.signal, includePreferences: false }),
     });
     return () => { stop(); controller.abort(); };
-  }, [refresh]);
+  }, [refresh, pollingInterval]);
   const reload = () => { void refresh(); };
   const pendingMail = data.mail.drafts.filter((item) => item.state === 'pending');
   const pendingApprovals = data.requests.filter((item) => item.status === 'pending').length + pendingMail.length;

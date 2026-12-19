@@ -1245,41 +1245,12 @@ export class ConnectorManager {
 
   // --- Watch dedicated read channel (isolated from MCP health status) ---
 
+  watchConnectorSnapshots(demo: boolean) {
+    return this.#store.connectors.watchSnapshots(demo, this.googleOAuth !== undefined);
+  }
+
   watchConnectorSnapshot(serviceId: WatchServiceId, demo = false): WatchConnectorSnapshot {
-    const permissionMode = this.#store.getPermission(serviceId);
-    if (serviceId === 'github') {
-      const account = this.#store.connectors.getAccount('github');
-      const service = this.#store.connectors.getService('github');
-      return {
-        permissionMode,
-        demo,
-        binding: account && service
-          ? {
-            providerId: 'github',
-            accountKey: account.accountKey,
-            subject: account.subject,
-            accountLabel: account.label,
-            serviceRevision: service.revision,
-          }
-          : null,
-      };
-    }
-    const account = this.#store.connectors.getAccount('google');
-    const service = this.#store.connectors.getService(serviceId);
-    const configured = this.googleOAuth !== undefined;
-    return {
-      permissionMode,
-      demo,
-      binding: configured && account && service
-        ? {
-          providerId: 'google',
-          accountKey: account.accountKey,
-          subject: account.subject,
-          accountLabel: account.label,
-          serviceRevision: service.revision,
-        }
-        : null,
-    };
+    return required(this.watchConnectorSnapshots(demo).get(serviceId));
   }
 
   markWatchAuthFailure(serviceId: WatchServiceId, expectedRevision: string, message: string): void {

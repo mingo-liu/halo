@@ -85,8 +85,8 @@ export function timeline(entries: readonly EntryRecord[], live?: ConversationVie
   return items;
 }
 
-export function inputMessage(store: Store, input: StoredInput, entryId: number | null = input.entryId): TimelineItem {
-  const files = store.attachmentsForInput(input.id);
+export function inputMessage(store: Store, input: StoredInput, entryId: number | null = input.entryId,
+  files = store.attachmentsForInput(input.id)): TimelineItem {
   return {
     kind: 'message', role: 'user', id: entryId ?? -input.id, text: input.prompt,
     runId: input.runId,
@@ -113,27 +113,27 @@ function buildTimeline(
   store: Store,
   entries: readonly EntryRecord[],
   inputs: StoredInput[],
-  attempts: StoredAttempt[],
+  attempts: (StoredAttempt & { runStatus: StoredRun['status']; runRevision: number })[],
   live?: ConversationView,
   callEntries: readonly EntryRecord[] = [],
 ): TimelineItem[] {
+  const files = store.attachmentsForInputs(inputs.map((input) => input.id));
   const byEntry = new Map(inputs.filter((input) => input.entryId !== null).map((input) => [input.entryId, input]));
   const items = timeline(entries, live, callEntries).map((item) => {
     const input = item.kind === 'message' && item.role === 'user' ? byEntry.get(item.id) : undefined;
-    if (input) return inputMessage(store, input, item.id);
+    if (input) return inputMessage(store, input, item.id, files.get(input.id) ?? []);
     if (item.kind !== 'message' || item.role !== 'assistant' || item.backgroundTask) return item;
     const attempt = attempts.findLast((entry) => item.id > entry.afterEntry && (entry.lastEntry === null || item.id <= entry.lastEntry));
     if (!attempt) return item;
-    const parent = store.getRun(attempt.runId);
     return {
       ...item, runId: attempt.runId,
       superseded: attempt.phase === 'superseded' || attempt.phase === 'superseding'
-        || Boolean(parent && !isTerminal(parent.status) && parent.revision > attempt.revision),
+        || (!isTerminal(attempt.runStatus) && attempt.runRevision > attempt.revision),
     };
   });
   const shown = new Set(items.flatMap((item) => item.kind === 'message' && item.input ? [item.input.id] : []));
   for (const input of inputs) {
-    if (input.entryId === null && !shown.has(input.id)) items.push(inputMessage(store, input));
+    if (input.entryId === null && !shown.has(input.id)) items.push(inputMessage(store, input, null, files.get(input.id) ?? []));
   }
   return items;
 }
@@ -146,17 +146,15 @@ export async function projectHistory(
   before: number | undefined,
   context: Context,
 ): Promise<History> {
-  const attempts = store.attemptsForThread(threadId);
-  if (!conversation) return { items: buildTimeline(store, [], store.inputsForThread(threadId), attempts), cursor: null };
+  if (!conversation) return { items: buildTimeline(store, [], store.historyInputs(threadId, [], 0), []), cursor: null };
   const max = before === undefined ? null : before - 1;
   if (max !== null && max <= 0) return { items: [], cursor: null };
   const page = await conversation.entries(
     { maxEntryId: isEntryId(max) ? max : undefined }, 60, undefined, context,
   );
-  const ids = new Set<number>(page.items.map((entry) => entry.id));
-  const min = page.next ? page.items.at(-1)?.id ?? 0 : 0;
-  const inputs = store.inputsForThread(threadId).filter((input) => input.entryId !== null ? ids.has(input.entryId)
-    : input.afterEntry >= min && (before === undefined || input.afterEntry < before));
+  const min = page.items.at(-1)?.id ?? 0;
+  const inputs = store.historyInputs(threadId, page.items.map((entry) => entry.id), page.next ? min : 0, before);
+  const attempts = store.historyAttempts(threadId, min, page.items[0]?.id ?? 0);
   return {
     items: buildTimeline(store, [...page.items].reverse(), inputs, attempts, undefined, await toolCallEntries(harness, conversation, page.items, context)),
     cursor: page.next ? String(page.items.at(-1)?.id ?? '') || null : null,
@@ -195,29 +193,33 @@ export async function projectRunView(
   }
   const inputs = store.inputsForRun(current.id);
   // Inputs still waiting for a Pi entry belong only on the latest page.
-  const pageInputs = before === undefined ? inputs : inputs.filter((input) => input.entryId !== null);
-  const attempt = store.currentAttempt(item.id);
+  const ids = new Set<number>(entries.map((entry) => entry.id));
+  const pageInputs = inputs.filter((input) => input.entryId === null ? before === undefined : ids.has(input.entryId));
+  const attempts = store.attemptsForRun(item.id);
+  const attempt = attempts.find((entry) => entry.id === latest.attemptId);
+  const children = store.childRunViews(item.id);
   const parsed = liveShape.safeParse(live?.docs['pi.live']);
   const partial = parsed.success && !isTerminal(latest.status) && latest.revision === latest.appliedRevision
     && attempt?.phase === 'running' && attempt.submissionId !== null && parsed.data.run?.inputs.includes(attempt.submissionId)
     ? textOf(parsed.data.generation?.message?.content ?? []) : '';
   return {
     run: run.parse(latest),
-    items: buildTimeline(store, entries, pageInputs, store.attemptsForRun(item.id), live,
+    items: buildTimeline(store, entries, pageInputs,
+      attempts.map((entry) => ({ ...entry, runStatus: latest.status, runRevision: latest.revision })), live,
       conversation ? await toolCallEntries(harness, conversation, entries, context) : []),
     partial,
     adjusting: !isTerminal(latest.status) && inputs.length > 1
       && (latest.revision !== latest.appliedRevision || attempt?.phase === 'preparing' || attempt?.phase === 'superseding'),
     cursor,
-    attempts: store.attemptsForRun(item.id).map((entry) => executionAttempt.parse(entry)),
+    attempts: attempts.map((entry) => executionAttempt.parse(entry)),
     operations: store.operationsForRun(item.id),
-    subagents: store.subagentsForRun(item.id).map((child) => store.subagentSummary(child)),
+    subagents: children.map((child) => store.subagentSummary(child, child.status)),
     delegation: (() => { const child = store.subagentForRun(item.id); return child ? store.subagentSummary(child) : null; })(),
     accessRequests: store.accessRequestsForRun(item.id),
     artifacts: [
       ...store.artifactsForRun(item.id),
-      ...store.subagentsForRun(item.id)
-        .filter((child) => child.mode === 'foreground' && child.parentRevision === latest.revision && store.getRun(child.childRunId)?.status === 'succeeded')
+      ...children
+        .filter((child) => child.mode === 'foreground' && child.parentRevision === latest.revision && child.status === 'succeeded')
         .flatMap((child) => store.artifactsForRun(child.childRunId)),
     ].map(({ markdown: _markdown, ...artifact }) => artifact),
   };

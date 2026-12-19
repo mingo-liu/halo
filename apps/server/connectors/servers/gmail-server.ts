@@ -1,6 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { gmailGetMessageArgs, gmailGetThreadArgs, gmailSearchMessagesArgs } from '../../../../packages/contracts/connectors.ts';
+import { mapGmailMetadata } from '../google/gmail-metadata.ts';
 import { googleApiRequest, runMcpHandler } from './helpers.ts';
 import type { TokenExecutor } from './helpers.ts';
 
@@ -107,16 +108,15 @@ export function createGmailMcpServer(withToken: TokenExecutor): McpServer {
     return withToken('gmail', async (token) => {
       const query = new URLSearchParams({ q: args.query, maxResults: '10', ...(args.pageToken ? { pageToken: args.pageToken } : {}) });
       const found = await googleApiRequest(`${base}/messages?${query}`, token, list, extra.signal);
-      const items = [];
-      for (const item of found.messages) {
+      const items = await mapGmailMetadata(found.messages.slice(0, 10), extra.signal, async (item, signal) => {
         const value = await googleApiRequest(
           `${base}/messages/${encodeURIComponent(item.id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Date`,
           token,
           messageMetadata,
-          extra.signal,
+          signal,
         );
-        items.push(metadata({ ...value, threadId: item.threadId }));
-      }
+        return metadata({ ...value, threadId: item.threadId });
+      });
       return { resource: 'search' as const, items, nextPageToken: found.nextPageToken ?? null };
     });
   }));

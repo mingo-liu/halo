@@ -52,10 +52,7 @@ export function registerWatchRoutes(server: FastifyInstance, current: () => Watc
 
   server.get('/api/watches', async () => {
     const { store, connectors, demo } = current();
-    return store.watches.listRaw().map((watch) => {
-      const serviceId = watchServiceForRule(watch.input.rule);
-      return store.watches.toView(watch, connectors.watchConnectorSnapshot(serviceId, demo));
-    });
+    return store.watches.listViews(connectors.watchConnectorSnapshots(demo));
   });
 
   server.get('/api/watches/candidates/gmail', async (request) => {

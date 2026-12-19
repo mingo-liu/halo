@@ -184,3 +184,15 @@ test('startVisibilityPolling waits until visible when started in a hidden tab', 
     stop();
   }
 });
+
+test('switching polling intervals skips an extra request but still refreshes on visibility', () => {
+  const target = createFakeVisibility();
+  let calls = 0;
+  const stop = startVisibilityPolling({ target, intervalMs: 15000, immediate: false, poll: async () => { calls++; } });
+  try {
+    assert.equal(calls, 0);
+    target.setState('hidden');
+    target.setState('visible');
+    assert.equal(calls, 1);
+  } finally { stop(); }
+});
