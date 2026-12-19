@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { calendarId, isNonDotSegment } from './google.ts';
 import { permissionMode } from './permissions.ts';
 
 const uuid = z.uuid();
@@ -25,8 +26,8 @@ export type WatchIntervalMinutes = z.infer<typeof watchIntervalMinutes>;
 const gmailId = z.string().trim().regex(/^[A-Za-z0-9_-]{1,200}$/, 'Gmail ID 格式无效。');
 const githubSegment = z.string().trim().regex(/^[A-Za-z0-9_.-]{1,100}$/, 'GitHub 仓库标识无效。')
   .refine((value) => value !== '.' && value !== '..', 'GitHub 仓库标识无效。');
-const calendarId = z.string().trim().min(1).max(500).refine((value) => !/[\r\n]/.test(value), '日历 ID 格式无效。');
-const calendarEventId = z.string().trim().min(1).max(500).refine((value) => !/[\s/?#]/.test(value), '日历事件 ID 格式无效。');
+const calendarEventId = z.string().trim().min(1).max(500)
+  .refine((value) => isNonDotSegment(value) && !/[\s/?#]/.test(value), '日历事件 ID 格式无效。');
 
 export const gmailReplyRule = z.object({
   kind: z.literal('gmail.reply'),
@@ -226,7 +227,7 @@ export type CalendarWatchCandidate = z.infer<typeof calendarWatchCandidate>;
 
 export const calendarWatchCandidatesResponse = z.object({
   calendars: calendarWatchCalendar.array(),
-  selectedCalendarId: z.string().nullable(),
+  selectedCalendarId: calendarId.nullable(),
   items: calendarWatchCandidate.array(),
 });
 

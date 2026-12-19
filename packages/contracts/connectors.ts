@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { gmailPermission, googleAuthorizationOutcome, googleOAuthState, googleService } from './google.ts';
+import { calendarId, gmailPermission, googleAuthorizationOutcome, googleOAuthState, googleService, isNonDotSegment } from './google.ts';
 
 export const connectorId = z.string().regex(/^[a-z][a-zA-Z0-9-]{0,47}$/);
 export const connectorCategory = z.enum(['productivity', 'communication', 'developer', 'design']);
@@ -131,7 +131,7 @@ export const calendarListCalendarsArgs = z.object({
   pageToken,
 }).strict();
 export const calendarListEventsArgs = z.object({
-  calendarId: z.string().min(1).max(500),
+  calendarId,
   timeMin: z.iso.datetime({ offset: true }),
   timeMax: z.iso.datetime({ offset: true }),
   timezone: ianaTimezone,
@@ -258,6 +258,7 @@ export const figmaPostCommentArgs = z.object({
 
 const googleResourceId = z.string().regex(/^[A-Za-z0-9_-]+$/).min(1).max(200);
 const mimeTypeFilter = z.string().trim().regex(/^[A-Za-z0-9.+-]+\/[A-Za-z0-9.+_-]+$/).max(200);
+const sheetRange = z.string().trim().min(1).max(200).refine(isNonDotSegment);
 const sheetCellValue = z.union([z.string().max(50_000), z.number().finite(), z.boolean(), z.null()]);
 const sheetValuesMatrix = z.array(z.array(sheetCellValue).max(100)).min(1).max(500);
 const sheetValueInputOption = z.enum(['USER_ENTERED', 'RAW']).default('USER_ENTERED');
@@ -324,7 +325,7 @@ export const sheetsGetSpreadsheetArgs = z.object({
 
 export const sheetsReadRangeArgs = z.object({
   spreadsheetId: googleResourceId,
-  range: z.string().trim().min(1).max(200),
+  range: sheetRange,
 }).strict();
 
 export const sheetsCreateSpreadsheetArgs = z.object({
@@ -334,14 +335,14 @@ export const sheetsCreateSpreadsheetArgs = z.object({
 
 export const sheetsUpdateRangeArgs = z.object({
   spreadsheetId: googleResourceId,
-  range: z.string().trim().min(1).max(200),
+  range: sheetRange,
   values: sheetValuesMatrix,
   valueInputOption: sheetValueInputOption,
 }).strict();
 
 export const sheetsAppendRowsArgs = z.object({
   spreadsheetId: googleResourceId,
-  range: z.string().trim().min(1).max(200),
+  range: sheetRange,
   values: sheetValuesMatrix,
   valueInputOption: sheetValueInputOption,
 }).strict();
