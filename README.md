@@ -52,6 +52,8 @@ The repository includes a Compose configuration for Halo and Caddy, which handle
 docker compose up -d --build
 ```
 
+The image contains the compiled web assets and server runtime. Install all dependencies when building from source because the frontend libraries are development dependencies. Compose waits for Halo's HTTP health check before starting Caddy. Use `docker compose ps` to check service health.
+
 Local deployment does not require a domain of your own. With `HALO_DOMAIN` unset, open <https://halo.localhost> on the machine running Docker, then follow the steps above to connect a model. Local HTTPS requires trusting Caddy's root certificate on the host or in your browser. See [Caddy's local HTTPS documentation](https://caddyserver.com/docs/automatic-https#local-https).
 
 To use a custom domain, set the following in `.env` at the repository root:
