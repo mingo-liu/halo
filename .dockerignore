@@ -1,6 +1,12 @@
 .git
 .env
+.env.*
+**/.env
+**/.env.*
 node_modules
 dist
 data
 backups
+test/
+output/
+doc/
