@@ -267,7 +267,7 @@ Without a policy file, Halo defaults to Full mode with a fixed workspace and no 
 }
 ```
 
-Manual runs offline workspace operations directly in SRT. The Manual lists name existing regular files and exact host/port pairs that may be approved for one invocation. To declare these resources for `bash`, use `sandbox.writePaths` and `sandbox.domains`. Manual also asks before public Web tool calls. Full uses its configured lists as fixed grants, with no approval for local SRT tools. Connector and cloud PDF approvals apply outside SRT in both modes.
+Manual runs offline workspace operations directly in SRT. The Manual lists name existing regular files and exact host/port pairs that may be approved for one invocation. To declare these resources for `bash`, use `sandbox.writePaths` and `sandbox.domains`. Manual also asks before public Web tool calls. Full grants configured files to write, edit and bash without approval. Only bash receives network grants. The read tool receives neither external file nor network grants. Destinations exclude localhost and its subdomains. Halo warns and skips missing or hard-linked files. Restart after restoring a file skipped at startup. Connector and cloud PDF approvals apply outside SRT in both modes.
 
 Choose Manual or Full in **Settings → Execution security**. Halo saves the choice immediately and uses it for new tasks, including after restart. Queued, running, and waiting tasks keep their original mode. The page also shows SRT status, the working directory, and the configured SRT network destinations for the active mode.
 
