@@ -1,5 +1,4 @@
 import { useSyncExternalStore } from 'react';
-import { english } from './locales/en.ts';
 
 export type Locale = 'zh-CN' | 'en';
 export const localeKey = 'halo.locale';
@@ -15,6 +14,14 @@ function readLocale(): Locale {
 }
 
 let current = readLocale();
+let english: Readonly<Record<string, string>> = {};
+let loaded = false;
+async function loadEnglish() {
+  english = (await import('./locales/en.ts')).english;
+  loaded = true;
+}
+if (current === 'en' || typeof window === 'undefined') await loadEnglish();
+let requested = current;
 const listeners = new Set<() => void>();
 export const getLocale = () => current;
 
@@ -30,6 +37,12 @@ export function t(message: string, values?: Record<string, string | number>): st
 }
 
 function applyLocale(locale: Locale): void {
+  requested = locale;
+  if (locale === 'en' && !loaded) {
+    void loadEnglish().then(() => { if (requested === locale) applyLocale(locale); })
+      .catch(() => { if (requested === locale) applyLocale(defaultLocale); });
+    return;
+  }
   current = locale;
   if (typeof document !== 'undefined') {
     document.documentElement.lang = locale;
@@ -48,13 +61,17 @@ export function setLocale(locale: Locale): boolean {
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
-  const sync = (event: StorageEvent) => {
-    if ((event.key === localeKey || event.key === null) && event.storageArea === localStorage) {
-      applyLocale(readLocale());
-    }
+  if (listeners.size === 1) window.addEventListener('storage', sync);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) window.removeEventListener('storage', sync);
   };
-  window.addEventListener('storage', sync);
-  return () => { listeners.delete(listener); window.removeEventListener('storage', sync); };
+}
+
+function sync(event: StorageEvent) {
+  if ((event.key === localeKey || event.key === null) && event.storageArea === localStorage) {
+    applyLocale(readLocale());
+  }
 }
 
 // The app root subscribes so switching language preserves component state and drafts.

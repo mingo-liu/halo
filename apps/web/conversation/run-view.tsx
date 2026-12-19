@@ -1,6 +1,6 @@
-import { t } from '../i18n/index.ts';
+import { t, useLocale } from '../i18n/index.ts';
 import { ArrowDownToLine, ExternalLink, FileText, RotateCcw, Square } from 'lucide-react';
-import { createContext, useContext, Fragment, useEffect, useId, useRef, useState } from 'react';
+import { memo, useCallback, createContext, useContext, Fragment, useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { isTerminal, run, runView } from '../../../packages/contracts/index.ts';
 import type { Schedule, Attachment, Run, RunView, TimelineItem } from '../../../packages/contracts/index.ts';
@@ -56,7 +56,9 @@ export function useRunView(id: string | undefined, minimumRevision = 0) {
   return { view: view?.run.id === id ? view : undefined, connection, error };
 }
 
-function AssistantMessage({ text, expanded, toggle, backgroundTask }: { text: string; expanded: boolean; toggle: () => void; backgroundTask?: { title: string; childRunId: string } }) {
+const AssistantMessage = memo(function AssistantMessage({ text, expanded, messageKey, onToggle, backgroundTask }: { text: string; expanded: boolean; messageKey: string; onToggle: (key: string) => void; backgroundTask?: { title: string; childRunId: string } }) {
+  useLocale();
+  const toggle = () => onToggle(messageKey);
   const id = useId();
   const disclosure = useRef<HTMLButtonElement>(null);
   return <article className="assistant-message" onKeyDown={(event) => {
@@ -73,13 +75,14 @@ function AssistantMessage({ text, expanded, toggle, backgroundTask }: { text: st
     <button ref={disclosure} type="button" className="sr-only message-disclosure" aria-expanded={expanded} aria-controls={`${id}-actions`} onClick={toggle}>{t('Halo 回复操作')}</button>
     <MessageActions text={text} targetId={id} hidden={!expanded} />
   </article>;
-}
+});
 
 export function Timeline({ items, partial, onEdit, afterItem, afterPartial }: {
   items: TimelineItem[]; partial: string; onEdit?: (text: string, attachments?: Attachment[]) => void;
   afterItem?: (item: TimelineItem, index: number) => ReactNode; afterPartial?: ReactNode;
 }) {
   const [expanded, setExpanded] = useState<string>();
+  const toggle = useCallback((key: string) => setExpanded((previous) => previous === key ? undefined : key), []);
   useEffect(() => {
     if (expanded === undefined) return;
     const closeOutside = (event: PointerEvent) => {
@@ -98,10 +101,10 @@ export function Timeline({ items, partial, onEdit, afterItem, afterPartial }: {
           </details> : item.kind === 'message'
           ? item.role === 'user'
             ? <UserMessage text={item.text} attachments={item.attachments} expanded={expanded === key}
-              toggle={() => setExpanded((previous) => previous === key ? undefined : key)}
-              onEdit={onEdit ? (text) => { onEdit(text, item.attachments); setExpanded(undefined); } : undefined} />
+              messageKey={key} onToggle={toggle}
+              onEdit={onEdit} />
             : <AssistantMessage text={item.text} backgroundTask={item.backgroundTask} expanded={expanded === key}
-              toggle={() => setExpanded((previous) => previous === key ? undefined : key)} />
+              messageKey={key} onToggle={toggle} />
           : <><ToolCall item={item} /><PlanReceipt name={item.name} text={item.text}/></>}
         {afterItem?.(item, index)}
       </Fragment>;

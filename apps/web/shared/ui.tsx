@@ -1,10 +1,7 @@
 import { getLocale, t } from '../i18n/index.ts';
-import { ArrowDownToLine, Check, CircleAlert, Copy, Orbit } from 'lucide-react';
-import { isValidElement, useCallback, useEffect, useId, useRef, useState } from 'react';
-import type { ComponentPropsWithoutRef, ReactNode } from 'react';
-import MarkdownRenderer from 'react-markdown';
-import rehypeHighlight from 'rehype-highlight';
-import remarkGfm from 'remark-gfm';
+import { CircleAlert, Orbit } from 'lucide-react';
+import { lazy, memo, Suspense } from 'react';
+import type { ReactNode } from 'react';
 import type { Run, RunStatus } from '../../../packages/contracts/index.ts';
 
 export const statusNames: Record<RunStatus, string> = {
@@ -77,59 +74,12 @@ export function PageTitle({ title, description, action }: { title: string; descr
 export function Blank({ title, text, children }: { title: string; text: string; children?: ReactNode }) {
   return <section className="blank"><h2>{title}</h2><p>{text}</p>{children}</section>;
 }
-function CodeBlock({ children }: ComponentPropsWithoutRef<'pre'>) {
-  const code = useRef<HTMLPreElement>(null);
-  const id = useId();
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const [feedback, setFeedback] = useState('');
-  const language = isValidElement<{ className?: string }>(children)
-    ? /\blanguage-([\w+-]+)/.exec(children.props.className ?? '')?.[1] : undefined;
-  const copy = useCallback(async () => {
-    clearTimeout(timer.current);
-    try {
-      await navigator.clipboard.writeText(code.current?.textContent ?? '');
-      setFeedback((previous) => previous === '已复制' ? '已复制\u00a0' : '已复制');
-    } catch { setFeedback('复制失败，请手动选择代码'); }
-    timer.current = setTimeout(() => setFeedback(''), 2500);
-  }, []);
-  useEffect(() => {
-    const element = code.current;
-    const onCommand = () => { void copy(); };
-    element?.addEventListener('command', onCommand);
-    return () => { element?.removeEventListener('command', onCommand); clearTimeout(timer.current); };
-  }, [copy]);
-  function download() {
-    const url = URL.createObjectURL(new Blob([code.current?.textContent ?? ''], { type: 'text/plain;charset=utf-8' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `code.${language ?? 'txt'}`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-  return <div className="code-block">
-    <div className="code-header">
-      <span className="code-language">{language ?? 'text'}</span>
-      <span className="code-feedback" role="status">{t(feedback)}</span>
-      <div className="code-actions">
-        <button type="button" aria-label={t('复制 {v0} 代码', { v0: language ?? '' })} title={t('复制代码')} {...{ command: '--copy', commandfor: id }}
-          onClick={() => { if (!('CommandEvent' in window)) void copy(); }}>
-          {feedback.startsWith('已复制') ? <Check size={17} aria-hidden /> : <Copy size={17} aria-hidden />}
-        </button>
-        <button type="button" aria-label={t('下载 {v0} 代码', { v0: language ?? '' })} title={t('下载代码')} onClick={download}><ArrowDownToLine size={17} aria-hidden /></button>
-      </div>
-    </div>
-    <pre ref={code} id={id} tabIndex={0} aria-label={t('{v0} 代码', { v0: language ?? '' })}>{children}</pre>
-  </div>;
-}
+const MarkdownContent = lazy(() => import('./markdown.tsx'));
 
-export function Markdown({ children }: { children: string }) {
-  return <div className="markdown"><MarkdownRenderer skipHtml remarkPlugins={[remarkGfm]} rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]} components={{
-    img: () => null,
-    pre: CodeBlock,
-    table: ({ children: cells }: ComponentPropsWithoutRef<'table'>) => <div className="table-wrapper" role="region" aria-label={t('表格（可横向滚动）')} tabIndex={0}><table>{cells}</table></div>,
-    a: ({ href, children: label }: ComponentPropsWithoutRef<'a'>) => <a href={href} target="_blank" rel="noreferrer noopener">{label}</a>,
-  }}>{children}</MarkdownRenderer></div>;
-}
+export const Markdown = memo(function Markdown({ children }: { children: string }) {
+  return <Suspense fallback={<div className="preserve">{children}</div>}><MarkdownContent>{children}</MarkdownContent></Suspense>;
+});
+
 const dates = {
   'zh-CN': new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
   en: new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
