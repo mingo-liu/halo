@@ -74,20 +74,16 @@ export class SrtExecutionEnv implements ExecutionEnv {
       try {
         const info = await lstat(candidate);
         if (!info.isDirectory()) continue;
-        // Active SRT sessions retain policy.json until SandboxProcess.#finish removes it.
-        const hasPolicy = await lstat(join(candidate, 'policy.json')).then(
-          () => true,
-          (error: unknown) => {
-            if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return false;
-            throw error;
-          },
-        );
-        if (hasPolicy) continue;
+        // A crash can leave policy.json behind. Use its age alongside the session and scratch directory.
+        const policy = await lstat(join(candidate, 'policy.json')).catch((error: unknown) => {
+          if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined;
+          throw error;
+        });
         const tmpInfo = await lstat(join(candidate, 'tmp')).catch((error: unknown) => {
           if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined;
           throw error;
         });
-        const lastModified = tmpInfo ? Math.max(info.mtimeMs, tmpInfo.mtimeMs) : info.mtimeMs;
+        const lastModified = Math.max(info.mtimeMs, tmpInfo?.mtimeMs ?? 0, policy?.mtimeMs ?? 0);
         if (now - lastModified < maxAgeMs) continue;
         await rm(candidate, { recursive: true, force: true });
         removed += 1;
@@ -149,7 +145,10 @@ export class SrtExecutionEnv implements ExecutionEnv {
 
   async #request(call: Request, context: Context, onOutput?: (text: string, info: ShellOutputInfo) => void) {
     context.abortSignal?.throwIfAborted();
-    this.#process ??= this.#open();
+    this.#process ??= this.#open().catch((error: unknown) => {
+      this.#process = undefined;
+      throw error;
+    });
     const sandbox = await this.#process;
     return sandbox.request(call, context, onOutput);
   }
