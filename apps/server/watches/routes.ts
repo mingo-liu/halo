@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
+  calendarId,
   calendarWatchCandidatesResponse,
   gmailWatchCandidatesResponse,
   id,
@@ -30,7 +31,7 @@ const gmailCandidatesQuery = z.object({
 });
 
 const calendarCandidatesQuery = z.object({
-  calendarId: z.string().trim().min(1).max(500).optional(),
+  calendarId: calendarId.optional(),
   timezone: watchTimezone.optional(),
   daysAhead: z.coerce.number().int().min(1).max(60).optional(),
 });
