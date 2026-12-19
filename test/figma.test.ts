@@ -428,7 +428,7 @@ test('Figma MCP server summarizes large files/nodes, lists comments, exports ima
     // Rate-limit 429 handling
     rateLimited = true;
     await assert.rejects(connectors.callTool('figma', 'list_comments', { fileKey: 'fileKey123' }), /过于频繁/);
-    assert.equal(connectors.view('figma').connection.status, 'error');
+    assert.equal(connectors.view('figma').connection.status, 'connected');
   } finally {
     await connectors.close();
     store.close();

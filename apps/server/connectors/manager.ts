@@ -73,6 +73,10 @@ export type ConnectorManagerOptions = {
 
 export type AuthorizeResult = ConnectorAuthorizeResponse & { cookie: string };
 
+function shouldReportFailure(purpose: 'tool' | 'check', tokenReady: boolean, error: unknown): boolean {
+  return purpose === 'check' || !tokenReady || (error instanceof HttpError && (error.statusCode === 401 || error.statusCode === 503));
+}
+
 export class ConnectorManager {
   readonly #store: Store;
   readonly #credentials: ConnectorCredentials;
@@ -828,19 +832,19 @@ export class ConnectorManager {
     const spec = catalogService(connectorId);
     if (!spec) throw new HttpError(404, '找不到该连接器。');
     if (spec.id === 'github') {
-      await this.withAccessToken('github', (token) => githubApiRequest('/user', token, githubUser));
+      await this.#checkAccessToken('github', (token) => githubApiRequest('/user', token, githubUser));
       return this.view('github');
     }
     if (spec.id === 'slack') {
-      await this.withAccessToken('slack', (token) => slackApiRequest('auth.test', token, slackAuthTest, { method: 'POST' }));
+      await this.#checkAccessToken('slack', (token) => slackApiRequest('auth.test', token, slackAuthTest, { method: 'POST' }));
       return this.view('slack');
     }
     if (spec.id === 'figma') {
-      await this.withAccessToken('figma', (token) => figmaApiRequest('/v1/me', token, figmaUser));
+      await this.#checkAccessToken('figma', (token) => figmaApiRequest('/v1/me', token, figmaUser));
       return this.view('figma');
     }
     if (spec.id === 'feishu') {
-      await this.withAccessToken('feishu', (token) => feishuApiRequest('/open-apis/authen/v1/user_info', token, feishuUserInfo));
+      await this.#checkAccessToken('feishu', (token) => feishuApiRequest('/open-apis/authen/v1/user_info', token, feishuUserInfo));
       return this.view('feishu');
     }
     if (spec.id === 'gmailSend') {
@@ -854,23 +858,23 @@ export class ConnectorManager {
         await this.mailToken(this.mailSender());
         return this.view('gmail');
       }
-      await this.withAccessToken('gmail', (token) =>
+      await this.#checkAccessToken('gmail', (token) =>
         googleApiRequest('https://gmail.googleapis.com/gmail/v1/users/me/profile', token, z.object({ emailAddress: z.email() })).then(() => undefined));
       if (hasSend && this.#mailEnabled) await this.mailToken(this.mailSender());
       return this.view('gmail');
     }
     if (spec.id === 'calendar') {
-      await this.withAccessToken('calendar', (token) =>
+      await this.#checkAccessToken('calendar', (token) =>
         googleApiRequest('https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=1', token, z.object({ items: z.unknown().array().optional() })).then(() => undefined));
       return this.view('calendar');
     }
     if (spec.id === 'drive') {
-      await this.withAccessToken('drive', (token) =>
+      await this.#checkAccessToken('drive', (token) =>
         googleApiRequest('https://www.googleapis.com/drive/v3/files?pageSize=1&fields=files(id)', token, z.object({ files: z.unknown().array().optional() })).then(() => undefined));
       return this.view('drive');
     }
     if (spec.id === 'docs' || spec.id === 'sheets') {
-      await this.withAccessToken(spec.id, (token) =>
+      await this.#checkAccessToken(spec.id, (token) =>
         googleApiRequest('https://openidconnect.googleapis.com/v1/userinfo', token, googleAccountInfo).then(() => undefined));
       return this.view(spec.id);
     }
@@ -879,18 +883,22 @@ export class ConnectorManager {
 
   // --- Token supply & refresh ---
 
-  async withAccessToken<T>(serviceId: string, action: (token: string) => Promise<T>): Promise<T> {
-    if (serviceId === 'github') return this.#withGitHubToken(action);
-    if (serviceId === 'slack') return this.#withSlackToken(action);
-    if (serviceId === 'figma') return this.#withFigmaToken(action);
-    if (serviceId === 'feishu') return this.#withFeishuToken(action);
+  #checkAccessToken<T>(serviceId: string, action: (token: string) => Promise<T>) {
+    return this.withAccessToken(serviceId, action, 'check');
+  }
+
+  async withAccessToken<T>(serviceId: string, action: (token: string) => Promise<T>, purpose: 'tool' | 'check' = 'tool'): Promise<T> {
+    if (serviceId === 'github') return this.#withGitHubToken(action, purpose);
+    if (serviceId === 'slack') return this.#withSlackToken(action, purpose);
+    if (serviceId === 'figma') return this.#withFigmaToken(action, purpose);
+    if (serviceId === 'feishu') return this.#withFeishuToken(action, purpose);
     if (serviceId === 'gmail' || serviceId === 'calendar' || serviceId === 'drive' || serviceId === 'docs' || serviceId === 'sheets') {
-      return this.#withGoogleToken(serviceId, action);
+      return this.#withGoogleToken(serviceId, action, purpose);
     }
     throw new HttpError(404, '找不到该连接器服务。');
   }
 
-  async #withSlackToken<T>(action: (token: string) => Promise<T>): Promise<T> {
+  async #withSlackToken<T>(action: (token: string) => Promise<T>, purpose: 'tool' | 'check'): Promise<T> {
     const initialService = required(this.#store.connectors.getService('slack'), '请先在设置中连接 Slack。');
     const revision = initialService.revision;
     const updateStatus = (message: string) => {
@@ -899,15 +907,17 @@ export class ConnectorManager {
         this.#store.connectors.saveService({ ...current, checkedAt: Date.now(), message });
       }
     };
+    let tokenReady = false;
     try {
       const token = await this.#currentSlackToken();
       if (this.serviceRevision('slack') !== revision) throw new HttpError(409, 'Slack 连接已更改，请重试。');
+      tokenReady = true;
       const result = await action(token);
       if (this.serviceRevision('slack') !== revision) throw new HttpError(409, 'Slack 连接已更改，请重试。');
-      updateStatus('');
+      if (purpose === 'check') updateStatus('');
       return result;
     } catch (error) {
-      updateStatus(error instanceof HttpError ? error.message : 'Slack 操作失败。');
+      if (shouldReportFailure(purpose, tokenReady, error)) updateStatus(error instanceof HttpError ? error.message : 'Slack 操作失败。');
       throw error;
     }
   }
@@ -950,7 +960,7 @@ export class ConnectorManager {
     return next.accessToken;
   }
 
-  async #withFigmaToken<T>(action: (token: string) => Promise<T>): Promise<T> {
+  async #withFigmaToken<T>(action: (token: string) => Promise<T>, purpose: 'tool' | 'check'): Promise<T> {
     const initialService = required(this.#store.connectors.getService('figma'), '请先在设置中连接 Figma。');
     const revision = initialService.revision;
     const updateStatus = (message: string) => {
@@ -959,15 +969,17 @@ export class ConnectorManager {
         this.#store.connectors.saveService({ ...current, checkedAt: Date.now(), message });
       }
     };
+    let tokenReady = false;
     try {
       const token = await this.#currentFigmaToken();
       if (this.serviceRevision('figma') !== revision) throw new HttpError(409, 'Figma 连接已更改，请重试。');
+      tokenReady = true;
       const result = await action(token);
       if (this.serviceRevision('figma') !== revision) throw new HttpError(409, 'Figma 连接已更改，请重试。');
-      updateStatus('');
+      if (purpose === 'check') updateStatus('');
       return result;
     } catch (error) {
-      updateStatus(error instanceof HttpError ? error.message : 'Figma 请求失败。');
+      if (shouldReportFailure(purpose, tokenReady, error)) updateStatus(error instanceof HttpError ? error.message : 'Figma 请求失败。');
       throw error;
     }
   }
@@ -1008,7 +1020,7 @@ export class ConnectorManager {
     return next.accessToken;
   }
 
-  async #withGitHubToken<T>(action: (token: string) => Promise<T>): Promise<T> {
+  async #withGitHubToken<T>(action: (token: string) => Promise<T>, purpose: 'tool' | 'check'): Promise<T> {
     const initialAccount = required(this.#store.connectors.getAccount('github'), '请先在设置中连接 GitHub。');
     const initialService = required(this.#store.connectors.getService('github'), '请先在设置中连接 GitHub。');
     const revision = initialService.revision;
@@ -1018,17 +1030,19 @@ export class ConnectorManager {
         this.#store.connectors.saveService({ ...current, checkedAt: Date.now(), message });
       }
     };
+    let tokenReady = false;
     try {
       const encryptedCredential = await this.#currentGitHubCredential(initialAccount.encryptedCredential);
       if (this.serviceRevision('github') !== revision) throw new HttpError(409, 'GitHub 连接已更改，请重试。');
       const decrypted = this.#credentials.decrypt(encryptedCredential);
       const token = decrypted.startsWith('{') ? refreshableCredential.parse(JSON.parse(decrypted)).accessToken : decrypted;
+      tokenReady = true;
       const result = await action(token);
       if (this.serviceRevision('github') !== revision) throw new HttpError(409, 'GitHub 连接已更改，请重试。');
-      updateStatus('');
+      if (purpose === 'check') updateStatus('');
       return result;
     } catch (error) {
-      updateStatus(error instanceof HttpError ? error.message : 'GitHub 读取失败。');
+      if (shouldReportFailure(purpose, tokenReady, error)) updateStatus(error instanceof HttpError ? error.message : 'GitHub 读取失败。');
       throw error;
     }
   }
@@ -1057,7 +1071,7 @@ export class ConnectorManager {
     return encrypted;
   }
 
-  async #withGoogleToken<T>(service: GoogleMcpService, action: (token: string) => Promise<T>): Promise<T> {
+  async #withGoogleToken<T>(service: GoogleMcpService, action: (token: string) => Promise<T>, purpose: 'tool' | 'check'): Promise<T> {
     const revision = this.serviceRevision(service);
     if (!revision) throw new HttpError(409, '请先在设置中连接所需 Google 服务。');
     const updateStatus = (message: string) => {
@@ -1066,6 +1080,7 @@ export class ConnectorManager {
         this.#store.connectors.saveService({ ...current, checkedAt: Date.now(), message });
       }
     };
+    let tokenReady = false;
     try {
       const token = await this.#currentGoogleToken();
       if (this.serviceRevision(service) !== revision) throw new HttpError(409, 'Google 连接已更改，请重试。');
@@ -1074,12 +1089,13 @@ export class ConnectorManager {
       if (!googleScopes[service].every((scope) => credential.scopes.includes(scope))) {
         throw new HttpError(403, 'Google 未授予所需权限，请重新连接并允许所选服务。');
       }
+      tokenReady = true;
       const result = await action(token);
       if (this.serviceRevision(service) !== revision) throw new HttpError(409, 'Google 连接已更改，请重试。');
-      updateStatus('');
+      if (purpose === 'check') updateStatus('');
       return result;
     } catch (error) {
-      updateStatus(error instanceof HttpError ? error.message : 'Google 请求失败。');
+      if (shouldReportFailure(purpose, tokenReady, error)) updateStatus(error instanceof HttpError ? error.message : 'Google 请求失败。');
       throw error;
     }
   }
@@ -1125,7 +1141,7 @@ export class ConnectorManager {
     return next.accessToken;
   }
 
-  async #withFeishuToken<T>(action: (token: string) => Promise<T>): Promise<T> {
+  async #withFeishuToken<T>(action: (token: string) => Promise<T>, purpose: 'tool' | 'check'): Promise<T> {
     const initialService = required(this.#store.connectors.getService('feishu'), '请先在设置中连接飞书。');
     const revision = initialService.revision;
     const updateStatus = (message: string) => {
@@ -1134,15 +1150,17 @@ export class ConnectorManager {
         this.#store.connectors.saveService({ ...current, checkedAt: Date.now(), message });
       }
     };
+    let tokenReady = false;
     try {
       const token = await this.#currentFeishuToken();
       if (this.serviceRevision('feishu') !== revision) throw new HttpError(409, '飞书连接已更改，请重试。');
+      tokenReady = true;
       const result = await action(token);
       if (this.serviceRevision('feishu') !== revision) throw new HttpError(409, '飞书连接已更改，请重试。');
-      updateStatus('');
+      if (purpose === 'check') updateStatus('');
       return result;
     } catch (error) {
-      updateStatus(error instanceof HttpError ? error.message : '飞书操作失败。');
+      if (shouldReportFailure(purpose, tokenReady, error)) updateStatus(error instanceof HttpError ? error.message : '飞书操作失败。');
       throw error;
     }
   }
