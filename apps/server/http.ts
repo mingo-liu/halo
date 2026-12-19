@@ -78,6 +78,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
       }, nextConnectors);
       const connectorsForWorker = nextConnectors;
       const nextWatchWorker = new WatchWorker({
+        demo: config.demo,
         store: nextStore,
         reader: createConnectorWatchSourceReader((serviceId, expected, action) =>
           connectorsForWorker.withWatchAccessToken(serviceId, expected, action)),

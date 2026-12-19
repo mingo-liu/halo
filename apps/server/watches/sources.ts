@@ -298,15 +298,21 @@ async function watchFetch(
   init: RequestInit,
   signal: AbortSignal,
   timeoutMs = WATCH_REQUEST_TIMEOUT_MS,
-): Promise<Response> {
+  maxBytes = MAX_WATCH_RESPONSE_BYTES,
+) {
   const combined = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
   try {
-    return await fetch(url, { ...init, redirect: 'manual', signal: combined });
+    const response = await fetch(url, { ...init, redirect: 'manual', signal: combined });
+    if (response.status === 401 || response.status === 429 || response.status === 304) {
+      void response.body?.cancel().catch(() => undefined);
+      return { response, text: '', exceeded: false };
+    }
+    return { response, ...await readBoundedText(response, maxBytes) };
   } catch (error) {
     if (signal.aborted) {
       throw new WatchSourceError({ kind: 'transient', code: 'aborted', message: '检查已取消。' });
     }
-    const isTimeout = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+    const isTimeout = combined.aborted || (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError'));
     throw new WatchSourceError({
       kind: 'transient',
       code: isTimeout ? 'timeout' : 'network_error',
@@ -328,8 +334,7 @@ export function createConnectorWatchSourceReader(withWatchToken: WatchTokenProvi
             fields,
           });
           const url = `https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(rule.threadId)}?${query}`;
-          const response = await watchFetch(url, { headers: { authorization: `Bearer ${token}` } }, signal);
-          const { text, exceeded } = await readBoundedText(response, MAX_WATCH_RESPONSE_BYTES);
+          const { response, text, exceeded } = await watchFetch(url, { headers: { authorization: `Bearer ${token}` } }, signal);
           if (exceeded) {
             throw new WatchSourceError({
               kind: 'blocked',
@@ -383,12 +388,10 @@ export function createConnectorWatchSourceReader(withWatchToken: WatchTokenProvi
             'x-github-api-version': '2026-03-10',
           };
           if (etag) headers['if-none-match'] = etag;
-          const response = await watchFetch(url, { headers }, signal);
+          const { response, text, exceeded } = await watchFetch(url, { headers }, signal);
           if (response.status === 304) {
-            await response.body?.cancel();
             return { kind: 'github.not_modified' };
           }
-          const { text, exceeded } = await readBoundedText(response, MAX_WATCH_RESPONSE_BYTES);
           if (exceeded) {
             throw new WatchSourceError({
               kind: 'blocked',
@@ -428,8 +431,7 @@ export function createConnectorWatchSourceReader(withWatchToken: WatchTokenProvi
       const rule = input.rule;
       return withWatchToken('calendar', expected, async (token) => {
         const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(rule.calendarId)}/events/${encodeURIComponent(rule.eventId)}`;
-        const response = await watchFetch(url, { headers: { authorization: `Bearer ${token}` } }, signal);
-        const { text, exceeded } = await readBoundedText(response, MAX_WATCH_RESPONSE_BYTES);
+        const { response, text, exceeded } = await watchFetch(url, { headers: { authorization: `Bearer ${token}` } }, signal);
         if (exceeded) {
           throw new WatchSourceError({
             kind: 'blocked',
@@ -499,6 +501,20 @@ export function createConnectorWatchSourceReader(withWatchToken: WatchTokenProvi
   };
 }
 
+function parseCandidate<T>(parse: () => T): T {
+  try {
+    return parse();
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof z.ZodError) {
+      throw new WatchSourceError({
+        kind: 'transient', code: error instanceof SyntaxError ? 'invalid_json' : 'invalid_payload',
+        message: 'Google 返回了无法识别的数据。',
+      });
+    }
+    throw error;
+  }
+}
+
 // Controlled read-only candidate list helpers for manual form selection (no message body or attachments).
 export async function fetchGmailWatchCandidates(
   token: string,
@@ -509,14 +525,13 @@ export async function fetchGmailWatchCandidates(
   const maxResults = Math.min(20, Math.max(1, options.limit ?? 15));
   const q = ['in:sent', options.query?.trim() ?? ''].filter(Boolean).join(' ');
   const listUrl = `https://gmail.googleapis.com/gmail/v1/users/me/messages?${new URLSearchParams({ q, maxResults: String(maxResults) })}`;
-  const listRes = await watchFetch(listUrl, { headers: { authorization: `Bearer ${token}` } }, signal, 15_000);
-  const listBody = await readBoundedText(listRes, MAX_WATCH_RESPONSE_BYTES);
+  const { response: listRes, ...listBody } = await watchFetch(listUrl, { headers: { authorization: `Bearer ${token}` } }, signal, 15_000);
   if (listBody.exceeded) throw new WatchSourceError({ kind: 'transient', code: 'response_too_large', message: '候选邮件列表响应过大。' });
   if (!listRes.ok) throw classifyGoogleError(listRes.status, listRes.headers, listBody.text, now);
 
-  const listed = z.object({
+  const listed = parseCandidate(() => z.object({
     messages: z.object({ id: z.string(), threadId: z.string() }).array().default([]),
-  }).parse(JSON.parse(listBody.text));
+  }).parse(JSON.parse(listBody.text)));
 
   const items = await mapGmailMetadata(listed.messages.slice(0, maxResults), signal, async (entry, signal) => {
     const fields = 'id,threadId,internalDate,payload/headers';
@@ -525,30 +540,28 @@ export async function fetchGmailWatchCandidates(
     metaQuery.append('metadataHeaders', 'To');
     metaQuery.append('metadataHeaders', 'Date');
     const msgUrl = `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(entry.id)}?${metaQuery}`;
-    const msgRes = await watchFetch(msgUrl, { headers: { authorization: `Bearer ${token}` } }, signal, 15_000);
-    const msgBody = await readBoundedText(msgRes, 256_000);
+    const { response: msgRes, ...msgBody } = await watchFetch(msgUrl, { headers: { authorization: `Bearer ${token}` } }, signal, 15_000, 256_000);
     if (msgRes.status === 401 || msgRes.status === 429) {
       throw classifyGoogleError(msgRes.status, msgRes.headers, msgBody.text, now);
     }
     if (msgBody.exceeded || !msgRes.ok) return undefined;
-    const parsed = z.object({
+    const parsed = parseCandidate(() => z.object({
       id: z.string(),
       threadId: z.string().optional(),
       internalDate: z.string().optional(),
       payload: z.object({ headers: gmailHeader.array().optional() }).optional(),
-    }).safeParse(JSON.parse(msgBody.text));
-    if (!parsed.success) return undefined;
-    const headers = parsed.data.payload?.headers ?? [];
+    }).parse(JSON.parse(msgBody.text)));
+    const headers = parsed.payload?.headers ?? [];
     const get = (name: string) => headers.find((h) => h.name.toLowerCase() === name)?.value.slice(0, 500) ?? '';
-    const sentAt = parsed.data.internalDate && /^\d+$/.test(parsed.data.internalDate) ? Number(parsed.data.internalDate) : null;
-    return gmailWatchCandidate.parse({
-      threadId: parsed.data.threadId ?? entry.threadId,
-      sentMessageId: parsed.data.id,
+    const sentAt = parsed.internalDate && /^\d+$/.test(parsed.internalDate) ? Number(parsed.internalDate) : null;
+    return parseCandidate(() => gmailWatchCandidate.parse({
+      threadId: parsed.threadId ?? entry.threadId,
+      sentMessageId: parsed.id,
       subject: get('subject') || '(无主题)',
       to: get('to'),
       date: get('date'),
       sentAt: sentAt !== null && Number.isSafeInteger(sentAt) ? sentAt : null,
-    });
+    }));
   });
   return items.filter((item) => item !== undefined);
 }
@@ -564,21 +577,20 @@ export async function fetchCalendarWatchCandidates(
   const now = options.now ?? Date.now();
   const signal = options.signal ?? new AbortController().signal;
   const calUrl = 'https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=30';
-  const calRes = await watchFetch(calUrl, { headers: { authorization: `Bearer ${token}` } }, signal, 15_000);
-  const calBody = await readBoundedText(calRes, MAX_WATCH_RESPONSE_BYTES);
+  const { response: calRes, ...calBody } = await watchFetch(calUrl, { headers: { authorization: `Bearer ${token}` } }, signal, 15_000);
   if (calBody.exceeded) throw new WatchSourceError({ kind: 'transient', code: 'response_too_large', message: '日历列表响应过大。' });
   if (!calRes.ok) throw classifyGoogleError(calRes.status, calRes.headers, calBody.text, now);
 
-  const calParsed = z.object({
+  const calParsed = parseCandidate(() => z.object({
     items: z.object({
       id: z.string(),
       summary: z.string().default(''),
       timeZone: z.string().optional(),
       primary: z.boolean().default(false),
     }).array().default([]),
-  }).parse(JSON.parse(calBody.text));
+  }).parse(JSON.parse(calBody.text)));
 
-  const calendars = calParsed.items.map((item) => calendarWatchCalendar.parse(item));
+  const calendars = parseCandidate(() => calParsed.items.map((item) => calendarWatchCalendar.parse(item)));
   const selectedCalendarId = options.calendarId
     ?? calendars.find((c) => c.primary)?.id
     ?? calendars[0]?.id
@@ -601,36 +613,36 @@ export async function fetchCalendarWatchCandidates(
     showDeleted: 'false',
   });
   const evUrl = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(selectedCalendarId)}/events?${eventQuery}`;
-  const evRes = await watchFetch(evUrl, { headers: { authorization: `Bearer ${token}` } }, signal, 15_000);
-  const evBody = await readBoundedText(evRes, MAX_WATCH_RESPONSE_BYTES);
+  const { response: evRes, ...evBody } = await watchFetch(evUrl, { headers: { authorization: `Bearer ${token}` } }, signal, 15_000);
   if (evBody.exceeded) throw new WatchSourceError({ kind: 'transient', code: 'response_too_large', message: '日程列表响应过大。' });
   if (!evRes.ok) throw classifyGoogleError(evRes.status, evRes.headers, evBody.text, now);
 
-  const evParsed = z.object({
+  const evParsed = parseCandidate(() => z.object({
     items: calendarEventResponse.array().default([]),
-  }).parse(JSON.parse(evBody.text));
+  }).parse(JSON.parse(evBody.text)));
 
   const items: CalendarWatchCandidate[] = [];
   for (const ev of evParsed.items) {
     if (ev.status === 'cancelled' || (ev.recurrence && ev.recurrence.length > 0)) continue;
-    if (ev.start?.date && ev.end?.date) {
-      items.push(calendarWatchCandidate.parse({
+    const { start, end } = ev;
+    if (start?.date && end?.date) {
+      items.push(parseCandidate(() => calendarWatchCandidate.parse({
         calendarId: selectedCalendarId,
         eventId: ev.id,
         summary: (ev.summary ?? '(无标题日程)').slice(0, 500),
-        start: ev.start.date,
-        end: ev.end.date,
+        start: start.date,
+        end: end.date,
         allDay: true,
-      }));
-    } else if (ev.start?.dateTime && ev.end?.dateTime) {
-      items.push(calendarWatchCandidate.parse({
+      })));
+    } else if (start?.dateTime && end?.dateTime) {
+      items.push(parseCandidate(() => calendarWatchCandidate.parse({
         calendarId: selectedCalendarId,
         eventId: ev.id,
         summary: (ev.summary ?? '(无标题日程)').slice(0, 500),
-        start: ev.start.dateTime,
-        end: ev.end.dateTime,
+        start: start.dateTime,
+        end: end.dateTime,
         allDay: false,
-      }));
+      })));
     }
   }
   return { calendars, selectedCalendarId, items };

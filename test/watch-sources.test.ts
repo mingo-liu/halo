@@ -185,3 +185,30 @@ test('Candidate fetchers return minimal metadata for Gmail sent messages and exp
   assert.equal(cal.items.length, 1);
   assert.equal(cal.items[0]?.eventId, 'ev_instance');
 });
+
+test('candidate loaders classify broken streams and invalid provider payloads as source errors', async (t) => {
+  let response = new Response(new ReadableStream({ start(controller) { controller.error(new Error('reset')); } }));
+  t.mock.method(globalThis, 'fetch', async () => response);
+  await assert.rejects(fetchGmailWatchCandidates('token'), { name: 'Error', kind: 'transient', code: 'network_error' });
+  response = new Response('{');
+  await assert.rejects(fetchGmailWatchCandidates('token'), { code: 'invalid_json' });
+  response = Response.json({ items: [{ id: '..' }] });
+  await assert.rejects(fetchCalendarWatchCandidates('token', { timezone: 'UTC' }), { code: 'invalid_payload' });
+});
+
+test('Gmail stops queued metadata requests on authentication or rate limits without reading the body', async (t) => {
+  let status = 401;
+  let count = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.includes('/messages?')) return Response.json({
+      messages: Array.from({ length: 10 }, (_, i) => ({ id: String(i), threadId: 'th' })),
+    });
+    count++;
+    return new Response(new ReadableStream({ start(controller) { controller.error(new Error('reset')); } }), { status });
+  });
+  for (status of [401, 429]) {
+    count = 0;
+    await assert.rejects(fetchGmailWatchCandidates('token'), { kind: status === 401 ? 'auth_invalid' : 'rate_limited' });
+    assert.ok(count <= 4);
+  }
+});

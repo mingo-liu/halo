@@ -29,6 +29,7 @@ export type WatchWorkerMetrics = {
 };
 
 export type WatchWorkerOptions = {
+  demo?: boolean;
   store: Store;
   reader: WatchSourceReader;
   connectorSnapshot: (serviceId: WatchServiceId) => WatchConnectorSnapshot;
@@ -42,6 +43,7 @@ export type WatchWorkerOptions = {
 };
 
 export class WatchWorker {
+  readonly #demo: boolean;
   readonly #store: Store;
   readonly #reader: WatchSourceReader;
   readonly #connectorSnapshot: (serviceId: WatchServiceId) => WatchConnectorSnapshot;
@@ -71,6 +73,7 @@ export class WatchWorker {
   };
 
   constructor(options: WatchWorkerOptions) {
+    this.#demo = options.demo ?? false;
     this.#store = options.store;
     this.#reader = options.reader;
     this.#connectorSnapshot = options.connectorSnapshot;
@@ -145,7 +148,7 @@ export class WatchWorker {
     }
 
     const available = this.#maxConcurrency - this.#inFlight.size;
-    if (available <= 0) return 0;
+    if (this.#demo || available <= 0) return 0;
 
     let claimed: ClaimedWatch[];
     try {
@@ -184,6 +187,14 @@ export class WatchWorker {
         this.#inFlight.delete(claimed.watch.id);
         this.#busySlots.delete(slot);
         this.metrics.inFlight = this.#inFlight.size;
+        if (!this.#store.isOpen) return;
+        try {
+          // A normal commit clears the lease. Leave abandoned work for the next scan to avoid a retry loop.
+          if (this.#store.watches.releaseLease(claimed)) return;
+        } catch (error) {
+          this.#onReport?.(error, claimed.watch.id);
+          return;
+        }
         if (!this.#closed && !this.#paused) this.nudge();
       });
     this.#inFlight.set(claimed.watch.id, { slot, controller, promise });
