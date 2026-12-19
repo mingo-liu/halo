@@ -79,6 +79,12 @@ function ProviderSettings({ provider, defaults, changed }: { provider: ProviderD
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const pending = session?.status === 'pending';
+  const pendingId = useRef<string | undefined>(undefined);
+  pendingId.current = pending ? session.id : undefined;
+  useEffect(() => () => {
+    const id = pendingId.current;
+    if (id) void api(`/provider-auth/${id}`, success, { method: 'DELETE' }).catch(() => undefined);
+  }, []);
   const loadModels = useCallback(async () => {
     const next = await api(`/providers/${provider.id}/models`, availableModel.array());
     const fallback = defaultModelRef.current;
@@ -92,11 +98,13 @@ function ProviderSettings({ provider, defaults, changed }: { provider: ProviderD
   useEffect(() => { void loadModels().catch((cause: unknown) => setError(errorMessage(cause))); }, [loadModels, provider.status]);
   useEffect(() => { if (provider.status === 'unconfigured') setEditing(true); }, [provider.status]);
   useEffect(() => {
-    if (!session) return;
+    if (!pending) return;
     const id = session.id;
+    let disposed = false;
     const source = new EventSource(`/api/provider-auth/${id}/events`);
     source.addEventListener('snapshot', (event: MessageEvent<string>) => {
       try {
+        if (disposed) return;
         const next = authSession.parse(JSON.parse(event.data));
         setSession(next);
         if (next.status !== 'pending') {
@@ -107,12 +115,13 @@ function ProviderSettings({ provider, defaults, changed }: { provider: ProviderD
     });
     source.onerror = () => {
       void api(`/provider-auth/${id}`, authSession).then((next) => {
+        if (disposed || pendingId.current !== id) return;
         setSession(next); if (next.status !== 'pending') source.close();
       }).catch(() => { source.close(); setError('认证进度连接已中断，请重新连接。'); });
     };
-    return () => { source.close(); void api(`/provider-auth/${id}`, success, { method: 'DELETE' }).catch(() => undefined); };
+    return () => { disposed = true; source.close(); };
     // A login session owns its stream until it finishes or this provider leaves the screen.
-  }, [session?.id, changed, loadModels]);
+  }, [session?.id, pending, changed, loadModels]);
   async function perform(action: () => Promise<void>) {
     setBusy(true); setError(''); setMessage('');
     try { await action(); } catch (cause) { setError(errorMessage(cause)); }

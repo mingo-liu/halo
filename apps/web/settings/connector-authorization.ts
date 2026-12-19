@@ -57,6 +57,7 @@ export async function authorizeConnector(
 
   let channel: BroadcastChannel | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let closedTimer: ReturnType<typeof setInterval> | undefined;
   let onAbort = () => {};
   let state: string | undefined;
   let completed = false;
@@ -97,6 +98,7 @@ export async function authorizeConnector(
 
     state = authorization.state;
     signal.throwIfAborted();
+    if (!popup || popup.closed) throw new ApiError(0, 'Google 连接已取消。');
     channel = new BroadcastChannel(googleAuthorizationChannel(state));
     const outcome = new Promise<string>((resolve, reject) => {
       if (channel) {
@@ -107,9 +109,10 @@ export async function authorizeConnector(
       }
       onAbort = () => reject(new ApiError(0, 'Google 连接已取消。'));
       signal.addEventListener('abort', onAbort, { once: true });
+      closedTimer = setInterval(() => { if (popup?.closed) onAbort(); }, 500);
       timer = setTimeout(() => reject(new ApiError(0, 'Google 授权已过期或校验失败，请重新连接。')), 10 * 60_000);
     });
-    if (popup) popup.location.replace(authorization.url);
+    popup.location.replace(authorization.url);
     const result = await outcome;
     if (result !== 'connected') {
       throw new ApiError(0, googleAuthorizationMessages[result] ?? googleAuthorizationMessages.failed ?? '');
@@ -123,6 +126,7 @@ export async function authorizeConnector(
   } finally {
     signal.removeEventListener('abort', onAbort);
     clearTimeout(timer);
+    clearInterval(closedTimer);
     channel?.close();
     popup?.close();
     if (state && !completed) {

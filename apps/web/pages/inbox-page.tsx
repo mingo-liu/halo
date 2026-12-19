@@ -1,6 +1,6 @@
 import { t } from '../i18n/index.ts';
 import { Bell, ExternalLink } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { schedule } from '../../../packages/contracts/index.ts';
 import type { AccessRequest, InboxItem, Run, WatchEventKind, WatchInboxItem } from '../../../packages/contracts/index.ts';
@@ -36,6 +36,20 @@ export function Inbox({
   onContinueWatch: (item: WatchInboxItem) => void;
 }) {
   const [error, setError] = useState('');
+  const snoozeDialog = useRef<HTMLDialogElement>(null);
+  const [reminderId, setReminderId] = useState('');
+  const [snoozing, setSnoozing] = useState(false);
+  async function snooze(id: string, minutes: number) {
+    if (snoozing) return;
+    setSnoozing(true);
+    setError('');
+    try {
+      await api(`/inbox/${id}/snooze`, schedule, { method: 'POST', body: { minutes } });
+      snoozeDialog.current?.close();
+      refresh();
+    } catch (cause) { setError(errorMessage(cause)); }
+    finally { setSnoozing(false); }
+  }
   const labels: Record<InboxItem['kind'], string> = {
     reminder: '提醒',
     watch: '持续关注',
@@ -74,7 +88,23 @@ export function Inbox({
   return (
     <div className="page">
       <PageTitle title={t('收件箱')} description={t('处理确认事项，查看后台与定时任务交付。')} />
-      <Notice error={error} />
+      {!reminderId && <Notice error={error} />}
+      <dialog ref={snoozeDialog} className="thread-dialog" aria-labelledby="snooze-heading"
+        onCancel={(event) => { if (snoozing) event.preventDefault(); }}
+        onClose={() => { setReminderId(''); setError(''); }}>
+        <form onSubmit={(event) => {
+          event.preventDefault();
+          void snooze(reminderId, Number(new FormData(event.currentTarget).get('minutes')));
+        }}>
+          <h1 id="snooze-heading">{t('多少分钟后再次提醒？')}</h1>
+          <input aria-labelledby="snooze-heading" name="minutes" type="number" autoFocus required min={1} max={525600} step={1} />
+          <Notice error={error} />
+          <div className="actions">
+            <button type="button" disabled={snoozing} className="button secondary" onClick={() => snoozeDialog.current?.close()}>{t('取消')}</button>
+            <button type="submit" disabled={snoozing} className="button primary">{t('再次提醒')}</button>
+          </div>
+        </form>
+      </dialog>
       {requests
         .filter((item) => item.status === 'pending')
         .map((item) => (
@@ -113,18 +143,13 @@ export function Inbox({
                           type="button"
                           className="button subtle"
                           key={n}
-                          onClick={async () => {
-                            const minutes = n || Number(prompt(t('多少分钟后再次提醒？')));
-                            if (!minutes) return;
-                            try {
-                              await api('/inbox/' + item.id + '/snooze', schedule, {
-                                method: 'POST',
-                                body: { minutes },
-                              });
-                              refresh();
-                            } catch (e) {
-                              setError(errorMessage(e));
-                            }
+                          disabled={snoozing}
+                          onClick={() => {
+                            if (n) { void snooze(item.id, n); return; }
+                            setError('');
+                            setReminderId(item.id);
+                            snoozeDialog.current?.querySelector('form')?.reset();
+                            snoozeDialog.current?.showModal();
                           }}
                         >
                           {n ? t('{n} 分钟后', { n }) : t('自定义')}

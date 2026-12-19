@@ -27,7 +27,7 @@ export function SpeechWaveform({ listening }: { listening: boolean }) {
     function draw(progress = 0, liveLevel = 0) {
       if (!element || !drawing) return;
       drawing.clearRect(0, 0, width, height);
-      drawing.strokeStyle = getComputedStyle(element).color;
+      drawing.strokeStyle = color;
       drawing.lineWidth = 2;
       drawing.lineCap = 'round';
       const count = Math.max(1, Math.floor(width / 5));
@@ -45,6 +45,15 @@ export function SpeechWaveform({ listening }: { listening: boolean }) {
       }
       drawing.globalAlpha = 1;
     }
+
+    let color = getComputedStyle(element).color;
+    const updateColor = () => { color = getComputedStyle(element).color; draw(); };
+    const theme = new MutationObserver(updateColor);
+    theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    const scheme = document.querySelector('meta[name="color-scheme"]');
+    if (scheme) theme.observe(scheme, { attributes: true, attributeFilter: ['content'] });
+    const dark = window.matchMedia('(prefers-color-scheme: dark)');
+    dark.addEventListener('change', updateColor);
 
     const resize = new ResizeObserver(() => {
       width = element.clientWidth;
@@ -86,6 +95,8 @@ export function SpeechWaveform({ listening }: { listening: boolean }) {
           const level = Math.min(1, Math.max(0, Math.sqrt(energy / samples.length) - .015) * 6);
           envelope += (level - envelope) * (1 - Math.exp(-elapsed / 70));
           // Keep the history pace independent of display refresh rate; interpolate each frame.
+          // Drop the backlog after a suspended tab instead of replaying missed frames.
+          sampledAt = Math.max(sampledAt, now - 3 * interval);
           while (now - sampledAt >= interval) {
             levels.push(envelope);
             if (levels.length > Math.ceil(width / 5)) levels.shift();
@@ -106,6 +117,8 @@ export function SpeechWaveform({ listening }: { listening: boolean }) {
       disposed = true;
       cancelAnimationFrame(frame);
       resize.disconnect();
+      theme.disconnect();
+      dark.removeEventListener('change', updateColor);
       stream?.getTracks().forEach((track) => track.stop());
       source?.disconnect();
       if (audio && audio.state !== 'closed') void audio.close().catch(() => {});

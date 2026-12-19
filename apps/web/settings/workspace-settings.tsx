@@ -315,12 +315,14 @@ function AutoDistillPanel({ hidden, refreshSignal, onChanged }: {
     finally { setBusy(false); }
   }
 
+  const skipDialog = useRef<HTMLDialogElement>(null);
+  const [skipId, setSkipId] = useState('');
   async function handleJob(jobId: string, action: 'retry' | 'skip') {
-    if (action === 'skip' && !window.confirm(t('跳过此批次剩余的记忆提炼？已写入的记忆会保留。'))) return;
     if (busy) return;
     setBusy(true); setError('');
     try {
       await api(`/memory/distill/jobs/${jobId}/${action}`, z.object({ id: z.string() }), { method: 'POST' });
+      if (action === 'skip') skipDialog.current?.close();
       onChanged();
     } catch (cause) { setError(errorMessage(cause)); }
     finally { setBusy(false); }
@@ -382,10 +384,24 @@ function AutoDistillPanel({ hidden, refreshSignal, onChanged }: {
           <small className="muted">{t('已重试 {count} 次', { count: job.attempts })} · {dateText(job.updatedAt)}</small>
         </div>
         <button type="button" className="button subtle" disabled={busy} onClick={() => void handleJob(job.id, 'retry')}>{t('重试')}</button>
-        <button type="button" className="button subtle" disabled={busy} onClick={() => void handleJob(job.id, 'skip')}>{t('跳过此批次')}</button>
+        <button type="button" className="button subtle" disabled={busy} onClick={() => {
+          setError('');
+          setSkipId(job.id);
+          skipDialog.current?.showModal();
+        }}>{t('跳过此批次')}</button>
       </li>)}</ul>
     </div>}
-    <Notice error={error} />
+    <dialog ref={skipDialog} className="thread-dialog" aria-labelledby={`${id}-skip`}
+      onCancel={(event) => { if (busy) event.preventDefault(); }}
+      onClose={() => { setSkipId(''); setError(''); }}>
+      <h1 id={`${id}-skip`}>{t('跳过此批次剩余的记忆提炼？已写入的记忆会保留。')}</h1>
+      <Notice error={error} />
+      <div className="actions">
+        <button type="button" autoFocus className="button secondary" disabled={busy} onClick={() => skipDialog.current?.close()}>{t('取消')}</button>
+        <button type="button" className="button danger" disabled={busy} onClick={() => void handleJob(skipId, 'skip')}>{t('跳过此批次')}</button>
+      </div>
+    </dialog>
+    {!skipId && <Notice error={error} />}
   </section>;
 }
 

@@ -1032,7 +1032,7 @@ export const english: Readonly<Record<string, string>> = {
   "请填写有效的 GitHub 仓库与 Issue 编号，或粘贴标准 GitHub Issue 链接。": "Enter a valid GitHub repository and Issue number, or paste a standard GitHub Issue URL.",
   "请勿直接粘贴 Gmail 网页链接，请从候选已发邮件中选择或填写 API ID。": "Do not paste a Gmail web URL; pick from recent sent emails or enter the API IDs.",
   "请选择已发邮件或填写 Gmail 线程 ID 与已发送邮件 ID。": "Pick a sent email or enter the Gmail thread ID and sent message ID.",
-  "截止时间格式无效。": "Invalid deadline format.",
+  "再次提醒": "Snooze",
   "请勿直接粘贴日历网页链接，请从候选日程中选择或填写结构化 ID。": "Do not paste a Calendar web URL; pick an upcoming event instance or enter structured IDs.",
   "请选择日程实例或填写日历 ID 与事件实例 ID。": "Pick an event instance or enter the calendar ID and event instance ID.",
   "编辑持续关注": "Edit watch",
