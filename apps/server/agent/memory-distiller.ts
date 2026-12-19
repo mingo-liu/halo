@@ -61,12 +61,12 @@ const frozenSpanSchema = z.object({
   spanHash: z.string(),
 });
 
-const frozenActionSchema = z.object({
+const frozenActionSchema = (maxChars: number) => z.object({
   action: z.enum(['remember', 'update_memory']),
   targetEntryId: z.string().optional(),
   expectedEntryHash: z.string().optional(),
   operationKey: z.string(),
-  text: z.string().trim().min(1).max(DEFAULT_MAX_AUTO_ENTRY_CHARS),
+  text: z.string().trim().min(1).refine((text) => [...text].length <= maxChars),
   topic: topicSlug.optional(),
   category: memoryCategory,
   sourceThreadId: z.string(),
@@ -74,7 +74,7 @@ const frozenActionSchema = z.object({
   sourceInputId: z.number().int().positive(),
   spans: z.array(frozenSpanSchema).min(1),
 });
-export type FrozenDistillAction = z.infer<typeof frozenActionSchema>;
+export type FrozenDistillAction = z.infer<ReturnType<typeof frozenActionSchema>>;
 
 export type DistillTurn = {
   runId: string;
@@ -348,7 +348,7 @@ export class MemoryDistiller {
   async #runJob(job: MemoryDistillJob, hasBudgetRemainder: boolean, _attempts: number, signal: AbortSignal): Promise<void> {
     let frozenActions: FrozenDistillAction[];
     if (job.state === 'planned' && job.actions !== null) {
-      frozenActions = z.array(frozenActionSchema).parse(JSON.parse(job.actions));
+      frozenActions = z.array(frozenActionSchema(this.#options.maxAutoEntryChars)).parse(JSON.parse(job.actions));
     } else {
       const events = this.#store.memory.listDistillEvents(job.threadId, job.fromSeq, job.targetSeq);
       const turns: DistillTurn[] = [];
