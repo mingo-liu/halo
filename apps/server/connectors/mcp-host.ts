@@ -37,8 +37,13 @@ export class McpConnectorHost {
       const server = createServer(this.#withToken);
       const client = new Client({ name: 'halo', version: '1.0.0' });
       const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-      await server.connect(serverTransport);
-      await client.connect(clientTransport);
+      try {
+        await server.connect(serverTransport);
+        await client.connect(clientTransport);
+      } catch (error) {
+        await Promise.allSettled([client.close(), server.close()]);
+        throw error;
+      }
       return { client, server };
     })();
     this.#endpoints.set(serviceId, connecting);

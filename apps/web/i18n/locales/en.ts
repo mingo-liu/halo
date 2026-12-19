@@ -573,6 +573,7 @@ export const english: Readonly<Record<string, string>> = {
   "{count} 个公开来源": "{count} public sources",
   "执行记录（{count} 次）": "Attempts ({count})",
   "截止 {expires} · 仅授权本次工具调用": "Expires {expires} · Permission applies to this tool call only",
+  "Google 文档已创建（documentId: {detail}），正文写入未确认，请检查原文档。": "Google Doc created (documentId: {detail}). Check the original document to verify the body was written.",
   "输入无效。": "Invalid input.",
   "请求格式无效。": "Invalid request format.",
   "服务暂时无法完成请求。": "The service cannot complete this request right now.",
