@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { authAnswer, modelSelection, providerConfiguration, providerId, toolDefaultUpdate } from '../../../packages/contracts/providers.ts';
+import type { AuthSession } from '../../../packages/contracts/providers.ts';
 import type { ModelService } from './service.ts';
 
 export function registerModelRoutes(server: FastifyInstance, current: () => ModelService) {
@@ -38,24 +39,47 @@ export function registerModelRoutes(server: FastifyInstance, current: () => Mode
   server.get('/api/provider-auth/:sessionId/events', { logLevel: 'silent' }, async (request, reply) => {
     const { sessionId } = sessionParams.parse(request.params);
     const sessions = current().sessions;
-    sessions.get(sessionId);
+    const initial = sessions.get(sessionId);
     reply.hijack();
     const response = reply.raw;
     response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no', 'referrer-policy': 'no-referrer' });
     response.flushHeaders();
-    let previous = ''; let closed = false;
-    function stop() { if (closed) return; closed = true; clearInterval(timer); clearInterval(heartbeat); streams.delete(stop); response.end(); }
-    function send() {
+    let previous = '';
+    let closed = false;
+    let unsubscribe = () => {};
+    let heartbeat: ReturnType<typeof setInterval> | undefined;
+    function stop() {
+      if (closed) return;
+      closed = true;
+      unsubscribe();
+      if (heartbeat) clearInterval(heartbeat);
+      streams.delete(stop);
+      response.end();
+    }
+    function send(view: AuthSession) {
+      if (closed) return;
       try {
-        const view = sessions.get(sessionId);
         const payload = JSON.stringify(view);
         if (response.writableLength > 128000) { stop(); return; }
-        if (payload !== previous) { response.write(`event: snapshot\ndata: ${payload}\n\n`); previous = payload; }
+        if (payload !== previous) {
+          response.write(`event: snapshot\ndata: ${payload}\n\n`);
+          previous = payload;
+        }
         if (view.status !== 'pending') stop();
-      } catch { stop(); }
+      } catch {
+        stop();
+      }
     }
-    const timer = setInterval(send, 250);
-    const heartbeat = setInterval(() => { if (!closed) response.write(': ping\n\n'); }, 15000);
-    streams.add(stop); response.on('close', stop); send();
+    streams.add(stop);
+    response.on('close', stop);
+    if (initial.status === 'pending') {
+      unsubscribe = sessions.subscribe(sessionId, send);
+      heartbeat = setInterval(() => {
+        if (closed || response.destroyed) { stop(); return; }
+        response.write(': ping\n\n');
+      }, 15000);
+      heartbeat.unref();
+    }
+    send(initial);
   });
 }
