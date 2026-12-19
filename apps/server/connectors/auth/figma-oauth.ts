@@ -1,5 +1,5 @@
 import { oauthMaxBytes, readBoundedJson } from '../bounded-json.ts';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { HttpError } from '../../errors.ts';
 
@@ -46,7 +46,7 @@ const callback = z.object({
 });
 
 const lifetime = 10 * 60_000;
-type Pending = { generation: number; expiresAt: number };
+type Pending = { verifier: string; generation: number; expiresAt: number };
 
 export class FigmaOAuth {
   readonly config: FigmaOAuthConfig;
@@ -65,7 +65,8 @@ export class FigmaOAuth {
     for (const [key, value] of this.#pending) if (value.expiresAt <= Date.now()) this.#pending.delete(key);
     if (this.#pending.size >= 100) throw new HttpError(429, 'Figma 授权请求过多，请稍后重试。');
     const state = randomBytes(32).toString('base64url');
-    this.#pending.set(state, { generation, expiresAt: Date.now() + lifetime });
+    const verifier = randomBytes(32).toString('base64url');
+    this.#pending.set(state, { verifier, generation, expiresAt: Date.now() + lifetime });
     const url = new URL('https://www.figma.com/oauth');
     url.search = new URLSearchParams({
       client_id: this.config.clientId,
@@ -73,6 +74,8 @@ export class FigmaOAuth {
       scope: figmaScopes.join(' '),
       state,
       response_type: 'code',
+      code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+      code_challenge_method: 'S256',
     }).toString();
     return { url: url.href, cookie: this.cookie(state) };
   }
@@ -94,6 +97,7 @@ export class FigmaOAuth {
     const token = await this.exchange({
       grant_type: 'authorization_code',
       code: parsed.data.code,
+      code_verifier: pending.verifier,
       redirect_uri: this.config.callbackUrl,
     });
     if (!token.refresh_token) throw new HttpError(401, 'Figma 未返回刷新凭据，请重新授权。');
