@@ -159,7 +159,7 @@ test('model requests use durable snapshots, memory tools and private context bou
         entries: z.array(z.object({ id: z.string(), text: z.string() })),
         topics: z.array(z.object({ topic: z.string(), filePath: z.string(), entryCount: z.number(), summary: z.string(), bytes: z.number() })),
       }).optional(),
-      completedOperations: z.array(z.object({ tool: z.string(), result: z.string().nullable() })),
+      completedOperations: z.array(z.strictObject({ id: z.uuid(), tool: z.string() })),
     }).parse(JSON.parse(system.match(/\n## Task context\n([^\n]+)/)?.[1] ?? '{}'));
     const metadata = taskContext.memory;
     let tool: { name: string; arguments: object } | undefined;
@@ -197,7 +197,15 @@ test('model requests use durable snapshots, memory tools and private context bou
       for (const name of ['remember', 'update_memory', 'forget_memory', 'search_memory', 'read_memory', 'propose_email']) assert.ok(!offered.includes(name));
     } else if (phase === 'retry') {
       const receipt = taskContext.completedOperations.find((entry) => entry.tool === 'remember');
-      assert.match(receipt?.result ?? '', /Deploy on NAS/);
+      assert.ok(receipt);
+      assert.doesNotMatch(system, /Deploy on NAS/);
+      if (step++ === 0) {
+        tool = { name: 'reuse_operation', arguments: { operationId: receipt.id } };
+      } else {
+        const last = body.messages.at(-1);
+        assert.equal(last?.role, 'tool');
+        assert.match(String(last.content), /Deploy on NAS/);
+      }
     } else if (phase === 'candidate') {
       assert.equal(taskContext.soul, originalSoul);
       assert.equal(system.split('\n## Task context\n').length, 2);
@@ -237,11 +245,12 @@ test('model requests use durable snapshots, memory tools and private context bou
   const file = readWorkspaceFile(workspace, 'MEMORY.md');
   writeFileSync(join(workspace, 'SOUL.md'), 'SOUL_NEW');
   writeFileSync(join(workspace, 'MEMORY.md'), file.replace('PRIVATE_ORIGINAL', 'PRIVATE_NEW'));
-  await app.close(); phase = 'retry';
+  await app.close(); phase = 'retry'; step = 0;
   const db = new DatabaseSync(join(dataDir, 'app.sqlite'));
   db.prepare('UPDATE runs SET nextRetryAt = 0 WHERE id = ?').run(saved.id); db.close();
   app = await createServer(config);
   await wait(saved.id, 'succeeded');
+  assert.equal(step, 2);
   assert.match(systems.at(-1) ?? '', /PRIVATE_ORIGINAL/);
   assert.doesNotMatch(systems.at(-1) ?? '', /PRIVATE_NEW|SOUL_NEW/);
   assert.equal((readWorkspaceFile(workspace, 'MEMORY.md').match(/Deploy on NAS/g) ?? []).length, 1);

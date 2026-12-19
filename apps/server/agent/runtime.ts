@@ -669,7 +669,7 @@ export class AgentRuntime {
       } : {}),
       completedOperations: this.#store.operationsForRun(item.id)
         .filter((entry) => entry.revision === item.revision && entry.status === 'completed')
-        .map(({ id, tool, result }) => ({ id, tool, result })),
+        .map(({ id, tool }) => ({ id, tool })),
       clock,
     };
     await conversation.configure({
