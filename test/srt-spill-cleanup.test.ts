@@ -3,6 +3,7 @@ import { access, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { SrtExecutionEnv } from '../apps/server/agent/srt-execution-env.ts';
 
 async function exists(path: string): Promise<boolean> {
@@ -62,7 +63,7 @@ test('cleanupStaleSpills preserves recent spill directories', async (t) => {
   assert.equal(await exists(recentTmpOnly), true);
 });
 
-test('cleanupStaleSpills preserves aged directories that still contain policy.json', async (t) => {
+test('cleanupStaleSpills expires crashed sessions only after policy.json also ages', async (t) => {
   const baseDir = await mkdtemp(join(tmpdir(), 'halo-spill-test-'));
   t.after(() => rm(baseDir, { recursive: true, force: true }));
 
@@ -80,6 +81,9 @@ test('cleanupStaleSpills preserves aged directories that still contain policy.js
   const removed = await SrtExecutionEnv.cleanupStaleSpills({ baseDir, maxAgeMs, now });
   assert.equal(removed, 0);
   assert.equal(await exists(activeSession), true);
+  await utimes(join(activeSession, 'policy.json'), oldTime, oldTime);
+  assert.equal(await SrtExecutionEnv.cleanupStaleSpills({ baseDir, maxAgeMs, now }), 1);
+  assert.equal(await exists(activeSession), false);
 });
 
 test('cleanupStaleSpills ignores non-halo-srt entries, regular files, symlinks, and missing baseDir', async (t) => {
@@ -123,4 +127,26 @@ test('cleanupStaleSpills ignores non-halo-srt entries, regular files, symlinks, 
     now,
   });
   assert.equal(missingRemoved, 0);
+});
+
+test('a failed sandbox open can be retried and absolute workspace aliases resolve consistently', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'halo-reopen-'));
+  const workspace = join(root, 'workspace');
+  const alias = join(root, 'alias');
+  const data = join(root, 'data');
+  const env = new SrtExecutionEnv(alias, alias, data);
+  t.after(async () => { await env.cleanup(); await rm(root, { recursive: true, force: true }); });
+  await mkdir(workspace);
+  await symlink(workspace, alias);
+  const path = join(alias, 'sample.txt');
+  assert.equal((await env.exists(path, BACKGROUND_CONTEXT)).ok, false);
+  await mkdir(data);
+  assert.equal((await env.writeFile(path, 'test', BACKGROUND_CONTEXT)).ok, true);
+  assert.equal((await env.fileInfo(path, BACKGROUND_CONTEXT)).ok, true);
+  const read = await env.readTextFile(path, BACKGROUND_CONTEXT);
+  assert.ok(read.ok);
+  assert.equal(read.value, 'test');
+  const reader = await env.openBinaryReader(path, undefined, BACKGROUND_CONTEXT);
+  assert.ok(reader.ok);
+  await reader.value.close(BACKGROUND_CONTEXT);
 });

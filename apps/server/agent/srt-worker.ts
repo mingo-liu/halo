@@ -30,13 +30,13 @@ function send(message: Response): void {
 async function execute(call: Request): Promise<Result<unknown, FileError | ExecutionError>> {
   switch (call.operation) {
     case 'absolutePath': return env.absolutePath(sandboxPath(call.path), context);
-    case 'exists': return env.exists(call.path, context);
-    case 'fileInfo': return env.fileInfo(call.path, context);
-    case 'readTextFile': return env.readTextFile(call.path, context);
-    case 'writeFile': return env.writeFile(call.path, call.binary ? Buffer.from(call.text, 'base64') : call.text, context);
+    case 'exists': return env.exists(sandboxPath(call.path), context);
+    case 'fileInfo': return env.fileInfo(sandboxPath(call.path), context);
+    case 'readTextFile': return env.readTextFile(sandboxPath(call.path), context);
+    case 'writeFile': return env.writeFile(sandboxPath(call.path), call.binary ? Buffer.from(call.text, 'base64') : call.text, context);
     case 'openReader': {
       if (reader) return err(new FileError('invalid', 'A sandbox reader is already open.'));
-      const result = await env.openBinaryReader(call.path, { noFollow: call.noFollow }, context);
+      const result = await env.openBinaryReader(sandboxPath(call.path), { noFollow: call.noFollow }, context);
       if (!result.ok) return result;
       reader = result.value;
       return ok(undefined);
@@ -57,7 +57,7 @@ async function execute(call: Request): Promise<Result<unknown, FileError | Execu
       return ok(undefined);
     }
     case 'exec': return env.exec(call.command, {
-      ...call.options, inheritEnv: true,
+      ...call.options, cwd: call.options.cwd && sandboxPath(call.options.cwd), inheritEnv: true,
       onOutput: (text, _context, info) => send({ type: 'output', text, info }),
     }, context);
   }
