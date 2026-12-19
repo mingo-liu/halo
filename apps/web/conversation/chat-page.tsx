@@ -1,7 +1,7 @@
 import { t } from '../i18n/index.ts';
 import { ArrowUp } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import type { FormEvent, KeyboardEvent } from 'react';
+import { useCallback, useImperativeHandle, useEffect, useRef, useState } from 'react';
+import type { Ref, FormEvent, KeyboardEvent } from 'react';
 import { history, isTerminal, runSubmission, subagent, thread } from '../../../packages/contracts/index.ts';
 import type { Attachment, History, Run, Subagent, Thread, TimelineItem } from '../../../packages/contracts/index.ts';
 import type { MailDraft } from '../../../packages/contracts/mail.ts';
@@ -38,45 +38,28 @@ function mergeTimeline(base: TimelineItem[], live: TimelineItem[]): TimelineItem
   });
 }
 
-export function Chat({ selected, runs, refresh, showApprovals, mail, incomingDraft, onConsumeDraft }: {
+type ChatProps = {
   selected?: Thread; runs: Run[]; refresh: () => void; showApprovals: () => void;
   mail: { drafts: MailDraft[]; reviewEnabled: boolean };
   incomingDraft?: { id: string; text: string } | null;
   onConsumeDraft?: () => void;
-}) {
+};
+
+type EditMessage = (text: string, attachments?: Attachment[]) => void;
+
+export function Chat({ selected, runs, refresh, showApprovals, mail, incomingDraft, onConsumeDraft }: ChatProps) {
   const latest = selected && runs.find((item) => item.threadId === selected.id);
   const [children, setChildren] = useState<Subagent[]>([]);
   const [backgroundNotice, setBackgroundNotice] = useState<string[]>([]);
   const delivered = useRef(new Set<string>());
   const initialized = useRef(false);
   const [localRun, setLocalRun] = useState<Run>();
-  const [message, setMessage] = useState('');
-  const [draftConflict, setDraftConflict] = useState<{ id: string; text: string } | null>(null);
-  const consumedDraftId = useRef<string | null>(null);
-  useEffect(() => {
-    if (!incomingDraft || consumedDraftId.current === incomingDraft.id) return;
-    consumedDraftId.current = incomingDraft.id;
-    if (!message.trim()) {
-      setMessage(incomingDraft.text);
-      onConsumeDraft?.();
-      requestAnimationFrame(() => composer.current?.focus());
-    } else {
-      setDraftConflict(incomingDraft);
-    }
-  }, [incomingDraft, message, onConsumeDraft]);
-  const [files, setFiles] = useState<File[]>([]);
-  const [preparingFiles, setPreparingFiles] = useState(false);
   const [state, setState] = useState<History>({ items: [], cursor: null });
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [sending, setSending] = useState(false);
-  const [modelSaving, setModelSaving] = useState(false);
-  const submitting = useRef(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [error, setError] = useState('');
-  const pending = useRef<{ text: string; key: string; threadId: string; files: File[] }>(undefined);
   const conversation = useRef<HTMLDivElement>(null);
-  const composer = useRef<HTMLTextAreaElement>(null);
-  const speech = useSpeechInput({ onChange: setMessage, onFinish: () => requestAnimationFrame(() => composer.current?.focus()) });
   const composerLayer = useRef<HTMLDivElement>(null);
   const followBottom = useRef(true);
   const current = localRun && (!latest || (localRun.id === latest.id ? localRun.revision >= latest.revision : localRun.createdAt >= latest.createdAt)) ? localRun : latest;
@@ -127,43 +110,6 @@ export function Chat({ selected, runs, refresh, showApprovals, mail, incomingDra
     finally { setLoadingEarlier(false); }
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const text = message.trim() || (files.length ? t('请阅读上传的文件。') : '');
-    if (!text || submitting.current || preparingFiles || modelSaving || speech.active) return;
-    submitting.current = true;
-    setSending(true);
-    setError('');
-    try {
-      if (pending.current?.text !== text || pending.current.files.length !== files.length || pending.current.files.some((file, index) => file !== files[index])) {
-        const target = selected ?? await api('/threads', thread, {
-          method: 'POST', body: { title: [...(message.trim() || files[0]?.name || text)].slice(0, 42).join('') },
-        });
-        pending.current = { text, key: crypto.randomUUID(), threadId: target.id, files };
-      }
-      const submission = pending.current;
-      const item = await api(`/threads/${submission.threadId}/runs`, runSubmission, {
-        method: 'POST', body: { key: submission.key, prompt: text, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, files: await Promise.all(files.map(encodeFile)) },
-      });
-      setLocalRun(item);
-      setState((previous) => ({ ...previous, items: mergeTimeline(previous.items.map((entry) =>
-        busy && entry.kind === 'message' && entry.role === 'assistant' && entry.runId === item.id ? { ...entry, superseded: true } : entry), [item.message]) }));
-      pending.current = undefined;
-      setMessage('');
-      setFiles([]);
-      refresh();
-      if (!selected) navigate(`/?thread=${submission.threadId}`);
-    } catch (cause) { setError(errorMessage(cause)); }
-    finally { submitting.current = false; setSending(false); requestAnimationFrame(() => composer.current?.focus()); }
-  }
-
-  function sendOnEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key !== 'Enter' || event.shiftKey) return;
-    event.preventDefault();
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.repeat || submitting.current || preparingFiles || modelSaving || speech.active || (!message.trim() && !files.length)) return;
-    event.currentTarget.form?.requestSubmit();
-  }
-
   const items = mergeTimeline(state.items, view?.items ?? []);
   const messages = items.filter((item) => item.kind === 'message').map((item) =>
     adjusting && item.kind === 'message' && item.role === 'assistant' && item.runId === current?.id ? { ...item, superseded: true } : item);
@@ -187,23 +133,20 @@ export function Chat({ selected, runs, refresh, showApprovals, mail, incomingDra
     resize();
     const observer = new ResizeObserver(resize);
     observer.observe(layer);
+    const timeline = area.querySelector('.timeline');
+    if (timeline) observer.observe(timeline);
     return () => observer.disconnect();
   }, [selected?.id, current?.id]);
-  if (!selected && !current) return <div className="chat chat-home">
-    <form className={`composer${speech.active ? ' speech-active' : ''}`} onSubmit={(event) => void submit(event)}>
-      {speech.active ? <SpeechInputSession speech={speech} /> : <>
-      <FilePicker files={files} onChange={setFiles} onError={setError} disabled={sending} />
-      <label className="sr-only" htmlFor="message">{t('任务内容')}</label>
-      <textarea ref={composer} id="message" rows={1} placeholder={t('描述你的任务…')} value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={sendOnEnter} maxLength={MESSAGE_LIMIT} required={!files.length} disabled={sending} readOnly={speech.active} />
-      <div className="composer-bottom">
-        <ComposerModelInfo onSavingChange={setModelSaving} />
-        <SpeechInputButton speech={speech} disabled={sending || modelSaving} start={() => speech.start(message)} />
-        <button className="icon-button primary" type="submit" disabled={(!message.trim() && !files.length) || sending || modelSaving || speech.active} aria-label={t('提交任务')}><ArrowUp size={20} aria-hidden /></button>
-      </div>
-      </>}
-    </form>
-    <Notice error={error} />
-  </div>;
+  const editor = useRef<EditMessage>(null);
+  const onEdit = useCallback<EditMessage>((text, attachments) => editor.current?.(text, attachments), []);
+  const composer = <Composer ref={editor} selected={selected} current={view?.run ?? current} busy={busy}
+    sending={sending} setSending={setSending} refresh={refresh} error={error || viewError} setError={setError}
+    incomingDraft={incomingDraft} onConsumeDraft={onConsumeDraft} onSubmitted={(item) => {
+      setLocalRun(item);
+      setState((previous) => ({ ...previous, items: mergeTimeline(previous.items.map((entry) =>
+        busy && entry.kind === 'message' && entry.role === 'assistant' && entry.runId === item.id ? { ...entry, superseded: true } : entry), [item.message]) }));
+    }} />;
+  if (!selected && !current) return <div className="chat chat-home">{composer}</div>;
 
   return <div className="chat chat-active">
     <div className="conversation" ref={conversation} onScroll={(event) => {
@@ -215,25 +158,7 @@ export function Chat({ selected, runs, refresh, showApprovals, mail, incomingDra
       <Timeline items={messages} partial={partial}
         afterItem={(_item, index) => renderMailDrafts(mailPlacement.afterIndex.get(index))}
         afterPartial={renderMailDrafts(mailPlacement.afterPartial)}
-        onEdit={async (text, attachments: Attachment[] = []) => {
-        if (sending || preparingFiles) return;
-        speech.cancel();
-        setError('');
-        setMessage(text);
-        setFiles([]);
-        composer.current?.focus();
-        if (!attachments.length) return;
-        setPreparingFiles(true);
-        try {
-          const originals = await Promise.all(attachments.map(async (file) => {
-            const response = await fetch(`/api/attachments/${file.id}`);
-            if (!response.ok) throw new Error('Attachment unavailable');
-            return new File([await response.blob()], file.name, { type: file.mediaType });
-          }));
-          setFiles(originals);
-        } catch { setError('无法加载原消息的附件，请重新添加后发送。'); }
-        finally { setPreparingFiles(false); requestAnimationFrame(() => composer.current?.focus()); }
-      }} />
+        onEdit={onEdit} />
       <SubagentActivity items={children} refresh={refresh} />
       {waiting && <div className="typing-indicator" role="status">
         {adjusting ? <span>{t('正在根据新要求调整…')}</span> : <><span className="sr-only">{connection === 'reconnecting' ? t('正在重新连接任务进度…') : t('Halo 正在回复…')}</span>
@@ -247,6 +172,108 @@ export function Chat({ selected, runs, refresh, showApprovals, mail, incomingDra
         && <div className="chat-run-actions"><RunControls item={view.run} refresh={refresh} /></div>}
     </div>
     <div className="composer-layer" ref={composerLayer}>
+      {composer}
+    </div>
+  </div>;
+}
+
+function Composer({ ref, selected, current, busy, sending, setSending, refresh, error, setError, incomingDraft, onConsumeDraft, onSubmitted }:
+  Pick<ChatProps, 'selected' | 'refresh' | 'incomingDraft' | 'onConsumeDraft'> & {
+    ref: Ref<EditMessage>; current?: Run; busy: boolean; sending: boolean; setSending: (value: boolean) => void;
+    error: string; setError: (value: string) => void; onSubmitted: (item: Run & { message: TimelineItem }) => void;
+  }) {
+  const [message, setMessage] = useState('');
+  const [draftConflict, setDraftConflict] = useState<{ id: string; text: string } | null>(null);
+  const consumedDraftId = useRef<string | null>(null);
+  useEffect(() => {
+    if (!incomingDraft || consumedDraftId.current === incomingDraft.id) return;
+    consumedDraftId.current = incomingDraft.id;
+    if (!message.trim()) {
+      setMessage(incomingDraft.text);
+      onConsumeDraft?.();
+      requestAnimationFrame(() => composer.current?.focus());
+    } else {
+      setDraftConflict(incomingDraft);
+    }
+  }, [incomingDraft, message, onConsumeDraft]);
+  const [files, setFiles] = useState<File[]>([]);
+  const [preparingFiles, setPreparingFiles] = useState(false);
+  const [modelSaving, setModelSaving] = useState(false);
+  const submitting = useRef(false);
+  const pending = useRef<{ text: string; key: string; threadId: string; files: File[] }>(undefined);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const speech = useSpeechInput({ onChange: setMessage, onFinish: () => requestAnimationFrame(() => composer.current?.focus()) });
+  useImperativeHandle(ref, () => async (text, attachments: Attachment[] = []) => {
+    if (sending || preparingFiles) return;
+    speech.cancel();
+    setError('');
+    setMessage(text);
+    setFiles([]);
+    composer.current?.focus();
+    if (!attachments.length) return;
+    setPreparingFiles(true);
+    try {
+      const originals = await Promise.all(attachments.map(async (file) => {
+        const response = await fetch(`/api/attachments/${file.id}`);
+        if (!response.ok) throw new Error('Attachment unavailable');
+        return new File([await response.blob()], file.name, { type: file.mediaType });
+      }));
+      setFiles(originals);
+    } catch { setError('无法加载原消息的附件，请重新添加后发送。'); }
+    finally { setPreparingFiles(false); requestAnimationFrame(() => composer.current?.focus()); }
+  });
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const text = message.trim() || (files.length ? t('请阅读上传的文件。') : '');
+    if (!text || submitting.current || preparingFiles || modelSaving || speech.active) return;
+    submitting.current = true;
+    setSending(true);
+    setError('');
+    try {
+      if (pending.current?.text !== text || pending.current.files.length !== files.length || pending.current.files.some((file, index) => file !== files[index])) {
+        const target = selected ?? await api('/threads', thread, {
+          method: 'POST', body: { title: [...(message.trim() || files[0]?.name || text)].slice(0, 42).join('') },
+        });
+        pending.current = { text, key: crypto.randomUUID(), threadId: target.id, files };
+      }
+      const submission = pending.current;
+      const item = await api(`/threads/${submission.threadId}/runs`, runSubmission, {
+        method: 'POST', body: { key: submission.key, prompt: text, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, files: await Promise.all(files.map(encodeFile)) },
+      });
+      onSubmitted(item);
+      pending.current = undefined;
+      setMessage('');
+      setFiles([]);
+      refresh();
+      if (!selected) navigate(`/?thread=${submission.threadId}`);
+    } catch (cause) { setError(errorMessage(cause)); }
+    finally { submitting.current = false; setSending(false); requestAnimationFrame(() => composer.current?.focus()); }
+  }
+
+  function sendOnEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key !== 'Enter' || event.shiftKey) return;
+    event.preventDefault();
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.repeat || submitting.current || preparingFiles || modelSaving || speech.active || (!message.trim() && !files.length)) return;
+    event.currentTarget.form?.requestSubmit();
+  }
+
+  if (!selected && !current) return <>
+    <form className={`composer${speech.active ? ' speech-active' : ''}`} onSubmit={(event) => void submit(event)}>
+      {speech.active ? <SpeechInputSession speech={speech} /> : <>
+      <FilePicker files={files} onChange={setFiles} onError={setError} disabled={sending} />
+      <label className="sr-only" htmlFor="message">{t('任务内容')}</label>
+      <textarea ref={composer} id="message" rows={1} placeholder={t('描述你的任务…')} value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={sendOnEnter} maxLength={MESSAGE_LIMIT} required={!files.length} disabled={sending} readOnly={speech.active} />
+      <div className="composer-bottom">
+        <ComposerModelInfo onSavingChange={setModelSaving} />
+        <SpeechInputButton speech={speech} disabled={sending || modelSaving} start={() => speech.start(message)} />
+        <button className="icon-button primary" type="submit" disabled={(!message.trim() && !files.length) || sending || modelSaving || speech.active} aria-label={t('提交任务')}><ArrowUp size={20} aria-hidden /></button>
+      </div>
+      </>}
+    </form>
+    <Notice error={error} />
+  </>;
+  return <>
     {draftConflict && (
       <div className="chat-draft-banner" role="status">
         <span>{t('输入框已有未发送草稿，要如何载入关注摘要？')}</span>
@@ -279,12 +306,11 @@ export function Chat({ selected, runs, refresh, showApprovals, mail, incomingDra
       <div className="composer-bottom"><span>{busy ? t('可以继续发送消息') : t('发送到当前会话')}</span>
         <ComposerModelInfo onSavingChange={setModelSaving} />
         <SpeechInputButton speech={speech} disabled={sending || preparingFiles || modelSaving} start={() => speech.start(message)} />
-        {busy && current && <RunControls item={view?.run ?? current} refresh={refresh} compact />}
+        {busy && current && <RunControls item={current} refresh={refresh} compact />}
         {(!busy || message.trim() || files.length > 0) && <button className="icon-button primary" type="submit" disabled={(!message.trim() && !files.length) || sending || preparingFiles || modelSaving || speech.active} aria-label={t('发送消息')}><ArrowUp size={20} aria-hidden /></button>}
       </div>
       </>}
     </form>
-    <Notice error={error || viewError} />
-    </div>
-  </div>;
+    <Notice error={error} />
+  </>;
 }

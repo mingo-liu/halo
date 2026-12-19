@@ -1,6 +1,6 @@
 import { t } from '../i18n/index.ts';
 import { Archive, Bell, CalendarClock, CheckCircle2, ListTodo, Menu, MessageSquare, PanelRight, Plus, Search, Settings as SettingsIcon, ShieldCheck, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { accessRequest, inboxItem, isTerminal, preferences, run as runSchema, schedule as scheduleSchema, thread as threadSchema } from '../../../packages/contracts/index.ts';
 import type { AccessRequest, InboxItem, Preferences, Run, Schedule, Thread, WatchInboxItem } from '../../../packages/contracts/index.ts';
 import { api, errorMessage } from '../shared/api.ts';
@@ -8,10 +8,6 @@ import { startVisibilityPolling } from '../shared/polling.ts';
 import { Link, navigate, useLocation } from '../shared/navigation.tsx';
 import { CurrentSchedules } from '../conversation/run-view.tsx';
 import { Chat } from '../conversation/chat-page.tsx';
-import { Inbox } from '../pages/inbox-page.tsx';
-import { Schedules } from '../pages/schedules-page.tsx';
-import { Tasks } from '../pages/tasks-page.tsx';
-import { SettingsDialog } from '../settings/settings-dialog.tsx';
 import type { SettingsSection } from '../settings/settings-dialog.tsx';
 import { ThreadItem } from '../conversation/thread-item.tsx';
 import { AccessRequestCard } from '../conversation/access-request-card.tsx';
@@ -21,6 +17,11 @@ import { mailDraftList } from '../../../packages/contracts/mail.ts';
 import type { MailDraft } from '../../../packages/contracts/mail.ts';
 import { MailDraftCard } from '../conversation/mail-draft-card.tsx';
 import { z } from 'zod';
+
+const Inbox = lazy(() => import('../pages/inbox-page.tsx').then((module) => ({ default: module.Inbox })));
+const Schedules = lazy(() => import('../pages/schedules-page.tsx').then((module) => ({ default: module.Schedules })));
+const Tasks = lazy(() => import('../pages/tasks-page.tsx').then((module) => ({ default: module.Tasks })));
+const SettingsDialog = lazy(() => import('../settings/settings-dialog.tsx').then((module) => ({ default: module.SettingsDialog })));
 
 const nav = [
   { href: '/', title: '对话', icon: MessageSquare },
@@ -34,6 +35,10 @@ type WorkspaceData = { threads: Thread[]; runs: Run[]; inbox: InboxItem[]; sched
   mail: { drafts: MailDraft[]; reviewEnabled: boolean } };
 const initialData: WorkspaceData = { threads: [], runs: [], inbox: [], schedules: [], prefs: defaultPreferences, requests: [],
   mail: { drafts: [], reviewEnabled: false } };
+
+function reuse<T>(previous: T, next: T): T {
+  return JSON.stringify(previous) === JSON.stringify(next) ? previous : next;
+}
 
 export function Workspace({ demo }: { demo: boolean }) {
   useEffect(() => {
@@ -87,7 +92,17 @@ export function Workspace({ demo }: { demo: boolean }) {
         api('/mail-drafts', mailDraftList, { signal }),
         fetchPreferences ? api('/preferences', preferences, { signal }) : Promise.resolve(undefined),
       ]);
-      setData((previous) => ({ threads, runs, inbox, schedules, prefs: prefs ?? previous.prefs, requests, mail }));
+      setData((previous) => {
+        const next = {
+          threads: reuse(previous.threads, threads), runs: reuse(previous.runs, runs),
+          inbox: reuse(previous.inbox, inbox), schedules: reuse(previous.schedules, schedules),
+          requests: reuse(previous.requests, requests), mail: reuse(previous.mail, mail),
+          prefs: prefs ? reuse(previous.prefs, prefs) : previous.prefs,
+        };
+        return next.threads === previous.threads && next.runs === previous.runs && next.inbox === previous.inbox
+          && next.schedules === previous.schedules && next.requests === previous.requests && next.mail === previous.mail
+          && next.prefs === previous.prefs ? previous : next;
+      });
       if (fetchPreferences) {
         prefsLoadedRef.current = true;
         setPrefsLoaded(true);
@@ -184,6 +199,7 @@ export function Workspace({ demo }: { demo: boolean }) {
       </header>
       <div className="main-content">
         <Notice error={error} />
+        <Suspense fallback={<p role="status">{t('正在加载…')}</p>}>
         {url.pathname === '/runs' ? <Tasks runs={data.runs} selected={selectedRun} refresh={reload} showApprovals={showApprovals}
           mail={mailCards(data.mail.drafts.filter((draft) => draft.runId === selectedRun))} />
           : url.pathname === '/inbox' ? <Inbox items={data.inbox} runs={data.runs} requests={data.requests} refresh={reload}
@@ -194,6 +210,7 @@ export function Workspace({ demo }: { demo: boolean }) {
             mail={{ drafts: data.mail.drafts.filter((draft) => draft.threadId === threadId), reviewEnabled: data.mail.reviewEnabled }}
             incomingDraft={thread?.kind === 'main' ? pendingDraft : null}
             onConsumeDraft={() => setPendingDraft(null)} />}
+        </Suspense>
       </div>
     </main>
     <aside className="context-panel" aria-label={t('助理面板')}>
@@ -239,8 +256,10 @@ export function Workspace({ demo }: { demo: boolean }) {
       </div>
     </aside>
     {(mobileThreads || contextOpen) && <button className="panel-scrim" aria-label={t('关闭侧栏')} onClick={() => { setMobileThreads(false); setContextOpen(false); }} />}
+    <Suspense fallback={null}>
     {(settingsSection !== undefined || url.pathname === '/settings') && <SettingsDialog initialSection={settingsSection ?? (url.searchParams.get('section') === 'connectors' ? 'connectors' : url.searchParams.get('section') === 'models' ? 'models' : 'general')}
       value={data.prefs} requests={data.requests} loaded={prefsLoaded} loadError={error} refresh={reload}
       onClose={() => { setSettingsSection(undefined); if (url.pathname === '/settings') navigate('/'); }} />}
+    </Suspense>
   </div></CurrentSchedules>;
 }
