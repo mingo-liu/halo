@@ -48,6 +48,13 @@ export function Workspace({ demo }: { demo: boolean }) {
     window.addEventListener('storage', sync);
     return () => window.removeEventListener('storage', sync);
   }, []);
+  useEffect(() => {
+    function onNotification(event: MessageEvent<unknown>) {
+      if (event.data === 'halo.openInbox') navigate('/inbox');
+    }
+    navigator.serviceWorker?.addEventListener('message', onNotification);
+    return () => navigator.serviceWorker?.removeEventListener('message', onNotification);
+  }, []);
   const url = useLocation();
   const [data, setData] = useState(initialData);
   const [error, setError] = useState('');

@@ -1,3 +1,4 @@
+import { Temporal } from '@js-temporal/polyfill';
 import { getLocale, t } from '../i18n/index.ts';
 import {
   AlertTriangle,
@@ -240,7 +241,8 @@ function WatchEditor({
   const [threadId, setThreadId] = useState(seed?.input.rule.kind === 'gmail.reply' ? seed.input.rule.threadId : '');
   const [sentMessageId, setSentMessageId] = useState(seed?.input.rule.kind === 'gmail.reply' ? seed.input.rule.sentMessageId : '');
   const [fromEmail, setFromEmail] = useState(seed?.input.rule.kind === 'gmail.reply' ? (seed.input.rule.from ?? '') : '');
-  const initialDeadline = localDateTimeParts(seed?.input.rule.kind === 'gmail.reply' ? seed.input.rule.deadlineAt : undefined, timezone);
+  const originalDeadline = seed?.input.rule.kind === 'gmail.reply' ? seed.input.rule.deadlineAt : undefined;
+  const initialDeadline = localDateTimeParts(originalDeadline, timezone);
   const [deadlineDate, setDeadlineDate] = useState(initialDeadline.date);
   const [deadlineTime, setDeadlineTime] = useState(initialDeadline.time);
   const [gmailCandidates, setGmailCandidates] = useState<GmailWatchCandidate[]>([]);
@@ -333,12 +335,16 @@ function WatchEditor({
       let deadlineAt: number | undefined;
       if (deadlineDate.trim()) {
         const timePart = deadlineTime.trim() || '09:00';
-        const parsedMs = Date.parse(`${deadlineDate.trim()}T${timePart}:00`);
-        if (!Number.isFinite(parsedMs)) {
-          setError('截止时间格式无效。');
+        try {
+          // Preserve seconds and the exact instant in a repeated DST hour on unrelated edits.
+          deadlineAt = deadlineDate === initialDeadline.date && deadlineTime === initialDeadline.time
+            ? originalDeadline
+            : Temporal.PlainDateTime.from(`${deadlineDate}T${timePart}`)
+              .toZonedDateTime(timezone, { disambiguation: 'reject' }).epochMilliseconds;
+        } catch {
+          setError('请选择有效且无歧义的本地时间。');
           return;
         }
-        deadlineAt = parsedMs;
       }
       rule = {
         kind: 'gmail.reply',
@@ -512,7 +518,7 @@ function WatchEditor({
               <input type="date" name="deadlineDate" value={deadlineDate} onChange={(e) => setDeadlineDate(e.target.value)} />
             </label>
             <label>
-              {t('截止时间（可选）')}
+              {t('截止时间（可选）')} · {timezone}
               <input type="time" name="deadlineTime" value={deadlineTime} onChange={(e) => setDeadlineTime(e.target.value)} />
             </label>
           </div>

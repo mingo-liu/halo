@@ -17,7 +17,7 @@ import { z } from 'zod';
 import { run, schedule, occurrence } from '../../../packages/contracts/index.ts';
 import type { Schedule, Run } from '../../../packages/contracts/index.ts';
 import { api, errorMessage, success } from '../shared/api.ts';
-import { navigate, Link } from '../shared/navigation.tsx';
+import { navigate, Link, useLocation } from '../shared/navigation.tsx';
 import { Blank, Notice, PageTitle, dateText } from '../shared/ui.tsx';
 import type { SettingsSection } from '../settings/settings-dialog.tsx';
 import { WatchesPanel } from './watches-panel.tsx';
@@ -267,22 +267,24 @@ export function Schedules({
   useLayoutEffect(() => {
     if (target) dialog.current?.showModal();
   }, [target]);
-  const params = new URLSearchParams(location.search);
+  const params = useLocation().searchParams;
   const focusWatch = params.get('watch');
-  const initialTab = params.get('tab') === 'watches' || focusWatch ? 'watches' : '';
+  const tab = params.get('tab');
+  const kind = focusWatch || tab === 'watches' ? 'watches' : tab === 'agent' || tab === 'reminder' ? tab : '';
+  function setKind(value: string) {
+    const next = new URLSearchParams(params);
+    next.delete('watch');
+    next.delete('plan');
+    if (value) next.set('tab', value);
+    else next.delete('tab');
+    navigate(next.size ? `/schedules?${next}` : '/schedules');
+  }
   const [form, setForm] = useState<Schedule | 'new' | undefined>(origin ? 'new' : undefined);
   const [error, setError] = useState('');
-  const [kind, setKind] = useState(initialTab);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
   const [busy, setBusy] = useState(false);
   const focus = params.get('plan');
-  useEffect(() => {
-    const currentParams = new URLSearchParams(location.search);
-    if (currentParams.get('tab') === 'watches' || currentParams.get('watch')) {
-      setKind('watches');
-    }
-  }, [location.search]);
   async function perform(action: () => Promise<void>) {
     setBusy(true);
     setError('');
