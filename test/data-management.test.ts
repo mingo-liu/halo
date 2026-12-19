@@ -17,10 +17,10 @@ import { Store } from '../apps/server/storage/store.ts';
 
 const headers = { 'x-halo-request': '1' };
 const memory = { version: 1, notes: [{ title: '导入的笔记', markdown: 'PRIVATE_MEMORY_MARKER' }], preferences: { language: 'English', format: '列表', topics: '数据库' } };
-async function workspace() {
+async function workspace(origin?: string) {
   const root = await mkdtemp(join(tmpdir(), 'halo-data-'));
   const directory = join(root, 'data');
-  const config = { dataDir: directory, workspaceDir: join(root, 'workspace'), host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin: undefined } satisfies Parameters<typeof createServer>[0];
+  const config = { dataDir: directory, workspaceDir: join(root, 'workspace'), host: '127.0.0.1', port: 8788, demo: true, concurrency: 1, origin } satisfies Parameters<typeof createServer>[0];
   return { root, directory, config, server: await createServer(config) };
 }
 type Server = Awaited<ReturnType<typeof createServer>>;
@@ -104,6 +104,26 @@ test('legacy memory import restores preferences only and remains idempotent acro
     assert.match(exported.headers['content-disposition'] ?? '', /halo-memory.json/);
     assert.deepEqual(memoryArchive.parse(exported.json()), { ...memory, notes: [] });
   } finally { await server.close(); await rm(fixture.root, { recursive: true, force: true }); }
+});
+
+test('export checks the configured or request origin before pausing the workspace', async (t) => {
+  const pause = t.mock.method(AgentRuntime.prototype, 'pauseAdmission');
+  const host = '127.0.0.1:8788';
+  for (const origin of [undefined, 'https://halo.example.com']) {
+    const { server, root } = await workspace(origin);
+    try {
+      const url = '/api/data/export';
+      const before = pause.mock.callCount();
+      for (const invalid of ['null', 'https://other.example.com', origin ? `http://${host}` : `https://${host}`]) {
+        const response = await server.inject({ url, headers: { ...headers, host, origin: invalid } });
+        assert.equal(response.statusCode, 403);
+      }
+      assert.equal(pause.mock.callCount(), before);
+      const allowed = await server.inject({ url, headers: { ...headers, host, origin: origin ?? `http://${host}` } });
+      assert.equal(allowed.statusCode, 200);
+      assert.equal((await server.inject({ url, headers })).statusCode, 200);
+    } finally { await server.close(); await rm(root, { recursive: true, force: true }); }
+  }
 });
 
 test('business export includes all tasks beyond UI limits, attachments and history, while excluding connection secrets', async (t) => {

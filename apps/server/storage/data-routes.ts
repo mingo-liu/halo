@@ -1,5 +1,5 @@
 import { Readable } from 'node:stream';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { MAX_MEMORY_IMPORT_BYTES, memoryArchive, memoryImport } from '../../../packages/contracts/data.ts';
 import type { AgentRuntime } from '../agent/runtime.ts';
@@ -22,6 +22,7 @@ export type WorkspaceHandles = {
 export type DataRouteContext = {
   dataDir: string;
   current: () => WorkspaceHandles;
+  verifyRequestOrigin: (request: FastifyRequest) => void;
   beginMaintenance: () => Promise<void>;
   endMaintenance: () => void;
   setResetting: (value: boolean) => void;
@@ -51,7 +52,7 @@ export function registerDataRoutes(server: FastifyInstance, context: DataRouteCo
     return context.current().store.importMemory(input.memory, input.key);
   });
   server.get('/api/data/export', async (request, reply) => {
-    if (request.headers['x-halo-request'] !== '1') throw new HttpError(403, '请求来源无效。');
+    context.verifyRequestOrigin(request);
     await context.beginMaintenance();
     let released = false;
     function releaseExport() {
