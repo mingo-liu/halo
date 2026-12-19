@@ -517,6 +517,43 @@ export class MemoryStore {
     const terms = [...new Set(query.trim().split(/\s+/).filter(Boolean))];
     if (!terms.length) return [];
     const limit = Math.max(1, Math.min(options.limit ?? 5, 10));
+    const ftsTerms = terms.filter((term) => [...term].length >= 3);
+    const shortTerms = terms.filter((term) => [...term].length < 3);
+
+    if (terms.length > 1 && ftsTerms.length > 0) {
+      const conditions = ['memory_search_fts MATCH ?'];
+      const bindings: SQLInputValue[] = [ftsTerms.map(escapeFtsPhrase).join(' AND ')];
+      for (const term of shortTerms) {
+        const pattern = escapeLikePattern(term);
+        conditions.push("(lower(content) LIKE lower(?) ESCAPE '\\' OR lower(topic) LIKE lower(?) ESCAPE '\\')");
+        bindings.push(pattern, pattern);
+      }
+      if (options.topic) {
+        conditions.push('topic = ?');
+        bindings.push(options.topic);
+      }
+      bindings.push(limit * 4);
+      const jointRows = this.#all(
+        ftsHitRow,
+        `SELECT entryId, filePath, topic, content, bm25(memory_search_fts) AS score
+         FROM memory_search_fts
+         WHERE ${conditions.join(' AND ')}
+         ORDER BY score ASC, entryId ASC
+         LIMIT ?`,
+        ...bindings,
+      );
+      if (jointRows.length > 0) {
+        const deduped = new Map<string, { entryId: string; filePath: MemoryFilePath; topic: string; content: string }>();
+        for (const row of jointRows) {
+          if (!deduped.has(row.entryId)) {
+            deduped.set(row.entryId, { entryId: row.entryId, filePath: row.filePath, topic: row.topic, content: row.content });
+            if (deduped.size >= limit) break;
+          }
+        }
+        return [...deduped.values()];
+      }
+    }
+
     const scored = new Map<string, { entryId: string; filePath: MemoryFilePath; topic: string; content: string; hits: number; rank: number }>();
 
     for (const term of terms) {

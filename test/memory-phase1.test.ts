@@ -253,3 +253,66 @@ test('HTTP API supports topic files CRUD and revision undo', async (t) => {
   assert.equal(undone.statusCode, 200, undone.body);
   assert.deepEqual(topicSummary.array().parse((await app.inject({ url: '/api/memory/topics' })).json()), []);
 });
+
+test('searchFts uses joint FTS5 AND retrieval for multi-term recall, CJK, special chars, and fallback', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'halo-mem-fts-and-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(join(dir, 'app.sqlite'));
+  t.after(() => store.close());
+
+  const infraEntries: { id: string; text: string }[] = [];
+  // Seed enough short single-term distractors (> limit * 4) so per-term top-K would miss the joint match.
+  for (let i = 0; i < 25; i += 1) {
+    infraEntries.push({ id: `docker-only-${i}`, text: `Docker Docker tip ${i}` });
+    infraEntries.push({ id: `k8s-only-${i}`, text: `Kubernetes Kubernetes tip ${i}` });
+    infraEntries.push({ id: `cjk-a-${i}`, text: `部署约定 部署约定 规则 ${i}` });
+    infraEntries.push({ id: `cjk-b-${i}`, text: `容器编排 容器编排 规则 ${i}` });
+  }
+  const filler = 'additional background context '.repeat(8);
+  infraEntries.push(
+    { id: 'both-latin', text: `${filler} Docker and Kubernetes production stack with Go runtime.` },
+    { id: 'both-latin-strong', text: 'Docker Kubernetes Docker Kubernetes cluster.' },
+    { id: 'both-cjk', text: `${filler} 部署约定与容器编排都在阿里云执行，使用 Go。` },
+    { id: 'quoted-special', text: 'Literal "quoted" value with NOT operator and foo* pattern.' },
+    { id: 'short-both', text: 'Use Go and AI tools.' },
+  );
+  store.memory.replaceFileIndex('memories/infra.md', 'hash-infra', 'infra', infraEntries);
+  store.memory.replaceFileIndex('memories/other.md', 'hash-other', 'other', [
+    { id: 'other-both', text: 'Docker Kubernetes in another topic.' },
+  ]);
+
+  // Multi-term FTS5 AND finds joint matches even when distractors exceed limit * 4, and ranks by BM25.
+  const latinHits = store.memory.searchFts('Docker Kubernetes', { topic: 'infra', limit: 2 });
+  assert.deepEqual(latinHits.map((hit) => hit.entryId), ['both-latin-strong', 'both-latin']);
+
+  // Topic filter isolates results; omitting topic includes matches from other topics.
+  const allTopicHits = store.memory.searchFts('Docker Kubernetes', { limit: 5 });
+  assert.equal(allTopicHits.length, 3);
+  assert.ok(allTopicHits.some((hit) => hit.entryId === 'other-both'));
+
+  // CJK >= 3 code points multi-term AND retrieval finds joint entry despite single-term distractors.
+  const cjkHits = store.memory.searchFts('部署约定 容器编排', { topic: 'infra', limit: 2 });
+  assert.deepEqual(cjkHits.map((hit) => hit.entryId), ['both-cjk']);
+  const cjk3Hits = store.memory.searchFts('部署约 阿里云', { topic: 'infra', limit: 2 });
+  assert.deepEqual(cjk3Hits.map((hit) => hit.entryId), ['both-cjk']);
+
+  // Mixed query (>= 3 char FTS terms + < 3 char short term) narrows to entries matching all terms.
+  const mixedHits = store.memory.searchFts('Docker Kubernetes Go', { topic: 'infra', limit: 2 });
+  assert.deepEqual(mixedHits.map((hit) => hit.entryId), ['both-latin']);
+  const mixedCjkHits = store.memory.searchFts('部署约定 Go', { topic: 'infra', limit: 2 });
+  assert.deepEqual(mixedCjkHits.map((hit) => hit.entryId), ['both-cjk']);
+
+  // Special characters, embedded double quotes, and FTS5 operators are safely quoted and matched literally.
+  const specialHits = store.memory.searchFts('"quoted" NOT foo*', { topic: 'infra', limit: 3 });
+  assert.deepEqual(specialHits.map((hit) => hit.entryId), ['quoted-special']);
+  assert.deepEqual(store.memory.searchFts('"unclosed NEAR:1 (foo^bar)', { topic: 'infra', limit: 3 }), []);
+
+  // Fallback to partial matches when AND has zero hits.
+  const partialHits = store.memory.searchFts('Docker NonexistentTerm', { topic: 'infra', limit: 3 });
+  assert.equal(partialHits.length, 3);
+  assert.ok(partialHits.every((hit) => hit.content.includes('Docker')));
+
+  // Short-term-only multi-term query preserves LIKE fallback behavior.
+  const shortHits = store.memory.searchFts('Go AI', { topic: 'infra', limit: 3 });
+  assert.deepEqual(shortHits.map((hit) => hit.entryId), ['short-both']);
+});
