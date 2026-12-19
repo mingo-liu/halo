@@ -3,7 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { connectorList, connectorView } from '../../../packages/contracts/connectors.ts';
 import type { ConnectorCategory, ConnectorView } from '../../../packages/contracts/connectors.ts';
-import { t } from '../i18n/index.ts';
+import { t, useLocale } from '../i18n/index.ts';
 import { api, errorMessage } from '../shared/api.ts';
 import { dateText, Notice } from '../shared/ui.tsx';
 import {
@@ -55,15 +55,17 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
   const [busyId, setBusyId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<'connect' | 'disconnect' | 'check' | 'token' | 'revoke' | null>(null);
   const [tokenInput, setTokenInput] = useState('');
-  const [statusMessage, setStatusMessage] = useState(() => {
+  const locale = useLocale();
+  const [status, setStatus] = useState<{ key: string; name?: string } | null>(() => {
     const params = new URLSearchParams(location.search);
-    if (params.get('github') === 'connected') return t('GitHub 已连接。');
-    if (params.get('google') === 'connected') return t('Google 服务已连接。');
-    if (params.get('figma') === 'connected') return t('Figma 已连接。');
-    if (params.get('slack') === 'connected') return t('Slack 已连接。');
-    if (params.get('feishu') === 'connected') return t('飞书已连接。');
-    return '';
+    if (params.get('github') === 'connected') return { key: 'GitHub 已连接。' };
+    if (params.get('google') === 'connected') return { key: 'Google 服务已连接。' };
+    if (params.get('figma') === 'connected') return { key: 'Figma 已连接。' };
+    if (params.get('slack') === 'connected') return { key: 'Slack 已连接。' };
+    if (params.get('feishu') === 'connected') return { key: '飞书已连接。' };
+    return null;
   });
+  const statusMessage = status ? t(status.key, { name: t(status.name ?? '') }) : '';
   const [error, setError] = useState(() => {
     const params = new URLSearchParams(location.search);
     const github = params.get('github') ?? '';
@@ -118,7 +120,7 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
       || t(item.description).toLowerCase().includes(needle)
       || item.description.toLowerCase().includes(needle)
       || (item.connection.status !== 'disconnected' && item.connection.accountLabel.toLowerCase().includes(needle)));
-  }, [connectors, query]);
+  }, [connectors, query, locale]);
 
   const connectedItems = useMemo(
     () => filtered.filter((item) => item.connection.status !== 'disconnected'),
@@ -155,7 +157,7 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
     setBusyId(item.id);
     setBusyAction('connect');
     setError('');
-    setStatusMessage(t('正在连接 {name}…', { name: t(item.name) }));
+    setStatus({ key: '正在连接 {name}…', name: item.name });
     const controller = new AbortController();
     authorization.current = controller;
     try {
@@ -167,13 +169,13 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
       );
       if (updated) {
         await reload();
-        setStatusMessage(t('{name} 已连接。', { name: t(item.name) }));
+        setStatus({ key: '{name} 已连接。', name: item.name });
       } else {
-        setStatusMessage('');
+        setStatus(null);
       }
     } catch (cause) {
       setError(errorMessage(cause));
-      setStatusMessage('');
+      setStatus(null);
       try { await reload(); } catch {}
     } finally {
       authorization.current = undefined;
@@ -187,14 +189,14 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
     setBusyId(item.id);
     setBusyAction('disconnect');
     setError('');
-    setStatusMessage(t('正在断开 {name}…', { name: t(item.name) }));
+    setStatus({ key: '正在断开 {name}…', name: item.name });
     try {
       await api(`/connectors/${item.id}`, connectorView, { method: 'DELETE' });
       await reload();
-      setStatusMessage(t('已断开 {name}。', { name: t(item.name) }));
+      setStatus({ key: '已断开 {name}。', name: item.name });
     } catch (cause) {
       setError(errorMessage(cause));
-      setStatusMessage('');
+      setStatus(null);
     } finally {
       setBusyId(null);
       setBusyAction(null);
@@ -206,14 +208,14 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
     setBusyId(providerId);
     setBusyAction('revoke');
     setError('');
-    setStatusMessage(t('正在撤销授权…'));
+    setStatus({ key: '正在撤销授权…' });
     try {
       const list = await api(`/connectors/providers/${providerId}`, connectorList, { method: 'DELETE' });
       setConnectors(list);
-      setStatusMessage(t('已撤销授权并断开连接。'));
+      setStatus({ key: '已撤销授权并断开连接。' });
     } catch (cause) {
       setError(errorMessage(cause));
-      setStatusMessage('');
+      setStatus(null);
     } finally {
       setBusyId(null);
       setBusyAction(null);
@@ -225,14 +227,14 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
     setBusyId(item.id);
     setBusyAction('check');
     setError('');
-    setStatusMessage(t('正在检测 {name} 连接…', { name: t(item.name) }));
+    setStatus({ key: '正在检测 {name} 连接…', name: item.name });
     try {
       await api(`/connectors/${item.id}/check`, connectorView, { method: 'POST' });
       await reload();
-      setStatusMessage(t('{name} 连接正常。', { name: t(item.name) }));
+      setStatus({ key: '{name} 连接正常。', name: item.name });
     } catch (cause) {
       setError(errorMessage(cause));
-      setStatusMessage('');
+      setStatus(null);
       try { await reload(); } catch {}
     } finally {
       setBusyId(null);
@@ -245,15 +247,15 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
     setBusyId(item.id);
     setBusyAction('token');
     setError('');
-    setStatusMessage(t('正在验证令牌…'));
+    setStatus({ key: '正在验证令牌…' });
     try {
       await api(`/connectors/${item.id}/token`, connectorView, { method: 'PUT', body: { token: tokenInput.trim() } });
       setTokenInput('');
       await reload();
-      setStatusMessage(t('{name} 已连接。', { name: item.name }));
+      setStatus({ key: '{name} 已连接。', name: item.name });
     } catch (cause) {
       setError(errorMessage(cause));
-      setStatusMessage('');
+      setStatus(null);
     } finally {
       setBusyId(null);
       setBusyAction(null);
@@ -265,7 +267,7 @@ export function ConnectorsSettings({ beforeConnect }: { beforeConnect: () => Pro
     const isCancelling = busyId === selected.id && busyAction === 'connect' && selected.interactionMode === 'popup';
     return <div className="connectors-detail">
       <div className="connectors-detail-nav">
-        <button type="button" className="button subtle" disabled={!!busyId && !isCancelling} onClick={() => { setSelectedId(null); setError(''); setStatusMessage(''); }}>
+        <button type="button" className="button subtle" disabled={!!busyId && !isCancelling} onClick={() => { setSelectedId(null); setError(''); setStatus(null); }}>
           <ArrowLeft size={16} aria-hidden />
           {t('返回连接器列表')}
         </button>

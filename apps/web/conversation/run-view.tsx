@@ -1,4 +1,4 @@
-import { t, useLocale } from '../i18n/index.ts';
+import { getLocale, t, useLocale } from '../i18n/index.ts';
 import { ArrowDownToLine, ExternalLink, FileText, RotateCcw, Square } from 'lucide-react';
 import { memo, useCallback, createContext, useContext, Fragment, useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -189,7 +189,7 @@ export function RunSummary({ view, refresh }: { view: RunView; refresh: () => vo
     {view.attempts.length > 1 && <details><summary>{t('执行记录（{count} 次）', { count: view.attempts.length })}</summary>
       <ul>{view.attempts.map((attempt) => <li key={attempt.id}>
         {dateText(attempt.createdAt)} · {attempt.reason === 'retry' ? t('自动重试') : attempt.reason === 'correction' ? t('根据新要求调整') : t('首次执行')}
-        {attempt.error && ` · ${attempt.error}`}
+        {attempt.error && ` · ${t(attempt.error)}`}
       </li>)}</ul>
     </details>}
     <Notice error={view.run.status === 'retry_wait' ? '' : view.run.error ?? ''} />
@@ -210,7 +210,7 @@ function PlanReceipt({ name, text }: { name: string; text: string }) {
   const labels = { pending: '等待确认', paused: '已暂停', cancelled: '已取消', active: '已启用', completed: '已完成' };
   return <article className="schedule-card">
     <strong>{plan.title}</strong>
-    <p>{plan.nextRunAt ? new Date(plan.nextRunAt).toLocaleString(undefined, { timeZone: plan.timezone }) : t(labels[plan.status])}</p>
+    <p>{plan.nextRunAt ? new Date(plan.nextRunAt).toLocaleString(getLocale(), { timeZone: plan.timezone }) : t(labels[plan.status])}</p>
     <Link href={'/schedules?plan=' + plan.id}>{t('查看计划')}</Link>
   </article>;
 }

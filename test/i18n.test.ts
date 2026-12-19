@@ -37,18 +37,39 @@ test('language still applies when browser storage is unavailable', () => {
   assert.equal(t('界面语言'), '界面语言');
 });
 
-test('all Chinese UI messages have English translations', () => {
-  const root = new URL('../apps/web/', import.meta.url);
-  for (const path of readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((path) => /\.(ts|tsx)$/.test(path) && !path.startsWith('i18n/locales/'))) {
-    const source = ts.createSourceFile(path, readFileSync(new URL(path, root), 'utf8'), ts.ScriptTarget.Latest, true,
-      path.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
-    function visit(node: ts.Node): void {
-      if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isJsxText(node)) && /\p{Script=Han}/u.test(node.text)) {
-        const key = ts.isJsxText(node) ? node.text.trim() : node.text.trimEnd();
-        assert.ok(Object.hasOwn(english, key), `${path}: missing English translation for ${node.text}`);
+test('server errors preserve filenames and translate field labels and limits', () => {
+  assert.equal(translate('en', '不支持 报表$&.xyz 的文件格式。'), 'Unsupported file format for 报表$&.xyz.');
+  assert.equal(translate('en', '请填写 AWS 区域。'), 'Enter AWS region.');
+  assert.equal(translate('en', '每个工作台最多启用 50 条持续关注。'), 'Each workspace can have up to 50 active watches.');
+  assert.equal(translate('zh-CN', '数据.txt 没有可读取的文字。'), '数据.txt 没有可读取的文字。');
+});
+
+test('English covers the UI, contracts and server errors without stale keys', () => {
+  const used = new Set<string>();
+  for (const directory of ['apps/web', 'packages/contracts', 'apps/server']) {
+    const root = new URL(`../${directory}/`, import.meta.url);
+    for (const path of readdirSync(root, { recursive: true, encoding: 'utf8' })) {
+      if (!/\.tsx?$/.test(path) || path === 'i18n/locales/en.ts') continue;
+      const source = ts.createSourceFile(path, readFileSync(new URL(path, root), 'utf8'), ts.ScriptTarget.Latest, true);
+      function visit(node: ts.Node, inError = false): void {
+        const error = inError || (ts.isNewExpression(node) && node.expression.getText() === 'HttpError')
+          || (ts.isCallExpression(node) && node.expression.getText() === 'required');
+        let key: string | undefined;
+        if (ts.isStringLiteralLike(node) || ts.isJsxText(node)) {
+          key = ts.isJsxText(node) ? node.text.trim() : node.text.trimEnd();
+        } else if (error && ts.isTemplateExpression(node)) {
+          key = node.head.text + node.templateSpans.map((span) => '{detail}' + span.literal.text).join('');
+        }
+        if (key) {
+          used.add(key);
+          if ((directory !== 'apps/server' || error || path === 'errors.ts') && /\p{Script=Han}/u.test(key)) {
+            assert.ok(Object.hasOwn(english, key), `${directory}/${path}: missing translation for ${key}`);
+          }
+        }
+        ts.forEachChild(node, (child) => visit(child, error));
       }
-      ts.forEachChild(node, visit);
+      visit(source);
     }
-    visit(source);
   }
+  assert.deepEqual(Object.keys(english).filter((key) => !used.has(key)), []);
 });
