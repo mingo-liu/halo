@@ -12,6 +12,7 @@ import { publicSourceUrl, searchWithModel } from '../models/model-search.ts';
 import { analyzePdfWithModel } from '../models/model-pdf.ts';
 import type { ModelEndpointConfig } from '../models/endpoint.ts';
 import type { Store, StoredRun } from '../storage/store.ts';
+import { catalogTool } from '../connectors/catalog.ts';
 import { ConnectorManager } from '../connectors/manager.ts';
 import { buildConnectorTools, connectorWriteDigest } from '../connectors/mcp-bridge.ts';
 import { childToolNames, subagentTool } from './subagents.ts';
@@ -33,6 +34,18 @@ const bashStructuredOutput = z.object({
   fullOutputPath: z.string().optional(),
 });
 const preExecutionDiagnosticCodes = new Set(['tool_unavailable', 'invalid_arguments', 'blocked']);
+
+const watchNames = new Set<string>(watchToolNames);
+const memoryNames = new Set<string>(MEMORY_TOOL_NAMES);
+
+export function privateToolRestriction(name: string): string | undefined {
+  if (planTools.includes(name)) return '无权管理计划。';
+  if (watchNames.has(name)) return '无权创建关注草案。';
+  if (memoryNames.has(name)) return '计划任务无权访问或修改长期记忆。';
+  if (name === 'propose_email') return '只有用户发起的主对话可以提交邮件草稿。';
+  if (catalogTool(name)?.mode === 'write') return '只有用户发起的主对话可以执行外部写入操作。';
+  return undefined;
+}
 
 function result(text: string) {
   const type: 'text' = 'text';
@@ -249,9 +262,8 @@ export function haloTools(store: Store, config: Config, connectors = new Connect
         }
         const run = currentRun(api.conversationId);
         if (store.subagentForRun(run.id) && !childToolNames.has(call.name)) return { block: '子代理无权执行此工具。' };
-        if (planTools.includes(call.name) && !isPrivateConversationRun(store, run)) return { block: '无权管理计划。' };
-        if ((watchToolNames as readonly string[]).includes(call.name) && !isPrivateConversationRun(store, run)) return { block: '无权创建关注草案。' };
-        if ((MEMORY_TOOL_NAMES as readonly string[]).includes(call.name) && !isPrivateConversationRun(store, run)) return { block: '计划任务无权访问或修改长期记忆。' };
+        const restriction = privateToolRestriction(call.name);
+        if (restriction && !isPrivateConversationRun(store, run)) return { block: restriction };
         if (!store.reserveTool(run.id, api.taskId)) return { block: '本任务的工具调用预算已用完。' };
         if (store.operationsForRun(run.id).some((entry) => entry.replay === 'unsafe' && entry.status === 'uncertain')) {
           return { block: '先前操作的结果不确定，请核实后手动重新发起任务。' };
@@ -298,11 +310,6 @@ export function haloTools(store: Store, config: Config, connectors = new Connect
         }
         const connectorBinding = connectors.toolBinding(call.name);
         if (connectorBinding) {
-          if (connectorBinding.mode === 'write') {
-            if (run.trigger !== 'manual' || run.scheduleId !== null || store.subagentForRun(run.id)) {
-              return { block: '只有用户发起的主对话可以执行外部写入操作。' };
-            }
-          }
           const revision = connectors.serviceRevision(connectorBinding.serviceId);
           if (revision === null) {
             return {
@@ -335,6 +342,12 @@ export function haloTools(store: Store, config: Config, connectors = new Connect
         const preExecutionFailure = failed && (output.diagnostics?.some((item) => item.code !== undefined && preExecutionDiagnosticCodes.has(item.code)) ?? false);
         const cleanBashExit = failed && bashResult !== null && bashResult.success;
         store.settleOperation(api.taskId, failed, failed && !cleanBashExit && !preExecutionFailure);
+        // Pi rejects unoffered calls without running beforeTool. Keep the same explanation for scheduled runs.
+        if (failed && output.diagnostics?.some((item) => item.code === 'tool_unavailable')) {
+          const restriction = privateToolRestriction(_call.name);
+          const run = store.activeByPiId(api.conversationId);
+          if (restriction && run && !isPrivateConversationRun(store, run)) return { ...output, ...result(restriction) };
+        }
         if (_call.name === 'bash') {
           const shell = shellDetails.safeParse(output.details);
           return { ...output, details: {

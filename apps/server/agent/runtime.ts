@@ -21,14 +21,13 @@ import { createDemoProvider } from '../models/demo.ts';
 import { HttpError, required } from '../errors.ts';
 import { deletePiHistory } from '../storage/pi-history.ts';
 import type { Store, StoredAttempt, StoredInput, StoredRun } from '../storage/store.ts';
-import { approvalKey, approvalSignal, haloTools } from './tools.ts';
+import { approvalKey, approvalSignal, haloTools, privateToolRestriction } from './tools.ts';
 import { ConnectorManager } from '../connectors/manager.ts';
 import { dispatchMail } from '../connectors/google/gmail-send.ts';
 import { hasSideEffect, replayPolicy, transientFailure } from './execution-policy.ts';
 import { SrtExecutionEnv } from './srt-execution-env.ts';
 import { defaultSandboxSettings, SandboxPolicy } from './sandbox-policy.ts';
-import { initializeWorkspace, isPrivateConversationRun, loadWorkspaceContext, MEMORY_TOOL_NAMES, MemoryMutationService, memoryEntries, WorkspaceMemory, workspaceDirectory } from './workspace-memory.ts';
-import { planTools } from './schedule-tools.ts';
+import { initializeWorkspace, isPrivateConversationRun, loadWorkspaceContext, MemoryMutationService, memoryEntries, WorkspaceMemory, workspaceDirectory } from './workspace-memory.ts';
 import { MemoryDistiller } from './memory-distiller.ts';
 
 const context = BACKGROUND_CONTEXT;
@@ -643,9 +642,8 @@ export class AgentRuntime {
     try { entries = memoryEntries(workspace.memory, 'MEMORY.md', workspace.version); }
     catch { workspace.warnings.push('MEMORY.md: duplicate or invalid entry metadata; repair the file before editing.'); }
     const available = this.#registry.snapshot().tools().map(({ tool }) => tool);
-    const restrictedTools = new Set<string>([...planTools, ...MEMORY_TOOL_NAMES, 'propose_email']);
     const tools = child ? available.filter((tool) => childToolNames.has(tool.name)) : { remove: available.filter((tool) =>
-      !privateTask && restrictedTools.has(tool.name)) };
+      !privateTask && privateToolRestriction(tool.name) !== undefined) };
     const taskContext = {
       cwd,
       ...(child ? {

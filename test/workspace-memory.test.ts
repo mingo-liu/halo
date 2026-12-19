@@ -11,6 +11,7 @@ import { setTimeout } from 'node:timers/promises';
 import { test } from 'node:test';
 import { z } from 'zod';
 import { contentHash, initializeWorkspace, loadWorkspaceContext, memoryEntries, MEMORY_TEMPLATE, readWorkspaceFile, SOUL_TEMPLATE, WorkspaceMemory } from '../apps/server/agent/workspace-memory.ts';
+import { CONNECTOR_TOOLS } from '../apps/server/connectors/catalog.ts';
 import { Store } from '../apps/server/storage/store.ts';
 import { readConfig } from '../apps/server/config.ts';
 import { createServer } from '../apps/server/http.ts';
@@ -194,7 +195,10 @@ test('model requests use durable snapshots, memory tools and private context bou
       assert.equal(taskContext.soul, 'SOUL_NEW');
       assert.equal(metadata, undefined);
       assert.doesNotMatch(system, /PRIVATE_NEW|Deploy on/);
-      for (const name of ['remember', 'update_memory', 'forget_memory', 'search_memory', 'read_memory', 'propose_email']) assert.ok(!offered.includes(name));
+      for (const name of ['remember', 'update_memory', 'forget_memory', 'search_memory', 'read_memory', 'propose_email', 'propose_watch']) {
+        assert.ok(!offered.includes(name), name);
+      }
+      for (const spec of CONNECTOR_TOOLS) assert.equal(offered.includes(spec.haloName), spec.mode === 'read', spec.haloName);
     } else if (phase === 'retry') {
       const receipt = taskContext.completedOperations.find((entry) => entry.tool === 'remember');
       assert.ok(receipt);
@@ -207,6 +211,9 @@ test('model requests use durable snapshots, memory tools and private context bou
         assert.match(String(last.content), /Deploy on NAS/);
       }
     } else if (phase === 'candidate') {
+      assert.ok(offered.includes('propose_watch'));
+      assert.ok(offered.includes('propose_email'));
+      for (const spec of CONNECTOR_TOOLS) assert.ok(offered.includes(spec.haloName), spec.haloName);
       assert.equal(taskContext.soul, originalSoul);
       assert.equal(system.split('\n## Task context\n').length, 2);
     }
