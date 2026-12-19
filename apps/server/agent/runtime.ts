@@ -116,6 +116,7 @@ export class AgentRuntime {
   #nextExtractionCheck = 0;
   #nextConsolidationCheck = 0;
   #nextScheduleCheck = 0;
+  #nextApprovalCheck = 0;
   #timer: ReturnType<typeof setInterval> | undefined;
   #cycle: Promise<void> | undefined;
   #mailCycle: Promise<void> | undefined;
@@ -390,7 +391,6 @@ export class AgentRuntime {
 
   async #pump(): Promise<void> {
     await this.#cleanDeletedHistory().catch(this.#report);
-    this.#store.expireApprovals();
     const now = Date.now();
     if (now >= this.#nextScheduleCheck || this.#nextScheduleCheck - now > 1000) {
       this.#nextScheduleCheck = now + 1000;
@@ -398,16 +398,29 @@ export class AgentRuntime {
     }
     await this.#settleSubagents();
     const pending = this.#store.activeRuns();
+    const approvalNow = Date.now();
+    if (pending.length || approvalNow >= this.#nextApprovalCheck || this.#nextApprovalCheck - approvalNow > 1000) {
+      this.#nextApprovalCheck = approvalNow + 1000;
+      if (this.#store.hasExpirableApprovals(approvalNow)) this.#store.expireApprovals(approvalNow);
+    }
+    if (!pending.length) return;
+    const subagentRunIds = this.#store.activeSubagentRunIds();
     const occupiesSlot = (item: StoredRun) => item.submissionId !== null && item.status === 'running';
-    let available = this.#config.concurrency - pending.filter((item) => !this.#store.subagentForRun(item.id) && occupiesSlot(item)).length;
-    let childAvailable = 3 - pending.filter((item) => this.#store.subagentForRun(item.id) && occupiesSlot(item)).length;
+    let available = this.#config.concurrency;
+    let childAvailable = 3;
     for (const item of pending) {
-      const child = this.#store.subagentForRun(item.id);
+      if (!occupiesSlot(item)) continue;
+      if (subagentRunIds.has(item.id)) childAvailable -= 1;
+      else available -= 1;
+    }
+    for (const item of pending) {
+      const child = subagentRunIds.has(item.id);
       if (child && !this.#store.getThread(item.threadId)?.piId && !item.cancelRequested) continue;
       const changed = this.#store.isSuperseding(item);
-      if (!item.cancelRequested && item.status === 'retry_wait' && !changed && (item.nextRetryAt ?? 0) > Date.now()
-        && (item.deadlineAt === null || item.deadlineAt > Date.now())) continue;
-      const expired = item.status !== 'waiting_approval' && item.deadlineAt !== null && item.deadlineAt <= Date.now();
+      const tickNow = Date.now();
+      if (!item.cancelRequested && item.status === 'retry_wait' && !changed && (item.nextRetryAt ?? 0) > tickNow
+        && (item.deadlineAt === null || item.deadlineAt > tickNow)) continue;
+      const expired = item.status !== 'waiting_approval' && item.deadlineAt !== null && item.deadlineAt <= tickNow;
       if (!item.cancelRequested && !expired && !occupiesSlot(item) && (child ? childAvailable : available) <= 0) continue;
       try {
         await this.#reconcile(item);
