@@ -1,7 +1,7 @@
 import { dispatchPush, endpoint, keys, subscription, unsubscribe } from './push.ts';
 import { preview, absoluteTime } from './schedules.ts';
 import { existsSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fastify from 'fastify';
 import type { FastifyInstance } from 'fastify';
@@ -599,7 +599,17 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   });
 
   if (existsSync(join(clientDirectory, 'index.html'))) {
-    await server.register(fastifyStatic, { root: clientDirectory, wildcard: false });
+    await server.register(fastifyStatic, {
+      root: clientDirectory,
+      wildcard: false,
+      setHeaders(reply, path) {
+        if (dirname(path) === join(clientDirectory, 'assets')) {
+          reply.header('cache-control', 'public, max-age=31536000, immutable');
+        } else if (['index.html', 'halo-sw.js'].includes(basename(path))) {
+          reply.header('cache-control', 'no-cache');
+        }
+      },
+    });
     for (const route of ['/', '/runs', '/inbox', '/schedules', '/settings']) {
       if (route === '/') continue;
       server.get(route, async (_request, reply) => reply.sendFile('index.html'));

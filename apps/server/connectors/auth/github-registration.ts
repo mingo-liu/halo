@@ -1,3 +1,4 @@
+import { oauthMaxBytes, readBoundedJson } from '../bounded-json.ts';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { HttpError } from '../../errors.ts';
@@ -70,7 +71,7 @@ export class GitHubRegistration {
         redirect: 'error', signal: AbortSignal.timeout(15_000),
       });
       if (!response.ok) { await response.body?.cancel(); throw new HttpError(502, 'GitHub 授权失败，请重新连接。'); }
-      const parsed = conversion.safeParse(await response.json());
+      const parsed = conversion.safeParse(await readBoundedJson(response, oauthMaxBytes));
       if (!parsed.success) throw new HttpError(502, 'GitHub 授权失败，请重新连接。');
       return { generation: pending.generation, app: registeredGitHubApp.parse({
         clientId: parsed.data.client_id, clientSecret: parsed.data.client_secret, slug: parsed.data.slug,

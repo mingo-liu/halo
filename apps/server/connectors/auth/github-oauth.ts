@@ -1,3 +1,4 @@
+import { oauthMaxBytes, readBoundedJson } from '../bounded-json.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { HttpError } from '../../errors.ts';
@@ -81,7 +82,7 @@ export class GitHubOAuth {
         await response.body?.cancel();
         throw new HttpError(response.status === 401 ? 401 : 502, 'GitHub 授权失败，请重新连接。');
       }
-      const body: unknown = await response.json();
+      const body: unknown = await readBoundedJson(response, oauthMaxBytes);
       // GitHub can return OAuth errors in a successful HTTP response.
       if (invalidGrant.safeParse(body).success) {
         throw new HttpError(401, 'GitHub 授权失败，请重新连接。');

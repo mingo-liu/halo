@@ -1,3 +1,4 @@
+import { oauthMaxBytes, readBoundedJson } from '../bounded-json.ts';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { HttpError } from '../../errors.ts';
@@ -115,7 +116,7 @@ export class FigmaOAuth {
       if (!response.ok) {
         let errorCode: string | undefined;
         try {
-          const parsedError = z.object({ error: z.string().optional(), err: z.string().optional() }).safeParse(await response.json());
+          const parsedError = z.object({ error: z.string().optional(), err: z.string().optional() }).safeParse(await readBoundedJson(response, oauthMaxBytes));
           if (parsedError.success) errorCode = parsedError.data.error ?? parsedError.data.err;
         } catch {
           await response.body?.cancel();
@@ -126,7 +127,7 @@ export class FigmaOAuth {
         }
         throw new HttpError(502, 'Figma 授权失败，请重新连接。');
       }
-      const parsed = tokenResponse.safeParse(await response.json());
+      const parsed = tokenResponse.safeParse(await readBoundedJson(response, oauthMaxBytes));
       if (!parsed.success) throw new HttpError(502, 'Figma 返回了无法识别的授权数据。');
       return parsed.data;
     } catch (error) {

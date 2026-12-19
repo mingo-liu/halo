@@ -66,6 +66,8 @@ Stop the services with `docker compose stop` and start them again with `docker c
 
 **Halo currently has no web login authentication.** Configure access control at the reverse proxy before exposing it publicly; HTTPS alone does not restrict who can connect. The application can read and write files and run commands, so grant access only to trusted users.
 
+The bundled Caddyfile includes commented examples for basic_auth and forward_auth. Configure one before remote use.
+
 For Docker deployment, backups, and recovery, see the [deployment and backup guide](DEPLOYMENT.md).
 
 ## Getting started
@@ -155,6 +157,8 @@ Keys, OAuth credentials, and provider configuration are encrypted with `connecto
 ## Third-party connections
 
 Authorize services under **Settings → Connections**. When using a different domain, hostname, or port, set `HALO_ORIGIN` to the actual browser-facing address. Use HTTPS for remote deployments.
+
+Halo limits connector API JSON responses to 5 MiB and OAuth responses to 256 KiB, with up to 64 levels of nesting. If a response exceeds these limits, try a smaller range or a more specific query.
 
 ### GitHub
 

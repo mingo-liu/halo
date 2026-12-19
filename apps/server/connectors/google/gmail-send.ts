@@ -1,3 +1,4 @@
+import { readBoundedJson } from '../bounded-json.ts';
 import { z } from 'zod';
 import { mailAddress } from '../../../../packages/contracts/mail.ts';
 import type { MailDrafts, MailSender, StoredMail } from '../../storage/mail-drafts.ts';
@@ -65,7 +66,7 @@ export async function dispatchMail(drafts: MailDrafts, auth: MailAuthProvider) {
       body: JSON.stringify({ raw }), redirect: 'error', signal: AbortSignal.timeout(15_000),
     });
     if (response.ok) {
-      result = { state: 'submitted', ...receipt.parse(await response.json()) };
+      result = { state: 'submitted', ...receipt.parse(await readBoundedJson(response)) };
     } else {
       const refused = [400, 401, 403, 404, 413, 429].includes(response.status);
       await response.body?.cancel();

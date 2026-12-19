@@ -1,5 +1,19 @@
 {$HALO_DOMAIN} {
-  reverse_proxy halo:8788 {
-    flush_interval -1
-  }
+	# Halo has no login. Configure one of these examples before public access.
+	# Replace the placeholder with the output of caddy hash-password.
+	# basic_auth {
+	#   halo HASH_PLACEHOLDER
+	# }
+	# forward_auth auth:9091 {
+	#   uri /verify
+	# }
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		Permissions-Policy "camera=(), geolocation=(), microphone=(self)"
+	}
+
+	reverse_proxy halo:8788 {
+		flush_interval -1
+	}
 }

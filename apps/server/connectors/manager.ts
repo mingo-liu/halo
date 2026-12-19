@@ -1,3 +1,4 @@
+import { oauthMaxBytes, readBoundedJson } from './bounded-json.ts';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { connectorAuthorizeRequest, connectorTokenInput, connectorView } from '../../../packages/contracts/connectors.ts';
@@ -811,7 +812,7 @@ export class ConnectorManager {
         signal: AbortSignal.timeout(15_000),
       });
       const alreadyRevoked = response.status === 400
-        && z.object({ error: z.literal('invalid_token') }).safeParse(await response.json()).success;
+        && z.object({ error: z.literal('invalid_token') }).safeParse(await readBoundedJson(response, oauthMaxBytes)).success;
       if (response.status !== 400) await response.body?.cancel();
       if (!response.ok && !alreadyRevoked) throw new Error('Revocation failed');
       this.#store.connectors.deleteAccount('google');
