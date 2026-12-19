@@ -1,3 +1,4 @@
+import { oauthMaxBytes, readBoundedJson } from '../bounded-json.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { HttpError } from '../../errors.ts';
@@ -136,7 +137,7 @@ export class FeishuOAuth {
       });
       let value: unknown;
       try {
-        value = await response.json();
+        value = await readBoundedJson(response, oauthMaxBytes);
       } catch {
         if (response.status === 401) throw new HttpError(401, '飞书授权已失效，请重新连接。');
         if (response.status === 429) throw new HttpError(429, '飞书请求过于频繁，请稍后重试。');

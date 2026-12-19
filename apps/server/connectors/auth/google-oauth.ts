@@ -1,3 +1,4 @@
+import { oauthMaxBytes, readBoundedJson } from '../bounded-json.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import type { GoogleService } from '../../../../packages/contracts/google.ts';
@@ -106,7 +107,7 @@ export class GoogleOAuth {
         body: new URLSearchParams({ client_id: this.config.clientId, client_secret: this.config.clientSecret, ...parameters }),
         redirect: 'error', signal: AbortSignal.timeout(15_000),
       });
-      const value: unknown = await response.json();
+      const value: unknown = await readBoundedJson(response, oauthMaxBytes);
       if (!response.ok) {
         const error = z.object({ error: z.string() }).safeParse(value);
         if (error.success && error.data.error === 'invalid_grant') throw new HttpError(401, 'Google 授权已失效，请重新连接。');

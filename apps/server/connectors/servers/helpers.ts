@@ -1,3 +1,4 @@
+import { readBoundedJson } from '../bounded-json.ts';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { HttpError } from '../../errors.ts';
@@ -18,7 +19,7 @@ export async function githubApiRequest<T>(path: string, token: string, schema: z
       if (response.status === 404) throw new HttpError(404, 'GitHub 仓库不存在，或当前令牌没有读取权限。');
       throw new HttpError(502, 'GitHub 暂时无法完成请求。');
     }
-    const value: unknown = await response.json();
+    const value: unknown = await readBoundedJson(response);
     const parsed = schema.safeParse(value);
     if (!parsed.success) throw new HttpError(502, 'GitHub 返回了无法识别的数据。');
     return parsed.data;
@@ -81,7 +82,7 @@ export async function googleApiRequest<T>(
       await response.body?.cancel();
       throw googleErrorForStatus(response.status);
     }
-    const parsed = schema.safeParse(await response.json());
+    const parsed = schema.safeParse(await readBoundedJson(response));
     if (!parsed.success) throw new HttpError(502, 'Google 返回了无法识别的数据。');
     return parsed.data;
   } catch (error) {
@@ -224,7 +225,7 @@ export async function slackApiRequest<T>(
       if (response.status === 429) throw new HttpError(429, 'Slack 请求过于频繁，请稍后重试。');
       throw new HttpError(502, 'Slack 暂时无法完成请求。');
     }
-    const value: unknown = await response.json();
+    const value: unknown = await readBoundedJson(response);
     const envelope = slackApiEnvelope.safeParse(value);
     if (!envelope.success) throw new HttpError(502, 'Slack 返回了无法识别的数据。');
     if (!envelope.data.ok) throw mapSlackApiError(envelope.data.error);
@@ -270,7 +271,7 @@ export async function figmaApiRequest<T>(
       if (response.status === 400) throw new HttpError(400, 'Figma 请求参数无效，请检查文件或节点信息。');
       throw new HttpError(502, 'Figma 暂时无法完成请求。');
     }
-    const parsed = schema.safeParse(await response.json());
+    const parsed = schema.safeParse(await readBoundedJson(response));
     if (!parsed.success) throw new HttpError(502, 'Figma 返回了无法识别的数据。');
     return parsed.data;
   } catch (error) {
@@ -309,7 +310,7 @@ export async function feishuApiRequest<T>(
     });
     let value: unknown;
     try {
-      value = await response.json();
+      value = await readBoundedJson(response);
     } catch {
       if (response.status === 401) throw new HttpError(401, '飞书授权已失效，请重新连接。');
       if (response.status === 403) throw new HttpError(403, '飞书拒绝访问，请检查应用权限或授权范围。');

@@ -1,3 +1,4 @@
+import { oauthMaxBytes, readBoundedJson } from '../bounded-json.ts';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { HttpError } from '../../errors.ts';
@@ -223,7 +224,7 @@ export class SlackOAuth {
         if (response.status === 429) throw new HttpError(429, 'Slack 请求过于频繁，请稍后重试。');
         throw new HttpError(502, 'Slack 授权失败，请重新连接。');
       }
-      const value: unknown = await response.json();
+      const value: unknown = await readBoundedJson(response, oauthMaxBytes);
       const err = slackErrorEnvelope.safeParse(value);
       if (err.success) throwOAuthError(err.data.error);
       return value;
