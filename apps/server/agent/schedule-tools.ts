@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { scheduleInput } from '../../../packages/contracts/index.ts';
 import type { ScheduleInput } from '../../../packages/contracts/index.ts';
 import type { Store, StoredRun } from '../storage/store.ts';
-import { absoluteTime, localAt, preview } from '../schedules.ts';
+import { absoluteTime, localAt, preview, relativeAmount } from '../schedules.ts';
 import { HttpError, required } from '../errors.ts';
 import { isPrivateConversationRun } from './workspace-memory.ts';
 
@@ -14,7 +14,7 @@ const format =
 export function timing(value: string, zone: string, base: number): Pick<ScheduleInput, 'period' | 'time'> {
   const offset = /^\+(\d+)(m|h)$/.exec(value);
   if (offset) {
-    const at = base + Number(offset[1]) * (offset[2] === 'h' ? 3600000 : 60000);
+    const at = base + relativeAmount(offset[1]!, offset[2]!) * (offset[2] === 'h' ? 3600000 : 60000);
     return { period: { kind: 'once', at }, time: localAt(at, zone).toPlainTime().toString({ smallestUnit: 'minute' }) };
   }
   const match = /^(.+) (\d\d:\d\d)$/.exec(value);
@@ -23,13 +23,13 @@ export function timing(value: string, zone: string, base: number): Pick<Schedule
     time = match[2]!;
   if (rule === 'daily') return { time, period: { kind: 'daily' } };
   if (/^weekly [1-7](,[1-7])*$/.test(rule))
-    return { time, period: { kind: 'weekdays', days: rule.slice(7).split(',').map(Number) } };
+    return { time, period: { kind: 'weekdays', days: [...new Set(rule.slice(7).split(',').map(Number))] } };
   if (/^monthly (last|\d{1,2})$/.test(rule))
     return { time, period: { kind: 'monthly', day: rule.endsWith('last') ? 'last' : Number(rule.slice(8)) } };
   const date = /^\+\d+d$/.test(rule)
     ? localAt(base, zone)
         .toPlainDate()
-        .add({ days: Number(rule.slice(1, -1)) })
+        .add({ days: relativeAmount(rule.slice(1, -1), 'd') })
         .toString()
     : z.iso.date().parse(rule);
   return { time, period: { kind: 'once', at: absoluteTime(date, time, zone) } };

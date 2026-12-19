@@ -92,6 +92,8 @@ Halo can delegate independent work to subagents. Foreground subagent results con
 
 Ask in chat to “remind me to call John in 30 minutes” or “summarize my email every weekday at 9 am”. **Reminders and schedules** also supports editing, pausing, cancelling, previewing upcoming dates and viewing dispatch history. New plans automatically use the browser’s time zone. Existing plans retain their original schedule. Weekdays include holidays. Missing monthly dates and nonexistent local times are skipped. A repeated local time runs once.
 
+Relative schedule times and watch deadlines accept positive whole units up to 365 days. Retrying a task keeps the original message time as the starting point. Use an explicit date for longer intervals.
+
 Reminders go directly to the inbox without model calls at delivery. Snoozing a notification leaves its recurring plan unchanged. Agent tasks use a model and may incur charges. Activate recurring agent plans proposed in chat on the schedules page. Try **Run now** to check source permissions. Cancelling a plan stops future dispatches only.
 
 Keep Halo running. After downtime, one-time reminders arrive late. One-time agent tasks over 24 hours late are reported as missed. Recurring schedules catch up at most once within the last 24 hours. To receive generic inbox alerts while the page is closed, enable **Settings → General → Device notifications** on each trusted device with Web Push support over HTTPS or localhost. Push requires outbound access to the browser's push service. The inbox remains available if delivery fails. Push subscriptions and signing keys are stored in the database, so protect backups.
