@@ -1,6 +1,6 @@
 import { configureModel } from './fixtures/model-settings.ts';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer as createModelServer } from 'node:http';
@@ -50,6 +50,7 @@ test('Figma OAuth binds state cookie, uses granular scopes, encrypts credentials
   const directory = await mkdtemp(join(tmpdir(), 'halo-figma-oauth-'));
   let store = new Store(join(directory, 'app.sqlite'));
   let connectors = new ConnectorManager(store, directory, { figma: oauth, origin });
+  const other = connectors.beginAuthorize('figma', origin);
   const authorization = connectors.beginAuthorize('figma', origin);
   assert.equal(authorization.kind, 'redirect');
   const url = new URL(authorization.url);
@@ -60,6 +61,11 @@ test('Figma OAuth binds state cookie, uses granular scopes, encrypts credentials
   assert.equal(url.searchParams.get('client_id'), oauth.clientId);
   assert.equal(url.searchParams.get('redirect_uri'), oauth.callbackUrl);
   assert.equal(url.searchParams.get('response_type'), 'code');
+  assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
+  const challenge = url.searchParams.get('code_challenge');
+  assert.ok(challenge);
+  assert.equal(url.searchParams.has('code_verifier'), false);
+  assert.notEqual(new URL(other.url).searchParams.get('code_challenge'), challenge);
   assert.equal(url.searchParams.get('scope'), figmaScopes.join(' '));
   assert.match(authorization.cookie, /^halo_figma_oauth=.*; Path=\/; HttpOnly; SameSite=Lax; Max-Age=600$/);
   assert.doesNotMatch(authorization.url, secrets);
@@ -73,6 +79,12 @@ test('Figma OAuth binds state cookie, uses granular scopes, encrypts credentials
       const form = new URLSearchParams(String(options?.body));
       assert.equal(form.get('client_id'), oauth.clientId);
       assert.equal(form.get('client_secret'), oauth.clientSecret);
+      const verifier = form.get('code_verifier');
+      assert.ok(verifier);
+      assert.match(verifier, /^[A-Za-z0-9_-]{43}$/);
+      assert.equal(authorization.url.includes(verifier), false);
+      assert.equal(authorization.cookie.includes(verifier), false);
+      assert.equal(createHash('sha256').update(verifier).digest('base64url'), challenge);
       assert.equal(form.get('code'), 'figma-auth-code');
       assert.equal(form.get('redirect_uri'), oauth.callbackUrl);
       assert.equal(form.get('grant_type'), 'authorization_code');
@@ -176,6 +188,7 @@ test('Figma refresh deduplicates concurrent readers, keeps existing refresh toke
       const form = new URLSearchParams(String(options?.body));
       if (form.get('grant_type') === 'refresh_token') {
         refreshes += 1;
+        assert.equal(form.has('code_verifier'), false);
         assert.equal(form.get('refresh_token'), token.refresh_token);
         return failRefresh ? Response.json({ error: 'invalid_grant' }, { status: 400 }) : refreshResponse;
       }
