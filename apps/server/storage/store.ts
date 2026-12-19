@@ -873,19 +873,28 @@ export class Store {
   activeRuns() {
     return this.#all(runRow, `SELECT * FROM runs WHERE status IN ${active} ORDER BY createdAt`);
   }
-  #createRun(draft: RunDraft, now: number): StoredRun {
+  findIdempotentRun(draft: Pick<RunDraft, 'threadId' | 'prompt' | 'requestKey' | 'trigger' | 'retryOf' | 'scheduleId'> & {
+    fileDigests?: readonly { name: string; digest: string }[] | (() => readonly { name: string; digest: string }[]);
+  }): { run: StoredRun; input: StoredInput } | undefined {
     const previousInput = this.getInput(draft.requestKey);
-    if (previousInput) {
-      const existing = required(this.getRun(previousInput.runId));
-      const initial = previousInput.requestKey === existing.requestKey;
-      if (previousInput.prompt !== draft.prompt || (draft.threadId && existing.threadId !== draft.threadId)
-        || (initial ? existing.trigger !== draft.trigger || existing.retryOf !== (draft.retryOf ?? null)
-          || existing.scheduleId !== (draft.scheduleId ?? null) : draft.trigger !== 'manual' || draft.retryOf !== undefined || draft.scheduleId !== undefined)
-        || JSON.stringify(this.fileDigestsForInput(previousInput.id)) !== JSON.stringify((draft.files ?? []).map(({ name, digest }) => ({ name, digest })))) {
-        throw new HttpError(409, '此提交标识已用于另一项任务。');
-      }
-      return existing;
+    if (!previousInput) return undefined;
+    const existing = required(this.getRun(previousInput.runId));
+    const initial = previousInput.requestKey === existing.requestKey;
+    const digests = typeof draft.fileDigests === 'function' ? draft.fileDigests() : (draft.fileDigests ?? []);
+    if (previousInput.prompt !== draft.prompt || (draft.threadId && existing.threadId !== draft.threadId)
+      || (initial ? existing.trigger !== draft.trigger || existing.retryOf !== (draft.retryOf ?? null)
+        || existing.scheduleId !== (draft.scheduleId ?? null) : draft.trigger !== 'manual' || draft.retryOf !== undefined || draft.scheduleId !== undefined)
+      || JSON.stringify(this.fileDigestsForInput(previousInput.id)) !== JSON.stringify(digests)) {
+      throw new HttpError(409, '此提交标识已用于另一项任务。');
     }
+    return { run: existing, input: previousInput };
+  }
+  #createRun(draft: RunDraft, now: number): StoredRun {
+    const existing = this.findIdempotentRun({
+      ...draft,
+      fileDigests: (draft.files ?? []).map(({ name, digest }) => ({ name, digest })),
+    });
+    if (existing) return existing.run;
     const threadId = draft.threadId ?? this.createThread([...draft.prompt].slice(0, 42).join(''), now).id;
     required(this.getThread(threadId));
     const ongoing = this.#one(runRow, `SELECT * FROM runs WHERE threadId = ? AND status IN ${active}`, threadId);

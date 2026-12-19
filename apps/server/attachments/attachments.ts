@@ -40,6 +40,13 @@ function documentText(data: Buffer, extension: 'pdf' | 'docx'): Promise<z.infer<
   });
 }
 
+export function uploadFileDigests(files: readonly UploadFile[]): { name: string; digest: string }[] {
+  return files.map((file) => ({
+    name: file.name,
+    digest: createHash('sha256').update(Buffer.from(file.data, 'base64')).digest('hex'),
+  }));
+}
+
 export async function parseFiles(files: UploadFile[]): Promise<ParsedFile[]> {
   const decoded = files.map((file) => ({ ...file, bytes: Buffer.from(file.data, 'base64') }));
   if (decoded.some(({ bytes }) => bytes.length === 0 || bytes.length > MAX_FILE_BYTES)) throw new HttpError(413, '单个文件不能超过 5 MB，且不能为空。');

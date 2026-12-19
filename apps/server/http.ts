@@ -9,14 +9,14 @@ import fastifyStatic from '@fastify/static';
 import { z } from 'zod';
 import type { ConversationView, ConversationWatch } from '@earendil-works/pi-durable';
 import {
-  accessRequest, executionModeUpdate, id, isTerminal, MAX_FILES, permissions, preferences, prompt, run, scheduleInput, threadUpdate, title, uploadFile,
+  accessRequest, executionModeUpdate, fileExtension, id, imageExtensions, isTerminal, MAX_FILES, permissions, preferences, prompt, run, scheduleInput, threadUpdate, title, uploadFile,
 } from '../../packages/contracts/index.ts';
 import type { Config } from './config.ts';
 import { acquireDataLock } from './storage/data-lock.ts';
 import { HttpError, required } from './errors.ts';
 import { AgentRuntime } from './agent/runtime.ts';
 import { Store } from './storage/store.ts';
-import { parseFiles } from './attachments/attachments.ts';
+import { parseFiles, uploadFileDigests } from './attachments/attachments.ts';
 import { registerModelRoutes } from './models/routes.ts';
 import { registerConnectorRoutes } from './connectors/routes.ts';
 import { ConnectorManager } from './connectors/manager.ts';
@@ -44,7 +44,8 @@ const historyQuery = z.object({ before: z.coerce.number().int().positive().optio
 const scheduleParams = z.object({ scheduleId: id });
 const empty = { ok: true };
 
-export async function createServer(config: Config, options: { logger?: boolean; onFatal?: (server: FastifyInstance) => void } = {}) {
+export async function createServer(config: Config, options: { logger?: boolean; onFatal?: (server: FastifyInstance) => void; parseFiles?: typeof parseFiles } = {}) {
+  const parseUploadFiles = options.parseFiles ?? parseFiles;
   mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
   const release = acquireDataLock(config.dataDir);
   const server = fastify({ logger: options.logger ?? false, bodyLimit: 128_000, requestTimeout: 30_000 });
@@ -327,12 +328,27 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     required(store.getThread(threadId));
     if (store.isSubagentThread(threadId)) throw new HttpError(409, '子代理使用任务快照，请在原会话中发送消息。');
     const input = manualInput.parse(request.body);
-    const files = await parseFiles(input.files);
-    const afterEntry = await runtime.lastEntry(threadId);
+    const existing = store.findIdempotentRun({
+      threadId,
+      prompt: input.prompt,
+      requestKey: input.key,
+      trigger: 'manual',
+      fileDigests: () => uploadFileDigests(input.files),
+    });
+    if (existing) {
+      runtime.notifyRun(existing.run.id);
+      void runtime.tick();
+      return reply.code(202).send({ ...run.parse(existing.run), message: runtime.inputMessage(existing.input) });
+    }
     const active = store.activeRuns().find((run) => run.threadId === threadId);
     const selection = active ? runtime.modelService.selectionForRun(active).chat : runtime.modelService.defaults().chat;
     if (!selection) throw new HttpError(409, '请先在设置的“模型与提供商”中连接服务并选择默认模型。');
-    if (!runtime.modelService.model(selection).input.includes('image') && files.some((file) => file.mediaType.startsWith('image/'))) throw new HttpError(415, '当前模型不支持图片，请配置支持图片的模型后重试。');
+    const selectedModel = runtime.modelService.model(selection);
+    if (!selectedModel.input.includes('image') && input.files.some((file) => imageExtensions.includes(fileExtension(file.name)))) {
+      throw new HttpError(415, '当前模型不支持图片，请配置支持图片的模型后重试。');
+    }
+    const files = await parseUploadFiles(input.files);
+    const afterEntry = await runtime.lastEntry(threadId);
     const item = store.createRun({ threadId, prompt: input.prompt, timezone: input.timezone, requestKey: input.key, trigger: 'manual', files, afterEntry });
     runtime.notifyRun(item.id);
     void runtime.tick();

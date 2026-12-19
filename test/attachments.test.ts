@@ -156,3 +156,66 @@ test('attachments reach the model, remain readable after reopen and retry, and a
   assert.equal((await server.inject({ method: 'DELETE', url: `/api/threads/${created.id}`, headers })).statusCode, 200);
   assert.equal((await server.inject({ url: `/api/attachments/${image.id}` })).statusCode, 404);
 });
+
+test('POST /api/threads/:id/runs checks idempotency and default model before parsing attachments', { timeout: 20_000 }, async (t) => {
+  const fixture = createModelServer(async (request, response) => {
+    for await (const _chunk of request) { /* drain */ }
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.write(`data: ${JSON.stringify({ id: 'precheck-test', object: 'chat.completion.chunk', created: 1, model: 'precheck-model', choices: [{ index: 0, delta: { role: 'assistant', content: '完成。' }, finish_reason: 'stop' }] })}\n\n`);
+    response.end('data: [DONE]\n\n');
+  });
+  fixture.listen(0, '127.0.0.1');
+  await once(fixture, 'listening');
+  const address = fixture.address();
+  assert.ok(address && typeof address === 'object');
+  const directory = await mkdtemp(join(tmpdir(), 'halo-upload-precheck-'));
+  const config = readConfig({ HALO_DATA_DIR: join(directory, 'data'), HALO_WORKSPACE_DIR: join(directory, 'workspace') });
+  let parseCalls = 0;
+  const server = await createServer(config, {
+    parseFiles: async (files) => {
+      parseCalls += 1;
+      return parseFiles(files);
+    },
+  });
+  t.after(async () => {
+    await server.close();
+    fixture.close();
+    fixture.closeAllConnections();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const created = thread.parse((await server.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: '前置检查' } })).json());
+  const other = thread.parse((await server.inject({ method: 'POST', url: '/api/threads', headers, payload: { title: '其他会话' } })).json());
+  const url = `/api/threads/${created.id}/runs`;
+  const pdf = await fixtureFile('sample.pdf');
+
+  // Missing default model must reject with 409 before invoking attachment parsing.
+  const noModel = await server.inject({
+    method: 'POST',
+    url,
+    headers,
+    payload: { key: randomUUID(), prompt: '无默认模型', files: [textFile('bad.docx', 'not a Word document')] },
+  });
+  assert.equal(noModel.statusCode, 409, noModel.body);
+  assert.equal(parseCalls, 0);
+
+  // Configure default model and submit a normal attachment run.
+  await configureModel(server, { model: 'precheck-model', api: 'chat-completions', apiKey: 'fixture-key', baseUrl: `http://127.0.0.1:${address.port}/v1` });
+  const payload = { key: randomUUID(), prompt: '解析 PDF', files: [pdf] };
+  const submitted = await server.inject({ method: 'POST', url, headers, payload });
+  assert.equal(submitted.statusCode, 202, submitted.body);
+  assert.equal(parseCalls, 1);
+  const first = run.parse(submitted.json());
+
+  // Duplicate requestKey with identical payload returns the existing run without re-parsing.
+  const duplicate = await server.inject({ method: 'POST', url, headers, payload });
+  assert.equal(duplicate.statusCode, 202, duplicate.body);
+  assert.equal(run.parse(duplicate.json()).id, first.id);
+  assert.equal(parseCalls, 1);
+
+  // Conflicting duplicate requestKey (different file, prompt, or thread) rejects with 409 without re-parsing.
+  assert.equal((await server.inject({ method: 'POST', url, headers, payload: { ...payload, files: [textFile('other.txt', 'different')] } })).statusCode, 409);
+  assert.equal((await server.inject({ method: 'POST', url, headers, payload: { ...payload, prompt: '不同提示词' } })).statusCode, 409);
+  assert.equal((await server.inject({ method: 'POST', url: `/api/threads/${other.id}/runs`, headers, payload })).statusCode, 409);
+  assert.equal(parseCalls, 1);
+});
