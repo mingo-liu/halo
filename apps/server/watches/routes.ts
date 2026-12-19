@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import {
   calendarId,
@@ -17,6 +17,13 @@ import type { ConnectorManager } from '../connectors/manager.ts';
 import { required } from '../errors.ts';
 import type { Store } from '../storage/store.ts';
 import type { WatchWorker } from './worker.ts';
+
+function disconnectSignal(reply: FastifyReply): AbortSignal {
+  const controller = new AbortController();
+  reply.raw.once('close', () => controller.abort());
+  if (reply.raw.destroyed) controller.abort();
+  return controller.signal;
+}
 
 const routeId = z.object({ id });
 const empty = { ok: true };
@@ -56,14 +63,14 @@ export function registerWatchRoutes(server: FastifyInstance, current: () => Watc
     return store.watches.listViews(connectors.watchConnectorSnapshots(demo));
   });
 
-  server.get('/api/watches/candidates/gmail', async (request) => {
+  server.get('/api/watches/candidates/gmail', async (request, reply) => {
     const { connectors, demo } = current();
     const { query } = gmailCandidatesQuery.parse(request.query);
-    const result = await connectors.listGmailWatchCandidates({ query, demo });
+    const result = await connectors.listGmailWatchCandidates({ query, demo, signal: disconnectSignal(reply) });
     return gmailWatchCandidatesResponse.parse(result);
   });
 
-  server.get('/api/watches/candidates/calendar', async (request) => {
+  server.get('/api/watches/candidates/calendar', async (request, reply) => {
     const { connectors, demo } = current();
     const query = calendarCandidatesQuery.parse(request.query);
     const timezone = query.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -71,6 +78,7 @@ export function registerWatchRoutes(server: FastifyInstance, current: () => Watc
       calendarId: query.calendarId,
       timezone,
       daysAhead: query.daysAhead,
+      signal: disconnectSignal(reply),
       demo,
     });
     return calendarWatchCandidatesResponse.parse(result);

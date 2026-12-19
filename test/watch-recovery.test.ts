@@ -452,3 +452,36 @@ test('WatchWorker catches snapshot/callback/commit errors without unhandled reje
     store.close();
   }
 });
+
+test('demo skips claims, stale checks and maintenance release only their own leases', async (t) => {
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  const now = Date.now();
+  const rev = randomUUID();
+  const watch = store.watches.create(ghInput, { now });
+  store.watches.enable(watch.id, watch.version, rev, ghSnapshot(rev), now);
+  const options = {
+    store, clock: () => now, connectorSnapshot: () => ghSnapshot(rev),
+    reader: { async observe({ signal }: { signal: AbortSignal }): Promise<never> {
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    } },
+  };
+  const demo = new WatchWorker({ ...options, demo: true });
+  assert.equal(await demo.tick(), 0);
+  await demo.close();
+  const stale = new WatchWorker({ ...options, connectorSnapshot: () => ghSnapshot(randomUUID()) });
+  assert.equal(await stale.tick(), 1);
+  await stale.drain();
+  assert.equal(store.watches.getState(watch.id)?.leaseId, null);
+  await stale.close();
+  const worker = new WatchWorker(options);
+  assert.equal(await worker.tick(), 1);
+  await worker.pauseAndDrain();
+  assert.equal(store.watches.getState(watch.id)?.leaseId, null);
+  await worker.close();
+  const claim = { now, leaseMs: 100, busySlots: new Set<string>(), maxClaims: 1 };
+  const first = store.watches.claimDue(claim)[0]!;
+  const second = store.watches.claimDue({ ...claim, now: now + 101 })[0]!;
+  assert.equal(store.watches.releaseLease(first), false);
+  assert.equal(store.watches.getState(watch.id)?.leaseId, second.leaseId);
+});

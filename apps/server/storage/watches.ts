@@ -732,6 +732,12 @@ export class Watches {
     });
   }
 
+  releaseLease(claimed: ClaimedWatch): boolean {
+    const result = this.#db.prepare('UPDATE watch_state SET leaseId = NULL, leaseUntil = NULL WHERE watchId = ? AND leaseId = ?')
+      .run(claimed.watch.id, claimed.leaseId);
+    return result.changes === 1;
+  }
+
   commitCheck(input: WatchCommitInput): { committed: boolean; stale: boolean; event: WatchEvent | null } {
     return this.#tx(() => {
       const current = this.get(input.claimed.watch.id);
