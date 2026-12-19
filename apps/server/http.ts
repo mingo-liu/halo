@@ -4,7 +4,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fastify from 'fastify';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import fastifyStatic from '@fastify/static';
 import { z } from 'zod';
 import type { ConversationView, ConversationWatch } from '@earendil-works/pi-durable';
@@ -148,6 +148,14 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     void reply.code(500).send({ error: '服务暂时无法完成请求。' });
   });
 
+  function verifyRequestOrigin(request: FastifyRequest) {
+    const expectedOrigin = config.origin ?? `${request.protocol}://${request.host}`;
+    const origin = request.headers.origin;
+    if (request.headers['x-halo-request'] !== '1' || (origin !== undefined && origin !== expectedOrigin)) {
+      throw new HttpError(403, '请求来源无效。');
+    }
+  }
+
   server.addHook('onRequest', async (request, reply) => {
     reply.header('x-content-type-options', 'nosniff');
     reply.header('referrer-policy', 'no-referrer');
@@ -158,11 +166,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     if (maintenance) throw new HttpError(503, '正在导出或重置工作台，请稍后重试。');
     if ([githubCallbackPath, githubRegistrationPath, githubInstalledPath, googleCallbackPath, figmaCallbackPath, slackCallbackPath, feishuCallbackPath].includes(path)) mutations.add(request.id);
     if (request.method !== 'GET' && request.method !== 'HEAD') {
-      const expectedOrigin = config.origin ?? `${request.protocol}://${request.host}`;
-      const origin = request.headers.origin;
-      if (request.headers['x-halo-request'] !== '1' || (origin !== undefined && origin !== expectedOrigin)) {
-        throw new HttpError(403, '请求来源无效。');
-      }
+      verifyRequestOrigin(request);
       if (path !== '/api/data/reset') mutations.add(request.id);
     }
   });
@@ -577,6 +581,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   registerDataRoutes(server, {
     dataDir: config.dataDir,
     current: () => ({ store, runtime, connectors, watchWorker }),
+    verifyRequestOrigin,
     beginMaintenance,
     endMaintenance,
     setResetting: (value) => { resetting = value; },
