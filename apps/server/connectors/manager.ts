@@ -52,6 +52,7 @@ const reviewerState = z.object({
 const googleServicesAvailable = ['gmail', 'calendar', 'gmailSend', 'drive', 'docs', 'sheets'] satisfies GoogleService[];
 const gmailServices: GmailPermission[] = ['gmail', 'gmailSend'];
 type GoogleMcpService = 'gmail' | 'calendar' | 'drive' | 'docs' | 'sheets';
+type GoogleAccessToken = { accessToken: string; scopes: string[] };
 const isGmailPermission = (name: GoogleService): name is GmailPermission => name === 'gmail' || name === 'gmailSend';
 const reviewLifetime = 30 * 24 * 60 * 60;
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
@@ -98,7 +99,7 @@ export class ConnectorManager {
   #googleProtectUntil = 0;
   #googleRevoking = false;
   #githubRefresh: { encryptedCredential: string; promise: Promise<string> } | undefined;
-  #googleRefresh: { encryptedCredential: string; promise: Promise<string> } | undefined;
+  #googleRefresh: { encryptedCredential: string; promise: Promise<GoogleAccessToken> } | undefined;
   #figmaRefresh: { encryptedCredential: string; promise: Promise<string> } | undefined;
   #slackRefresh: { encryptedCredential: string; promise: Promise<string> } | undefined;
   #feishuRefresh: { encryptedCredential: string; promise: Promise<string> } | undefined;
@@ -1021,7 +1022,6 @@ export class ConnectorManager {
   }
 
   async #withGitHubToken<T>(action: (token: string) => Promise<T>, purpose: 'tool' | 'check'): Promise<T> {
-    const initialAccount = required(this.#store.connectors.getAccount('github'), '请先在设置中连接 GitHub。');
     const initialService = required(this.#store.connectors.getService('github'), '请先在设置中连接 GitHub。');
     const revision = initialService.revision;
     const updateStatus = (message: string) => {
@@ -1032,10 +1032,8 @@ export class ConnectorManager {
     };
     let tokenReady = false;
     try {
-      const encryptedCredential = await this.#currentGitHubCredential(initialAccount.encryptedCredential);
+      const token = await this.#currentGitHubToken();
       if (this.serviceRevision('github') !== revision) throw new HttpError(409, 'GitHub 连接已更改，请重试。');
-      const decrypted = this.#credentials.decrypt(encryptedCredential);
-      const token = decrypted.startsWith('{') ? refreshableCredential.parse(JSON.parse(decrypted)).accessToken : decrypted;
       tokenReady = true;
       const result = await action(token);
       if (this.serviceRevision('github') !== revision) throw new HttpError(409, 'GitHub 连接已更改，请重试。');
@@ -1047,19 +1045,20 @@ export class ConnectorManager {
     }
   }
 
-  async #currentGitHubCredential(encryptedCredential: string): Promise<string> {
-    const decrypted = this.#credentials.decrypt(encryptedCredential);
-    if (!decrypted.startsWith('{')) return encryptedCredential;
+  async #currentGitHubToken(): Promise<string> {
+    const saved = required(this.#store.connectors.getAccount('github'), '请先在设置中连接 GitHub。');
+    const decrypted = this.#credentials.decrypt(saved.encryptedCredential);
+    if (!decrypted.startsWith('{')) return decrypted;
     const credential = refreshableCredential.parse(JSON.parse(decrypted));
-    if (credential.expiresAt > Date.now() + 60_000) return encryptedCredential;
-    if (this.#githubRefresh?.encryptedCredential === encryptedCredential) return this.#githubRefresh.promise;
-    const promise = this.#refreshGitHubCredential(encryptedCredential, credential);
-    this.#githubRefresh = { encryptedCredential, promise };
+    if (credential.expiresAt > Date.now() + 60_000) return credential.accessToken;
+    if (this.#githubRefresh?.encryptedCredential === saved.encryptedCredential) return this.#githubRefresh.promise;
+    const promise = this.#refreshGitHubToken(saved.encryptedCredential, credential);
+    this.#githubRefresh = { encryptedCredential: saved.encryptedCredential, promise };
     try { return await promise; }
     finally { if (this.#githubRefresh?.promise === promise) this.#githubRefresh = undefined; }
   }
 
-  async #refreshGitHubCredential(encryptedCredential: string, credential: z.infer<typeof refreshableCredential>): Promise<string> {
+  async #refreshGitHubToken(encryptedCredential: string, credential: z.infer<typeof refreshableCredential>): Promise<string> {
     if (!this.#githubOAuth || credential.refreshExpiresAt <= Date.now()) {
       throw new HttpError(401, 'GitHub 授权已过期，请重新连接。');
     }
@@ -1068,7 +1067,7 @@ export class ConnectorManager {
     if (saved?.encryptedCredential !== encryptedCredential) throw new HttpError(409, 'GitHub 连接已更改，请重试。');
     const encrypted = this.#credentials.encrypt(typeof next === 'string' ? next : JSON.stringify(next));
     this.#store.connectors.saveAccount({ ...saved, encryptedCredential: encrypted, updatedAt: Date.now() });
-    return encrypted;
+    return typeof next === 'string' ? next : next.accessToken;
   }
 
   async #withGoogleToken<T>(service: GoogleMcpService, action: (token: string) => Promise<T>, purpose: 'tool' | 'check'): Promise<T> {
@@ -1082,11 +1081,9 @@ export class ConnectorManager {
     };
     let tokenReady = false;
     try {
-      const token = await this.#currentGoogleToken();
+      const { accessToken: token, scopes } = await this.#currentGoogleToken();
       if (this.serviceRevision(service) !== revision) throw new HttpError(409, 'Google 连接已更改，请重试。');
-      const saved = required(this.#store.connectors.getAccount('google'));
-      const credential = googleCredential.parse(JSON.parse(this.#credentials.decrypt(saved.encryptedCredential)));
-      if (!googleScopes[service].every((scope) => credential.scopes.includes(scope))) {
+      if (!googleScopes[service].every((scope) => scopes.includes(scope))) {
         throw new HttpError(403, 'Google 未授予所需权限，请重新连接并允许所选服务。');
       }
       tokenReady = true;
@@ -1100,13 +1097,15 @@ export class ConnectorManager {
     }
   }
 
-  async #currentGoogleToken(): Promise<string> {
+  async #currentGoogleToken(): Promise<GoogleAccessToken> {
     const saved = required(this.#store.connectors.getAccount('google'), '请先在设置中连接 Google 服务。');
     const credential = googleCredential.parse(JSON.parse(this.#credentials.decrypt(saved.encryptedCredential)));
     if (!this.googleOAuth || credential.clientId !== this.googleOAuth.config.clientId) {
       throw new HttpError(401, 'Google 授权配置已更改，请重新连接。');
     }
-    if (credential.expiresAt > Date.now() + 60_000) return credential.accessToken;
+    if (credential.expiresAt > Date.now() + 60_000) {
+      return { accessToken: credential.accessToken, scopes: credential.scopes };
+    }
     if (this.#googleRefresh?.encryptedCredential === saved.encryptedCredential) return this.#googleRefresh.promise;
     const promise = this.#refreshGoogleToken(saved.encryptedCredential, credential);
     this.#googleRefresh = { encryptedCredential: saved.encryptedCredential, promise };
@@ -1114,7 +1113,7 @@ export class ConnectorManager {
     finally { if (this.#googleRefresh?.promise === promise) this.#googleRefresh = undefined; }
   }
 
-  async #refreshGoogleToken(encryptedCredential: string, credential: z.infer<typeof googleCredential>): Promise<string> {
+  async #refreshGoogleToken(encryptedCredential: string, credential: z.infer<typeof googleCredential>): Promise<GoogleAccessToken> {
     if (!this.googleOAuth || (credential.refreshExpiresAt !== null && credential.refreshExpiresAt <= Date.now())) {
       throw new HttpError(401, 'Google 授权已失效，请重新连接。');
     }
@@ -1138,7 +1137,7 @@ export class ConnectorManager {
       encryptedCredential: this.#credentials.encrypt(JSON.stringify(next)),
       updatedAt: Date.now(),
     });
-    return next.accessToken;
+    return { accessToken: next.accessToken, scopes: next.scopes };
   }
 
   async #withFeishuToken<T>(action: (token: string) => Promise<T>, purpose: 'tool' | 'check'): Promise<T> {
@@ -1248,14 +1247,12 @@ export class ConnectorManager {
   }
 
   async mailToken(expected: MailSender): Promise<string> {
-    const token = await this.#currentGoogleToken();
+    const { accessToken: token, scopes } = await this.#currentGoogleToken();
     const current = this.mailSender();
     if (!expected.grant || current.grant !== expected.grant || current.account !== expected.account || current.from !== expected.from) {
       throw new HttpError(409, 'Gmail 发信账号或授权已更改，请重新准备草稿。');
     }
-    const saved = required(this.#store.connectors.getAccount('google'));
-    const credential = googleCredential.parse(JSON.parse(this.#credentials.decrypt(saved.encryptedCredential)));
-    if (!googleScopes.gmailSend.every((scope) => credential.scopes.includes(scope))) {
+    if (!googleScopes.gmailSend.every((scope) => scopes.includes(scope))) {
       throw new HttpError(403, '请重新授权 Gmail 发信。');
     }
     return token;
@@ -1305,21 +1302,17 @@ export class ConnectorManager {
     let token: string;
     try {
       if (serviceId === 'github') {
-        const account = required(this.#store.connectors.getAccount('github'), '请先在设置中连接 GitHub。');
-        const encryptedCredential = await this.#currentGitHubCredential(account.encryptedCredential);
-        const decrypted = this.#credentials.decrypt(encryptedCredential);
-        token = decrypted.startsWith('{') ? refreshableCredential.parse(JSON.parse(decrypted)).accessToken : decrypted;
+        token = await this.#currentGitHubToken();
       } else {
-        token = await this.#currentGoogleToken();
-        const saved = required(this.#store.connectors.getAccount('google'), '请先在设置中连接 Google 服务。');
-        const credential = googleCredential.parse(JSON.parse(this.#credentials.decrypt(saved.encryptedCredential)));
-        if (!googleScopes[serviceId].every((scope) => credential.scopes.includes(scope))) {
+        const googleToken = await this.#currentGoogleToken();
+        if (!googleScopes[serviceId].every((scope) => googleToken.scopes.includes(scope))) {
           throw new WatchSourceError({
             kind: 'auth_invalid',
             code: 'missing_scope',
             message: 'Google 未授予所需权限，请重新连接并允许所选服务。',
           });
         }
+        token = googleToken.accessToken;
       }
     } catch (error) {
       if (error instanceof WatchSourceError) throw error;

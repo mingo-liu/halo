@@ -8,12 +8,18 @@ const sealed = z.object({ iv: z.string(), tag: z.string(), data: z.string() });
 
 export class ConnectorCredentials {
   readonly #path: string;
+  #cachedKey: Buffer | undefined;
+
   constructor(dataDir: string) { this.#path = join(dataDir, 'connector.key'); }
 
   #key(create: boolean): Buffer {
+    if (this.#cachedKey) return this.#cachedKey;
     if (create && !existsSync(this.#path)) {
       try {
-        writeFileSync(this.#path, randomBytes(32), { flag: 'wx', mode: 0o600 });
+        const generated = randomBytes(32);
+        writeFileSync(this.#path, generated, { flag: 'wx', mode: 0o600 });
+        this.#cachedKey = generated;
+        return generated;
       } catch (error) {
         if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) {
           throw new HttpError(503, '无法读取连接密钥，请恢复 connector.key 或重新连接服务。');
@@ -22,7 +28,10 @@ export class ConnectorCredentials {
     }
     try {
       const key = readFileSync(this.#path);
-      if (key.length === 32) return key;
+      if (key.length === 32) {
+        this.#cachedKey = key;
+        return key;
+      }
     } catch {}
     throw new HttpError(503, '无法读取连接密钥，请恢复 connector.key 或重新连接服务。');
   }

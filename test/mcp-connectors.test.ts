@@ -275,9 +275,17 @@ test('missing or rotated connector.key does not crash startup and allows Google 
     assert.equal(decrypted.refreshToken, 'new-refresh');
     assert.equal(decrypted.sendCapable, true);
 
-    // 3. Corrupting connector.key again: disconnectProvider('google') still deletes the local account cleanly.
+    // 3. Corrupting connector.key again and restarting: disconnectProvider('google') still deletes the local account cleanly.
     await writeFile(join(directory, 'connector.key'), Buffer.alloc(32, 7));
-    await manager.disconnectProvider('google');
+    const restarted = new ConnectorManager(store, directory, {
+      google: {
+        clientId: 'google-client',
+        clientSecret: 'google-secret',
+        callbackUrl: 'http://127.0.0.1:8788/api/connectors/google/callback',
+      },
+    });
+    t.after(() => restarted.close());
+    await restarted.disconnectProvider('google');
     assert.equal(store.connectors.getAccount('google'), undefined);
   } finally {
     globalThis.fetch = origFetch;
