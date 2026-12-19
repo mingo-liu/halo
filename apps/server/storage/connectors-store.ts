@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { permissionGroupId, permissionMode } from '../../../packages/contracts/permissions.ts';
 import type { PermissionMode } from '../../../packages/contracts/permissions.ts';
 import type { MailDrafts } from './mail-drafts.ts';
-import type { Watches } from './watches.ts';
+import { watchProviderId, watchServiceId } from '../../../packages/contracts/watches.ts';
+import type { WatchConnectorSnapshot, Watches } from './watches.ts';
 
 const accountRow = z.object({
   providerId: z.string().min(1),
@@ -313,6 +314,26 @@ export class ConnectorStore {
 
   deleteApp(providerId: string): void {
     this.#db.prepare('DELETE FROM connector_apps WHERE providerId = ?').run(providerId);
+  }
+
+  watchSnapshots(demo: boolean, googleConfigured: boolean) {
+    const rows = this.#all(z.object({
+      serviceId: watchServiceId, providerId: watchProviderId, mode: permissionMode.nullable(),
+      subject: accountRow.shape.subject.nullable(), label: accountRow.shape.label.nullable(),
+      revision: serviceRow.shape.revision.nullable(),
+    }), `WITH targets(serviceId, providerId) AS (VALUES ('gmail','google'), ('calendar','google'), ('github','github'))
+      SELECT t.*, p.mode, a.subject, a.label, s.revision FROM targets t
+      LEFT JOIN permission_policies p ON p.groupId = t.serviceId
+      LEFT JOIN connector_accounts a ON a.providerId = t.providerId AND a.accountKey = 'default'
+      LEFT JOIN connector_services s ON s.serviceId = t.serviceId AND s.providerId = t.providerId AND s.accountKey = a.accountKey`);
+    return new Map(rows.map(({ serviceId, providerId, mode, subject, label, revision }) => {
+      const snapshot: WatchConnectorSnapshot = {
+        demo, permissionMode: mode ?? DEFAULT_PERMISSION_POLICIES[serviceId] ?? 'ask',
+        binding: (providerId === 'github' || googleConfigured) && subject && label && revision
+          ? { providerId, accountKey: 'default', subject, accountLabel: label, serviceRevision: revision } : null,
+      };
+      return [serviceId, snapshot] as const;
+    }));
   }
 
   getPermissions(): Record<string, PermissionMode> {

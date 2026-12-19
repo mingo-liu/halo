@@ -41,6 +41,7 @@ export function SettingsDialog({ value, requests, loaded, loadError, initialSect
   const workspaceSettings = useRef<WorkspaceSettingsHandle>(null);
   const saving = useRef(false);
   const [section, setSection] = useState(initialSection);
+  const [visited, setVisited] = useState(() => new Set([initialSection]));
   const [expandedFile, setExpandedFile] = useState<WorkspaceFileName | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -60,6 +61,7 @@ export function SettingsDialog({ value, requests, loaded, loadError, initialSect
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty, busy]);
   function showSection(next: SettingsSection) {
+    setVisited((previous) => previous.has(next) ? previous : new Set(previous).add(next));
     setExpandedFile(null); setSection(next); content.current?.scrollTo(0, 0);
   }
   async function saveChanges() {
@@ -108,7 +110,7 @@ export function SettingsDialog({ value, requests, loaded, loadError, initialSect
             <div id="settings-general" hidden={section !== 'general'}>
               <LanguageSettings />
               <AppearanceSettings />
-              <NotificationSettings />
+              {visited.has('general') && <NotificationSettings />}
               <section className="settings-section" aria-labelledby="preferences-heading"><h3 id="preferences-heading">{t('回答偏好')}</h3>
                 <form ref={preferenceForm} key={JSON.stringify(value)} aria-labelledby="preferences-heading" onChange={() => setPreferencesDirty(true)} onSubmit={(event) => event.preventDefault()}>
                   <div className="settings-card">
@@ -123,12 +125,12 @@ export function SettingsDialog({ value, requests, loaded, loadError, initialSect
                 </form>
               </section>
             </div>
-            <div id="settings-connectors" hidden={section !== 'connectors'}><ConnectorsSettings beforeConnect={saveChanges} /></div>
+            <div id="settings-connectors" hidden={section !== 'connectors'}>{visited.has('connectors') && <ConnectorsSettings beforeConnect={saveChanges} />}</div>
             <div id="settings-models" hidden={section !== 'models'}>{section === 'models' && <ModelSettings />}</div>
-            <div id="settings-workspace" hidden={section !== 'workspace'}><WorkspaceSettings ref={workspaceSettings} onUnsavedChange={onUnsavedChange} expandedFile={expandedFile} onExpandedChange={(name) => { setExpandedFile(name); content.current?.scrollTo(0, 0); }} /></div>
-            <div id="settings-permissions" hidden={section !== 'permissions'}><PermissionSettings ref={permissionSettings} requests={requests} refresh={refresh} onUnsavedChange={setPermissionsDirty} /></div>
+            <div id="settings-workspace" hidden={section !== 'workspace'}>{visited.has('workspace') && <WorkspaceSettings ref={workspaceSettings} onUnsavedChange={onUnsavedChange} expandedFile={expandedFile} onExpandedChange={(name) => { setExpandedFile(name); content.current?.scrollTo(0, 0); }} />}</div>
+            <div id="settings-permissions" hidden={section !== 'permissions'}>{visited.has('permissions') && <PermissionSettings ref={permissionSettings} requests={requests} refresh={refresh} onUnsavedChange={setPermissionsDirty} />}</div>
             <div id="settings-execution-security" hidden={section !== 'execution-security'}>{section === 'execution-security' && <ExecutionSecuritySettings />}</div>
-            <div id="settings-data" hidden={section !== 'data'}><DataSettings refresh={refresh} /></div>
+            <div id="settings-data" hidden={section !== 'data'}>{visited.has('data') && <DataSettings refresh={refresh} />}</div>
           </>}
         </div>
       </div>

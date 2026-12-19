@@ -6,6 +6,7 @@ export type VisibilityTarget = {
 
 export type PollingOptions = {
   intervalMs: number;
+  immediate?: boolean;
   poll: () => Promise<void>;
   target?: VisibilityTarget;
 };
@@ -15,7 +16,7 @@ export type PollingOptions = {
  * when a previous background poll is still in flight, and triggers an immediate
  * poll when the page returns to the visible state.
  */
-export function startVisibilityPolling({ intervalMs, poll, target = document }: PollingOptions): () => void {
+export function startVisibilityPolling({ intervalMs, poll, target = document, immediate = true }: PollingOptions): () => void {
   let timer: ReturnType<typeof setInterval> | undefined;
   let inFlight = false;
   let stopped = false;
@@ -42,10 +43,10 @@ export function startVisibilityPolling({ intervalMs, poll, target = document }: 
     });
   };
 
-  const startTimer = () => {
+  const startTimer = (pollNow: boolean) => {
     stopTimer();
     if (stopped || target.visibilityState === 'hidden') return;
-    trigger();
+    if (pollNow) trigger();
     timer = setInterval(() => {
       if (target.visibilityState === 'hidden') {
         stopTimer();
@@ -59,11 +60,11 @@ export function startVisibilityPolling({ intervalMs, poll, target = document }: 
     if (target.visibilityState === 'hidden') {
       stopTimer();
     } else {
-      startTimer();
+      startTimer(true);
     }
   };
 
-  startTimer();
+  startTimer(immediate);
   target.addEventListener('visibilitychange', onVisibilityChange);
   return () => {
     stopped = true;

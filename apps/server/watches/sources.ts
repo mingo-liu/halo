@@ -10,6 +10,7 @@ import type {
   WatchInput,
   WatchServiceId,
 } from '../../../packages/contracts/watches.ts';
+import { mapGmailMetadata } from '../connectors/google/gmail-metadata.ts';
 import { allDayEndInstant } from '../storage/watches.ts';
 import type { WatchObservation } from './evaluate.ts';
 
@@ -517,8 +518,7 @@ export async function fetchGmailWatchCandidates(
     messages: z.object({ id: z.string(), threadId: z.string() }).array().default([]),
   }).parse(JSON.parse(listBody.text));
 
-  const items: GmailWatchCandidate[] = [];
-  for (const entry of listed.messages) {
+  const items = await mapGmailMetadata(listed.messages.slice(0, maxResults), signal, async (entry, signal) => {
     const fields = 'id,threadId,internalDate,payload/headers';
     const metaQuery = new URLSearchParams({ format: 'metadata', fields });
     metaQuery.append('metadataHeaders', 'Subject');
@@ -527,27 +527,30 @@ export async function fetchGmailWatchCandidates(
     const msgUrl = `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(entry.id)}?${metaQuery}`;
     const msgRes = await watchFetch(msgUrl, { headers: { authorization: `Bearer ${token}` } }, signal, 15_000);
     const msgBody = await readBoundedText(msgRes, 256_000);
-    if (msgBody.exceeded || !msgRes.ok) continue;
+    if (msgRes.status === 401 || msgRes.status === 429) {
+      throw classifyGoogleError(msgRes.status, msgRes.headers, msgBody.text, now);
+    }
+    if (msgBody.exceeded || !msgRes.ok) return undefined;
     const parsed = z.object({
       id: z.string(),
       threadId: z.string().optional(),
       internalDate: z.string().optional(),
       payload: z.object({ headers: gmailHeader.array().optional() }).optional(),
     }).safeParse(JSON.parse(msgBody.text));
-    if (!parsed.success) continue;
+    if (!parsed.success) return undefined;
     const headers = parsed.data.payload?.headers ?? [];
     const get = (name: string) => headers.find((h) => h.name.toLowerCase() === name)?.value.slice(0, 500) ?? '';
     const sentAt = parsed.data.internalDate && /^\d+$/.test(parsed.data.internalDate) ? Number(parsed.data.internalDate) : null;
-    items.push(gmailWatchCandidate.parse({
+    return gmailWatchCandidate.parse({
       threadId: parsed.data.threadId ?? entry.threadId,
       sentMessageId: parsed.data.id,
       subject: get('subject') || '(无主题)',
       to: get('to'),
       date: get('date'),
       sentAt: sentAt !== null && Number.isSafeInteger(sentAt) ? sentAt : null,
-    }));
-  }
-  return items;
+    });
+  });
+  return items.filter((item) => item !== undefined);
 }
 
 export async function fetchCalendarWatchCandidates(

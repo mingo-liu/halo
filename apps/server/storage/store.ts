@@ -326,6 +326,18 @@ const migrations: readonly ((db: DatabaseSync) => void)[] = [
   },
   installWatches,
   migrateIntegrity,
+  (db) => {
+    // Some legacy databases contain only a subset of the original tables.
+    const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name));
+    for (const [table, columns] of [
+      ['runs', 'threadId'], ['runs', 'createdAt'], ['attachments', 'inputId'],
+      ['access_requests', 'runId'], ['access_requests', 'status, expiresAt'],
+      ['artifacts', 'runId, createdAt'], ['deliveries', 'retryAt'], ['inbox', 'time'],
+      ['tool_budget', 'runId'], ['run_inputs', 'entryId'], ['run_attempts', 'lastEntry'],
+    ] as const) {
+      if (tables.has(table)) db.exec(`CREATE INDEX IF NOT EXISTS ${table}_${columns.replaceAll(', ', '_')} ON ${table}(${columns})`);
+    }
+  },
 ];
 
 export class Store {
@@ -735,8 +747,12 @@ export class Store {
   subagentsForRun(runId: string) { return this.#all(subagentRow, 'SELECT * FROM subagents WHERE parentRunId = ? ORDER BY createdAt', runId); }
   allSubagents() { return this.#all(subagentRow, 'SELECT * FROM subagents ORDER BY createdAt'); }
   subagentsForThread(threadId: string) { return this.#all(subagentRow, 'SELECT * FROM subagents WHERE parentThreadId = ? ORDER BY createdAt', threadId); }
-  subagentSummary(item: StoredSubagent) {
-    return subagent.parse({ ...item, status: required(this.getRun(item.childRunId)).status, delivered: item.deliveredEntry !== null });
+  childRunViews(runId: string) {
+    return this.#all(subagentRow.extend({ status: run.shape.status }),
+      'SELECT s.*, r.status FROM subagents s JOIN runs r ON r.id = s.childRunId WHERE s.parentRunId = ? ORDER BY s.createdAt', runId);
+  }
+  subagentSummary(item: StoredSubagent, status = required(this.getRun(item.childRunId)).status) {
+    return subagent.parse({ ...item, status, delivered: item.deliveredEntry !== null });
   }
   createSubagent(parent: StoredRun, ownerTaskId: number, input: { title: string; task: string; mode: 'foreground' | 'background' }) {
     return this.#transaction(() => {
@@ -756,7 +772,7 @@ export class Store {
       this.#db.prepare(`INSERT INTO subagents (id, parentRunId, parentThreadId, childRunId, childThreadId, ownerTaskId,
         parentAttemptId, parentRevision, title, mode, attachmentIds, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(randomUUID(), parent.id, parent.threadId, childRun.id, childThread.id, ownerTaskId, attempt.id, current.revision,
-          input.title, input.mode, JSON.stringify(this.filesForRun(parent.id).map((file) => file.id)), Date.now());
+          input.title, input.mode, JSON.stringify(this.fileIdsForRun(parent.id)), Date.now());
       if (input.mode === 'background') this.#recordToolReceipt(ownerTaskId, JSON.stringify({ taskId: childRun.id, mode: input.mode, title: input.title, message: '后台任务已安排。用户可以继续聊天，结果完成后会由 Halo 交付。' }));
       return required(this.subagentForTask(ownerTaskId));
     });
@@ -797,6 +813,24 @@ export class Store {
       ) ORDER BY createdAt DESC, rowid DESC`);
   }
   getRun(id: string) { return this.#one(runRow, 'SELECT * FROM runs WHERE id = ?', id); }
+  fileIdsForRun(runId: string) {
+    return this.#all(attachment.pick({ id: true }), 'SELECT id FROM attachments WHERE runId = ? ORDER BY rowid', runId).map((file) => file.id);
+  }
+  fileDigestsForInput(inputId: number) {
+    return this.#all(fileRow.pick({ name: true, digest: true }), 'SELECT name, digest FROM attachments WHERE inputId = ? ORDER BY rowid', inputId);
+  }
+  attachmentsForInputs(ids: number[]) {
+    const files = new Map<number, z.infer<typeof attachment>[]>();
+    if (!ids.length) return files;
+    const rows = this.#all(attachment.extend({ inputId: z.number() }), `SELECT inputId, id, name, mediaType, size
+      FROM attachments WHERE inputId IN (SELECT value FROM json_each(?)) ORDER BY rowid`, JSON.stringify(ids));
+    for (const { inputId, ...file } of rows) {
+      const group = files.get(inputId) ?? [];
+      group.push(file);
+      files.set(inputId, group);
+    }
+    return files;
+  }
   filesForRun(runId: string) {
     return this.#all(fileRow, 'SELECT a.*, r.threadId FROM attachments a JOIN runs r ON r.id = a.runId WHERE a.runId = ? ORDER BY a.rowid', runId);
   }
@@ -808,8 +842,11 @@ export class Store {
   }
   getInput(key: string) { return this.#one(inputRow, 'SELECT * FROM run_inputs WHERE requestKey = ?', key); }
   inputsForRun(runId: string) { return this.#all(inputRow, 'SELECT * FROM run_inputs WHERE runId = ? ORDER BY id', runId); }
-  inputsForThread(threadId: string) {
-    return this.#all(inputRow, 'SELECT i.* FROM run_inputs i JOIN runs r ON r.id = i.runId WHERE r.threadId = ? ORDER BY i.id', threadId);
+  historyInputs(threadId: string, entryIds: number[], min: number, before?: number) {
+    return this.#all(inputRow, `SELECT i.* FROM run_inputs i JOIN runs r ON r.id = i.runId
+      WHERE r.threadId = ? AND (i.entryId IN (SELECT value FROM json_each(?))
+        OR (i.entryId IS NULL AND i.afterEntry >= ? AND i.afterEntry < ?)) ORDER BY i.id`,
+      threadId, JSON.stringify(entryIds), min, before ?? Number.MAX_SAFE_INTEGER);
   }
   setInputEntry(id: number, entryId: number) {
     this.#db.prepare('UPDATE run_inputs SET entryId = ? WHERE id = ? AND entryId IS NULL').run(entryId, id);
@@ -832,7 +869,7 @@ export class Store {
       if (previousInput.prompt !== draft.prompt || (draft.threadId && existing.threadId !== draft.threadId)
         || (initial ? existing.trigger !== draft.trigger || existing.retryOf !== (draft.retryOf ?? null)
           || existing.scheduleId !== (draft.scheduleId ?? null) : draft.trigger !== 'manual' || draft.retryOf !== undefined || draft.scheduleId !== undefined)
-        || JSON.stringify(this.filesForInput(previousInput.id).map(({ name, digest }) => ({ name, digest }))) !== JSON.stringify((draft.files ?? []).map(({ name, digest }) => ({ name, digest })))) {
+        || JSON.stringify(this.fileDigestsForInput(previousInput.id)) !== JSON.stringify((draft.files ?? []).map(({ name, digest }) => ({ name, digest })))) {
         throw new HttpError(409, '此提交标识已用于另一项任务。');
       }
       return existing;
@@ -880,8 +917,10 @@ export class Store {
     return this.#transaction(() => this.#createRun(draft, now));
   }
   attemptsForRun(runId: string) { return this.#all(attemptRow, 'SELECT * FROM run_attempts WHERE runId = ? ORDER BY id', runId); }
-  attemptsForThread(threadId: string) {
-    return this.#all(attemptRow, 'SELECT a.* FROM run_attempts a JOIN runs r ON r.id = a.runId WHERE r.threadId = ? ORDER BY a.id', threadId);
+  historyAttempts(threadId: string, min: number, max: number) {
+    return this.#all(attemptRow.extend({ runStatus: run.shape.status, runRevision: run.shape.revision }),
+      `SELECT a.*, r.status AS runStatus, r.revision AS runRevision FROM run_attempts a JOIN runs r ON r.id = a.runId
+       WHERE r.threadId = ? AND a.afterEntry < ? AND (a.lastEntry IS NULL OR a.lastEntry >= ?) ORDER BY a.id`, threadId, max, min);
   }
   currentAttempt(runId: string) { return this.#one(attemptRow, 'SELECT a.* FROM run_attempts a JOIN runs r ON r.attemptId = a.id WHERE r.id = ?', runId); }
   isSuperseding(item: StoredRun): boolean {

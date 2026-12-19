@@ -38,7 +38,8 @@ function TaskTimeline({ view }: { view: RunView }) {
 export function Tasks({ runs, selected, refresh, showApprovals, mail }: {
   runs: Run[]; selected?: string; refresh: () => void; showApprovals: () => void; mail: ReactNode[];
 }) {
-  const { view, connection, error } = useRunView(selected);
+  const item = runs.find((entry) => entry.id === selected);
+  const { view, connection, error } = useRunView(selected, item?.revision, item && isTerminal(item.status));
   return <div className="page">
     <PageTitle title={t('任务')} description={t('查看后台执行、结果与遇到的问题。')} action={<Link className="button primary" href="/?new=1"><Plus size={16} aria-hidden />{t('新建任务')}</Link>} />
     <Notice error={error} />

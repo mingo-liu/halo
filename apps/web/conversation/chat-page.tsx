@@ -62,41 +62,32 @@ export function Chat({ selected, runs, refresh, showApprovals, mail, incomingDra
   const conversation = useRef<HTMLDivElement>(null);
   const composerLayer = useRef<HTMLDivElement>(null);
   const followBottom = useRef(true);
-  const current = localRun && (!latest || (localRun.id === latest.id ? localRun.revision >= latest.revision : localRun.createdAt >= latest.createdAt)) ? localRun : latest;
-  const { view, connection, error: viewError } = useRunView(current?.id, current?.revision);
+  const current = localRun && (!latest || (localRun.id === latest.id ? localRun.revision > latest.revision : localRun.createdAt >= latest.createdAt)) ? localRun : latest;
+  const { view, connection, error: viewError } = useRunView(current?.id, current?.revision, current && isTerminal(current.status));
   const busy = view?.run && view.run.revision >= (current?.revision ?? 0) ? activeStatus(view.run) : Boolean(current && activeStatus(current));
   const adjusting = busy && Boolean((sending && selected) || view?.adjusting || (current && view && current.revision > view.run.revision));
   const partial = adjusting ? '' : view?.partial ?? '';
   const waiting = busy && !['waiting_approval', 'retry_wait'].includes(view?.run.status ?? current?.status ?? '');
-
-  useEffect(() => {
-    if (!selected) return;
-    const abort = new AbortController();
-    void api(`/threads/${selected.id}/messages`, history, { signal: abort.signal }).then((incoming) => {
-      setHistoryLoaded(true);
-      setState((previous) => ({ items: mergeTimeline(previous.items, incoming.items), cursor: previous.cursor ?? incoming.cursor }));
-    }).catch((cause: unknown) => { if (!abort.signal.aborted) setError(errorMessage(cause)); });
-    return () => abort.abort();
-  }, [selected?.id, view?.run.status]);
 
   const syncKey = threadSyncKey(selected, runs);
 
   useEffect(() => {
     if (!selected) return;
     const abort = new AbortController();
-    void Promise.all([
-      api(`/threads/${selected.id}/subagents`, subagent.array(), { signal: abort.signal }),
-      api(`/threads/${selected.id}/messages`, history, { signal: abort.signal }),
-    ]).then(([children, incoming]) => {
+    const fail = (cause: unknown) => { if (!abort.signal.aborted) setError(errorMessage(cause)); };
+    void api(`/threads/${selected.id}/subagents`, subagent.array(), { signal: abort.signal }).then((children) => {
       if (abort.signal.aborted) return;
       const newlyDelivered = children.filter((item) => item.delivered && !delivered.current.has(item.childRunId));
       if (initialized.current && newlyDelivered.length) setBackgroundNotice(newlyDelivered.map((item) => item.title));
       for (const child of children) if (child.delivered) delivered.current.add(child.childRunId);
       initialized.current = true;
       setChildren(children);
+    }).catch(fail);
+    void api(`/threads/${selected.id}/messages`, history, { signal: abort.signal }).then((incoming) => {
+      if (abort.signal.aborted) return;
       setHistoryLoaded(true);
       setState((previous) => ({ items: mergeTimeline(previous.items, incoming.items), cursor: previous.cursor ?? incoming.cursor }));
-    }).catch((cause: unknown) => { if (!abort.signal.aborted) setError(errorMessage(cause)); });
+    }).catch(fail);
     return () => abort.abort();
   }, [selected?.id, syncKey]);
 

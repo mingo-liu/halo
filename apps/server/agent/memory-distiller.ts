@@ -560,12 +560,12 @@ export class MemoryDistiller {
     return frozen;
   }
 
-  shouldConsolidate(now = Date.now()): boolean {
+  shouldConsolidate(now = Date.now(), snapshot?: ReturnType<typeof readMemoryFileState>): boolean {
     if (this.#stopping || this.#paused || this.#running) return false;
     const settings = this.#store.memory.getSettings();
     if (!settings.autoDistillEnabled) return false;
     if (this.#store.memory.uncertainFilePaths().size > 0) return false;
-    const hot = readMemoryFileState(this.#mutation.directory, 'MEMORY.md');
+    const hot = snapshot ?? readMemoryFileState(this.#mutation.directory, 'MEMORY.md');
     if (!hot.exists) return false;
     const state = this.#store.memory.getConsolidationState();
     const bytes = Buffer.byteLength(hot.content);
@@ -576,22 +576,11 @@ export class MemoryDistiller {
     return now - state.lastConsolidatedAt >= sevenDaysMs && state.autoWritesSinceConsolidation >= 20;
   }
 
-  coldPromotionSuggestions(): ConsolidationResult['promotionSuggestions'] {
+  coldPromotionSuggestions(files: ReturnType<MemoryMutationService['syncIndex']>['parsedFiles']): ConsolidationResult['promotionSuggestions'] {
     const candidates = this.#store.memory.coldPromotionCandidates(3, 5);
     const suggestions: ConsolidationResult['promotionSuggestions'] = [];
-    const fileCache = new Map<string, ReturnType<typeof memoryEntries>>();
     for (const meta of candidates) {
-      let entries = fileCache.get(meta.filePath);
-      if (!entries) {
-        try {
-          const state = readMemoryFileState(this.#mutation.directory, meta.filePath);
-          entries = state.exists ? memoryEntries(state.content, meta.filePath, state.hash) : [];
-        } catch {
-          entries = [];
-        }
-        fileCache.set(meta.filePath, entries);
-      }
-      const entry = entries.find((item) => item.id === meta.entryId);
+      const entry = files.get(meta.filePath)?.entries.find((item) => item.id === meta.entryId);
       if (entry) {
         suggestions.push({
           entryId: meta.entryId,
@@ -606,17 +595,15 @@ export class MemoryDistiller {
 
   consolidate(options: { force?: boolean; now?: number } = {}): ConsolidationResult {
     const now = options.now ?? Date.now();
-    this.#mutation.syncIndex();
-    const promotionSuggestions = this.coldPromotionSuggestions();
-    if (!options.force && !this.shouldConsolidate(now)) {
+    const scan = this.#mutation.syncIndex();
+    const { parsedFiles } = scan;
+    const promotionSuggestions = this.coldPromotionSuggestions(parsedFiles);
+    const hotState = parsedFiles.get('MEMORY.md');
+    if (!hotState || (!options.force && !this.shouldConsolidate(now, hotState))) {
       return { ran: false, batchId: null, movedCount: 0, mergedCount: 0, skippedFullDestination: false, manualReviewSuggested: false, promotionSuggestions };
     }
 
-    const hotState = readMemoryFileState(this.#mutation.directory, 'MEMORY.md');
-    if (!hotState.exists) {
-      return { ran: false, batchId: null, movedCount: 0, mergedCount: 0, skippedFullDestination: false, manualReviewSuggested: false, promotionSuggestions };
-    }
-    const hotEntries = memoryEntries(hotState.content, 'MEMORY.md', hotState.hash);
+    const hotEntries = hotState.entries;
     const hotMetaList = this.#store.memory.listEntriesMeta('MEMORY.md').filter((item) => !item.forgotten);
     const hotMetaMap = new Map<string, MemoryEntryMeta>(hotMetaList.map((item) => [item.entryId, item]));
 
@@ -658,7 +645,7 @@ export class MemoryDistiller {
 
     // Step 2: Select eligible unpinned auto_distill detail entries to demote to memories/archive.md when hot > 8 KiB.
     const archivePath = topicFilePath('archive');
-    const archiveState = readMemoryFileState(this.#mutation.directory, archivePath);
+    const archiveState = parsedFiles.get(archivePath) ?? readMemoryFileState(this.#mutation.directory, archivePath);
     const archiveMetaList = this.#store.memory.listEntriesMeta(archivePath).filter((item) => !item.forgotten);
     let nextArchiveContent = archiveState.exists ? archiveState.content : topicTemplate('archive');
     let nextHotBytes = Buffer.byteLength(hotState.content);
@@ -754,9 +741,14 @@ export class MemoryDistiller {
       source: 'consolidation',
       summary,
       files: batchFiles,
-    });
+    }, scan);
     const newHotHash = applied.versions['MEMORY.md'] ?? contentHash(nextHotContent);
     this.#store.memory.recordConsolidationPass(newHotHash, now);
+    // Only the archive can have changed among the cold promotion candidates.
+    const hash = applied.versions[archivePath];
+    if (hash) parsedFiles.set(archivePath, {
+      exists: true, hash, content: nextArchiveContent, entries: memoryEntries(nextArchiveContent, archivePath, hash),
+    });
 
     return {
       ran: true,
@@ -765,7 +757,7 @@ export class MemoryDistiller {
       mergedCount: dropDuplicateIds.size,
       skippedFullDestination,
       manualReviewSuggested: Buffer.byteLength(nextHotContent) > MEMORY_HOT_SOFT_TARGET,
-      promotionSuggestions: this.coldPromotionSuggestions(),
+      promotionSuggestions: this.coldPromotionSuggestions(parsedFiles),
     };
   }
 }

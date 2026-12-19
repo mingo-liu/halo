@@ -13,19 +13,20 @@ import { UserMessage } from './user-message.tsx';
 import { MessageActions } from './message-actions.tsx';
 import { SubagentActivity } from './subagents.tsx';
 
-export function useRunView(id: string | undefined, minimumRevision = 0) {
+export function useRunView(id: string | undefined, minimumRevision = 0, terminal = false) {
   const [view, setView] = useState<RunView>();
   const [connection, setConnection] = useState<'connected' | 'reconnecting' | 'connecting'>('connecting');
   const [error, setError] = useState('');
   const revision = useRef(minimumRevision);
   revision.current = minimumRevision;
   useEffect(() => {
-    setView(undefined);
+    setView((previous) => previous?.run.id === id ? previous : undefined);
     setError('');
     setConnection('connecting');
     if (!id) return;
     const abort = new AbortController();
-    let receivedLive = false;
+    let events: EventSource | undefined;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     let newestRevision = 0;
     let newestAttempt = 0;
     function accept(data: RunView): boolean {
@@ -35,24 +36,44 @@ export function useRunView(id: string | undefined, minimumRevision = 0) {
       setView(data);
       return true;
     }
-    const events = new EventSource(`/api/runs/${id}/events`);
-    const finish = () => events.close();
-    events.addEventListener('snapshot', (event: MessageEvent<string>) => {
+    function connect() {
+      if (abort.signal.aborted) return;
+      const source = new EventSource(`/api/runs/${id}/events`);
+      events = source;
+      source.addEventListener('snapshot', (event: MessageEvent<string>) => {
+        if (abort.signal.aborted) return;
+        try {
+          const data = runView.parse(JSON.parse(event.data));
+          if (!accept(data)) return;
+          setError('');
+          setConnection('connected');
+          if (isTerminal(data.run.status)) source.close();
+        } catch { setError('暂时无法读取任务进度。'); }
+      });
+      source.addEventListener('error', () => {
+        if (abort.signal.aborted) return;
+        setConnection('reconnecting');
+        // CONNECTING retries automatically. CLOSED needs a fresh status check.
+        if (source.readyState === EventSource.CLOSED) retry = setTimeout(load, 3200);
+      });
+    }
+    async function load() {
       try {
-        const data = runView.parse(JSON.parse(event.data));
-        if (!accept(data)) return;
-        receivedLive = true;
-        setError('');
-        setConnection('connected');
-        if (isTerminal(data.run.status)) finish();
-      } catch { setError('暂时无法读取任务进度。'); }
-    });
-    events.addEventListener('error', () => setConnection('reconnecting'));
-    void api(`/runs/${id}`, runView, { signal: abort.signal }).then((data) => {
-      if (!receivedLive && accept(data) && isTerminal(data.run.status)) finish();
-    }).catch((cause: unknown) => { if (!abort.signal.aborted) setError(errorMessage(cause)); });
-    return () => { abort.abort(); events.close(); };
-  }, [id]);
+        const data = await api(`/runs/${id}`, runView, { signal: abort.signal });
+        if (abort.signal.aborted) return;
+        if (accept(data) && isTerminal(data.run.status)) {
+          setConnection('connected');
+          setError('');
+          return;
+        }
+      } catch (cause) {
+        if (!abort.signal.aborted) setError(errorMessage(cause));
+      }
+      if (!terminal) connect();
+    }
+    void load();
+    return () => { abort.abort(); clearTimeout(retry); events?.close(); };
+  }, [id, terminal]);
   return { view: view?.run.id === id ? view : undefined, connection, error };
 }
 

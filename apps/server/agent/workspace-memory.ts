@@ -345,9 +345,10 @@ export function loadWorkspaceContext(directory: string, includeMemory: boolean, 
   const soul = read('SOUL.md');
   const scan = includeMemory ? service?.syncIndex() : undefined;
   if (scan) warnings.push(...scan.warnings);
-  const memory = includeMemory && !scan?.quarantined.has('MEMORY.md') ? read('MEMORY.md') : '';
-  const topics = includeMemory ? listTopicSummaries(directory, warnings, scan?.quarantined) : [];
-  return { soul, memory, version: contentHash(memory), warnings, topics };
+  const hot = scan?.parsedFiles.get('MEMORY.md');
+  const memory = scan ? hot?.content ?? '' : includeMemory ? read('MEMORY.md') : '';
+  const topics = scan ? scan.topics : includeMemory ? listTopicSummaries(directory, warnings) : [];
+  return { soul, memory, version: hot?.hash ?? contentHash(memory), warnings, topics };
 }
 
 // Unmanaged paragraphs remain editable without requiring users to add metadata.
@@ -590,7 +591,7 @@ export class MemoryMutationService {
     this.store.memory.pruneRetention(now);
   }
 
-  syncIndex(): { warnings: string[]; quarantined: Set<MemoryFilePath> } {
+  syncIndex() {
     this.recover();
     const warnings: string[] = [];
     const uncertainPaths = this.store.memory.uncertainFilePaths();
@@ -600,7 +601,8 @@ export class MemoryMutationService {
       if (parsed.success) quarantined.add(parsed.data);
     }
 
-    const candidates: MemoryFilePath[] = ['MEMORY.md', ...discoverTopicFiles(this.directory, warnings).map((item) => item.filePath)];
+    const discovered = discoverTopicFiles(this.directory, warnings);
+    const candidates: MemoryFilePath[] = ['MEMORY.md', ...discovered.map((item) => item.filePath)];
     const parsedFiles = new Map<MemoryFilePath, { exists: boolean; content: string; hash: string; entries: ReturnType<typeof memoryEntries> }>();
     const managedIdLocations = new Map<string, MemoryFilePath[]>();
     let readErrors = false;
@@ -608,7 +610,6 @@ export class MemoryMutationService {
     for (const filePath of candidates) {
       if (quarantined.has(filePath)) {
         warnings.push(`${filePath}: has an unresolved uncertain write and is quarantined.`);
-        this.store.memory.removeFileIndex(filePath);
         continue;
       }
       try {
@@ -625,7 +626,6 @@ export class MemoryMutationService {
       } catch (error) {
         readErrors = true;
         quarantined.add(filePath);
-        this.store.memory.removeFileIndex(filePath);
         warnings.push(error instanceof Error ? error.message : `${filePath}: invalid or unreadable memory file.`);
       }
     }
@@ -637,7 +637,6 @@ export class MemoryMutationService {
       for (const filePath of locations) {
         quarantined.add(filePath);
         parsedFiles.delete(filePath);
-        this.store.memory.removeFileIndex(filePath);
       }
     }
 
@@ -705,10 +704,10 @@ export class MemoryMutationService {
     // Mark confirmed external removals of managed IDs as forgotten only when the scan is healthy,
     // the managed ID was not moved, and neither rawHash nor normalizedHash still exists anywhere.
     if (!readErrors && quarantined.size === 0) {
-      this.store.memory.transaction(() => {
-        for (const meta of this.store.memory.listEntriesMeta()) {
-          if (meta.forgotten || meta.entryId.startsWith('manual-')) continue;
-          if (activeManagedIds.has(meta.entryId)) continue;
+      const removed = this.store.memory.listEntriesMeta().filter((meta) =>
+        !meta.forgotten && !meta.entryId.startsWith('manual-') && !activeManagedIds.has(meta.entryId));
+      if (removed.length) this.store.memory.transaction(() => {
+        for (const meta of removed) {
           const stillPresent = activeRawHashes.has(meta.rawHash) || (meta.normalizedHash !== null && activeNormalizedHashes.has(meta.normalizedHash));
           if (stillPresent) {
             this.store.memory.deleteEntryMeta(meta.entryId);
@@ -720,33 +719,30 @@ export class MemoryMutationService {
       });
     }
 
-    return { warnings, quarantined };
+    const topics: TopicSummary[] = [];
+    for (const { topic, filePath } of discovered) {
+      const file = parsedFiles.get(filePath);
+      if (!file) continue;
+      topics.push({ topic, filePath, entryCount: file.entries.length, summary: summarizeEntries(file.entries),
+        bytes: Buffer.byteLength(file.content) });
+      if (topics.length === MAX_TOPIC_SUMMARIES) break;
+    }
+    return { warnings, quarantined, parsedFiles, topics };
   }
 
   listTopics(): TopicSummary[] {
-    const { warnings, quarantined } = this.syncIndex();
-    return listTopicSummaries(this.directory, warnings, quarantined);
+    return this.syncIndex().topics;
   }
 
   search(input: { query: string; topic?: string; limit?: number }): MemorySearchResult[] {
-    this.syncIndex();
+    const { parsedFiles } = this.syncIndex();
     const hits = this.store.memory.searchFts(input.query, { topic: input.topic, limit: input.limit });
-    const versions = new Map<MemoryFilePath, string>();
     const results: MemorySearchResult[] = [];
     let totalChars = 0;
     const accessedIds: string[] = [];
     for (const hit of hits) {
-      let version = versions.get(hit.filePath);
-      if (version === undefined) {
-        try {
-          const state = readMemoryFileState(this.directory, hit.filePath);
-          if (!state.exists) continue;
-          version = state.hash;
-          versions.set(hit.filePath, version);
-        } catch {
-          continue;
-        }
-      }
+      const version = parsedFiles.get(hit.filePath)?.hash;
+      if (!version) continue;
       if (results.length > 0 && totalChars + hit.content.length > MAX_SEARCH_CHARS) break;
       const meta = this.store.memory.getEntryMeta(hit.entryId);
       results.push({
@@ -773,13 +769,13 @@ export class MemoryMutationService {
     entries: { id: string; text: string }[];
   } {
     const filePath = topicFilePath(topic);
-    const { quarantined } = this.syncIndex();
+    const { quarantined, parsedFiles } = this.syncIndex();
     if (quarantined.has(filePath)) {
       throw new HttpError(409, `${filePath} 存在未解决的冲突或损坏标记，请先人工核查。`);
     }
-    const state = readMemoryFileState(this.directory, filePath);
-    if (!state.exists) throw new HttpError(404, '找不到这个主题记忆文件。');
-    const entries = memoryEntries(state.content, filePath, state.hash);
+    const state = parsedFiles.get(filePath);
+    if (!state) throw new HttpError(404, '找不到这个主题记忆文件。');
+    const entries = state.entries;
     this.store.memory.recordAccess(entries.filter((entry) => entry.managed).map((entry) => entry.id));
     return {
       topic,
@@ -1009,9 +1005,9 @@ export class MemoryMutationService {
       afterMetadata: MemoryEntryMeta[];
       action: 'consolidate' | 'revert';
     }[];
-  }): { batchId: string; versions: Record<string, string> } {
+  }, scan?: ReturnType<MemoryMutationService['syncIndex']>): { batchId: string; versions: Record<string, string> } {
     if (!input.files.length) throw new HttpError(400, 'Multi-file batch requires at least one file.');
-    const { quarantined } = this.syncIndex();
+    const { quarantined } = scan ?? this.syncIndex();
     const existingBatch = this.store.memory.getBatchByKey(input.operationKey);
     if (existingBatch) {
       if (existingBatch.state === 'completed') {

@@ -939,8 +939,36 @@ export class Watches {
     });
   }
 
+  listViews(connectors: ReadonlyMap<WatchServiceId, WatchConnectorSnapshot>, now = Date.now()): WatchView[] {
+    const watches = this.listRaw();
+    if (!watches.length) return [];
+    const states = new Map(this.#db.prepare('SELECT * FROM watch_state').all().map((row) => [row.watchId, row]));
+    const events = new Map(this.#db.prepare(`SELECT e.* FROM watches w JOIN watch_events e ON e.id = (
+      SELECT id FROM watch_events WHERE watchId = w.id ORDER BY observedAt DESC, id DESC LIMIT 1
+    )`).all().map((row) => [row.watchId, row]));
+    const cooldowns = new Map(this.#db.prepare('SELECT * FROM watch_cooldowns WHERE retryAfterAt > ?').all(now)
+      .map((row) => [JSON.stringify([row.providerId, row.accountKey, row.serviceId]), row]));
+    return watches.map((watch) => {
+      const service = watchServiceForRule(watch.input.rule);
+      const state = states.get(watch.id);
+      const event = events.get(watch.id);
+      const cooldown = cooldowns.get(JSON.stringify([watch.providerId ?? watchProviderForService(service), watch.accountKey ?? 'default', service]));
+      return this.#project(watch, required(connectors.get(service)), now,
+        state ? storedWatchStateRow.parse(state) : undefined,
+        event ? readWatchRow(storedWatchEventRow, event, 'watch_events') ?? null : null,
+        cooldown ? cooldownRow.parse(cooldown).retryAfterAt : null);
+    });
+  }
+
   toView(watch: StoredWatch, connector: WatchConnectorSnapshot, now = Date.now()): WatchView {
-    const state = this.getState(watch.id) ?? {
+    const service = watchServiceForRule(watch.input.rule);
+    return this.#project(watch, connector, now, this.getState(watch.id), this.latestEvent(watch.id),
+      this.getCooldown(watch.providerId ?? watchProviderForService(service), watch.accountKey ?? 'default', service));
+  }
+
+  #project(watch: StoredWatch, connector: WatchConnectorSnapshot, now: number,
+    stored: StoredWatchState | undefined, lastEvent: WatchEvent | null, cooldownRaw: number | null): WatchView {
+    const state = stored ?? {
       watchId: watch.id,
       baseline: null,
       etag: null,
@@ -957,8 +985,6 @@ export class Watches {
       leaseUntil: null,
     };
     const serviceId = watchServiceForRule(watch.input.rule);
-    const providerId = watchProviderForService(serviceId);
-    const cooldownRaw = this.getCooldown(watch.providerId ?? providerId, watch.accountKey ?? 'default', serviceId);
     const cooldownUntil = cooldownRaw !== null && cooldownRaw > now ? cooldownRaw : null;
     const accountMismatch = Boolean(
       watch.subject !== null
@@ -1007,7 +1033,7 @@ export class Watches {
       failureCount: state.failureCount,
       errorCode: state.errorCode,
       cooldownUntil,
-      lastEvent: this.latestEvent(watch.id),
+      lastEvent,
       sourceUrl: watchSourceUrl(watch.input.rule),
       createdAt: watch.createdAt,
       updatedAt: watch.updatedAt,
