@@ -24,7 +24,7 @@ export function deletePiHistory(path: string, conversationIds: readonly number[]
       db.prepare(`DELETE FROM conversations WHERE id IN (${selected})`).run(ids);
       db.exec('COMMIT');
     } catch (error) {
-      db.exec('ROLLBACK');
+      if (db.isTransaction) db.exec('ROLLBACK');
       throw error;
     }
   } finally { db.close(); }

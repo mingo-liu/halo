@@ -901,10 +901,7 @@ export class MemoryStore {
       const job = this.getDistillJob(jobId);
       if (job?.state !== 'parked' || this.uncertainFilePaths().size ||
         this.pendingBatches().length || this.getDistillQueueItem(job.threadId)?.generation !== job.generation) return false;
-      this.retryParkedDistillJob(jobId);
-      if (!this.completeDistillJob({ ...job, jobId, hasBudgetRemainder: true })) {
-        throw new Error('Cannot advance the memory extraction cursor.');
-      }
+      if (!this.completeDistillJob({ ...job, jobId, hasBudgetRemainder: true }, 'skip')) return false;
       this.#db.prepare("UPDATE memory_distill_jobs SET state = 'cancelled', actions = NULL WHERE id = ?").run(jobId);
       // Skipped content must not be used as reference context later.
       this.#db.prepare('DELETE FROM memory_distill_events WHERE threadId = ? AND seq > ? AND seq <= ?')
@@ -948,7 +945,7 @@ export class MemoryStore {
     debounceMs?: number;
     maxWaitMs?: number;
     now?: number;
-  }): boolean {
+  }, mode: 'complete' | 'skip' = 'complete'): boolean {
     const now = input.now ?? Date.now();
     const debounceMs = input.debounceMs ?? MEMORY_IDLE_DEBOUNCE_MS;
     const maxWaitMs = input.maxWaitMs ?? MEMORY_MAX_WAIT_MS;
@@ -956,7 +953,8 @@ export class MemoryStore {
       const settings = this.getSettings();
       if (!settings.autoDistillEnabled || settings.generation !== input.generation) return false;
       const job = this.getDistillJob(input.jobId);
-      if (!job || (job.state !== 'planned' && job.state !== 'extracting')) return false;
+      if (!job) return false;
+      if (mode === 'skip' ? job.state !== 'parked' : job.state !== 'planned' && job.state !== 'extracting') return false;
       const currentCursor = this.getDistillCursor(input.threadId);
       if (currentCursor !== input.fromSeq) return false;
 

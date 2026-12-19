@@ -310,6 +310,8 @@ npm run backup -- ./backups
 
 Each snapshot includes `app.sqlite`, `pi.sqlite`, the connection key `connector.key` if present, and `workspace/` if present. Back up deployment configuration such as `.env`, files outside the workspace, and external files targeted by symbolic links separately. Web data exports do not replace full backups.
 
+Schema version 11 creates the mail draft table and dispatch index during migration and preserves existing drafts. Back up before upgrading. Older Halo releases cannot open a version 11 database.
+
 Schema version 10 adds indexes for task history, attachments, approvals, artifacts, delivery retries, inbox items and tool budgets. The workspace refreshes every 15 seconds while idle and every 3.2 seconds during active runs. Live run updates still stream directly to the conversation.
 
 The schema version 9 upgrade checks existing SQLite foreign keys. It clears broken optional links to previous runs or attachment inputs and moves records with missing required parents into `orphaned_v9_<table>` tables in `app.sqlite`. These records remain in full backups for manual recovery and are excluded from normal execution and web exports.
