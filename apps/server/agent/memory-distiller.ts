@@ -614,10 +614,18 @@ export class MemoryDistiller {
       return meta.category === 'core' || meta.category === 'preference' || meta.category === 'rule';
     };
 
-    const scoreEntry = (entry: (typeof hotEntries)[number], meta: MemoryEntryMeta | undefined) => {
-      if (!entry.managed || !meta) return { rank: 4, updatedAt: 0 };
-      const runs = this.#store.memory.countDistinctEvidenceRuns(meta.entryId);
-      return { rank: authorityRank(meta, runs), updatedAt: meta.updatedAt };
+    const scores = new Map<string, { rank: number; updatedAt: number }>();
+    const precomputeScore = (entry: (typeof hotEntries)[number], meta: MemoryEntryMeta | undefined) => {
+      let score = scores.get(entry.id);
+      if (score) return score;
+      if (!entry.managed || !meta) {
+        score = { rank: 4, updatedAt: 0 };
+      } else {
+        const runs = this.#store.memory.countDistinctEvidenceRuns(meta.entryId);
+        score = { rank: authorityRank(meta, runs), updatedAt: meta.updatedAt };
+      }
+      scores.set(entry.id, score);
+      return score;
     };
 
     // Step 1: Identify normalized duplicates among eligible auto_distill entries (always keep higher-authority entry).
@@ -631,9 +639,10 @@ export class MemoryDistiller {
     const dropDuplicateIds = new Set<string>();
     for (const group of byNorm.values()) {
       if (group.length <= 1) continue;
+      for (const item of group) precomputeScore(item.entry, item.meta);
       group.sort((a, b) => {
-        const sa = scoreEntry(a.entry, a.meta);
-        const sb = scoreEntry(b.entry, b.meta);
+        const sa = scores.get(a.entry.id)!;
+        const sb = scores.get(b.entry.id)!;
         return sb.rank - sa.rank || sb.updatedAt - sa.updatedAt;
       });
       for (const loser of group.slice(1)) {
@@ -655,12 +664,13 @@ export class MemoryDistiller {
     }
 
     const demoteCandidates = hotEntries
-      .filter((entry) => !dropDuplicateIds.has(entry.id) && !isProtected(entry, hotMetaMap.get(entry.id)))
-      .sort((a, b) => {
-        const sa = scoreEntry(a, hotMetaMap.get(a.id));
-        const sb = scoreEntry(b, hotMetaMap.get(b.id));
-        return sa.rank - sb.rank || sa.updatedAt - sb.updatedAt;
-      });
+      .filter((entry) => !dropDuplicateIds.has(entry.id) && !isProtected(entry, hotMetaMap.get(entry.id)));
+    for (const entry of demoteCandidates) precomputeScore(entry, hotMetaMap.get(entry.id));
+    demoteCandidates.sort((a, b) => {
+      const sa = scores.get(a.id)!;
+      const sb = scores.get(b.id)!;
+      return sa.rank - sb.rank || sa.updatedAt - sb.updatedAt;
+    });
 
     const movedEntries: { entry: (typeof hotEntries)[number]; meta: MemoryEntryMeta }[] = [];
     let skippedFullDestination = false;

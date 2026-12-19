@@ -11,8 +11,10 @@ import {
   initializeWorkspace,
   MemoryMutationService,
   readWorkspaceFile,
+  renderManagedBlock,
   topicTemplate,
 } from '../apps/server/agent/workspace-memory.ts';
+import { normalizedMemoryHash } from '../apps/server/storage/memory-store.ts';
 import { MemoryDistiller } from '../apps/server/agent/memory-distiller.ts';
 import { Store } from '../apps/server/storage/store.ts';
 import { createServer } from '../apps/server/http.ts';
@@ -449,4 +451,148 @@ test('revertBatch writes files in reverse order of the original batch to preserv
   );
   assert.equal(readWorkspaceFile(dir, 'MEMORY.md'), hotWithEntry);
   assert.equal(readWorkspaceFile(dir, 'memories/archive.md'), '');
+});
+
+test('consolidate precomputes entry scores once per candidate and preserves duplicate and demotion sort order', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'halo-mem-p3-score-cache-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  initializeWorkspace(dir);
+  const store = new Store(join(dir, 'app.sqlite'));
+  t.after(() => store.close());
+
+  const mutation = new MemoryMutationService(dir, store);
+  let version = contentHash(readWorkspaceFile(dir, 'MEMORY.md'));
+
+  const addDetail = (operationKey: string, text: string) => {
+    const res = mutation.applyEntryChange({
+      operationKey,
+      source: 'auto_distill',
+      origin: 'auto_distill',
+      runId: null,
+      threadId: null,
+      category: 'detail',
+      version,
+      change: { action: 'remember', text },
+    });
+    version = res.version;
+    return res.entryId;
+  };
+
+  const setUpdatedAt = (entryId: string, updatedAt: number) => {
+    const meta = store.memory.getEntryMeta(entryId)!;
+    store.memory.upsertEntryMeta({ ...meta, updatedAt });
+  };
+
+  const addEvidenceRuns = (entryId: string, runCount: number) => {
+    for (let r = 0; r < runCount; r += 1) {
+      store.memory.addEvidence({
+        entryId,
+        sourceThreadId: 'main',
+        sourceRunId: `run-${entryId}-${r}`,
+        sourceInputId: r + 1,
+        spanStart: 0,
+        spanEnd: 5,
+        spanHash: contentHash(`quote-${r}`),
+      });
+    }
+  };
+
+  // Duplicate group: same normalized text (e.g. from external edit/restore), different rank and updatedAt.
+  // dupHighNew (rank 3, updatedAt 4000) should win over dupHighOld (rank 3, updatedAt 2000) and dupLow (rank 2, updatedAt 5000).
+  const dupLow = 'dup-low-entry';
+  const dupHighOld = 'dup-high-old-entry';
+  const dupHighNew = 'dup-high-new-entry';
+  const dupSpecs = [
+    { id: dupLow, text: 'Prefers dark mode in editor', updatedAt: 5000, runs: 1 },
+    { id: dupHighOld, text: 'Prefers  dark mode in editor', updatedAt: 2000, runs: 2 },
+    { id: dupHighNew, text: 'Prefers dark   mode in editor', updatedAt: 4000, runs: 2 },
+  ];
+  const dupBlocks = dupSpecs.map(({ id, text }) => renderManagedBlock(id, text)).join('\n\n');
+  writeFileSync(join(dir, 'MEMORY.md'), `${readWorkspaceFile(dir, 'MEMORY.md').trimEnd()}\n\n${dupBlocks}\n`);
+  version = contentHash(readWorkspaceFile(dir, 'MEMORY.md'));
+  for (const spec of dupSpecs) {
+    store.memory.upsertEntryMeta({
+      entryId: spec.id,
+      filePath: 'MEMORY.md',
+      origin: 'auto_distill',
+      normalizedHash: normalizedMemoryHash(spec.text),
+      rawHash: contentHash(spec.text),
+      category: 'detail',
+      updatedAt: spec.updatedAt,
+    });
+    addEvidenceRuns(spec.id, spec.runs);
+  }
+
+  // Demotion candidates: 6 rank-3 entries with older updatedAt, plus 14 rank-2 entries with descending updatedAt.
+  const highRankIds: string[] = [];
+  for (let i = 0; i < 6; i += 1) {
+    const id = addDetail(`high-${i}`, `High rank detail #${i}: ${'h'.repeat(420)}`);
+    setUpdatedAt(id, 1000 + i);
+    addEvidenceRuns(id, 2);
+    highRankIds.push(id);
+  }
+  const lowRankEntries: { id: string; updatedAt: number }[] = [];
+  for (let i = 0; i < 14; i += 1) {
+    const id = addDetail(`low-${i}`, `Low rank detail #${i}: ${'l'.repeat(420)}`);
+    const updatedAt = 3013 - i;
+    setUpdatedAt(id, updatedAt);
+    addEvidenceRuns(id, 1);
+    lowRankEntries.push({ id, updatedAt });
+  }
+  assert.ok(Buffer.byteLength(readWorkspaceFile(dir, 'MEMORY.md')) > 8 * 1024);
+
+  // Spy on countDistinctEvidenceRuns to verify O(N) queries (at most once per entry, never inside comparator).
+  const originalCount = store.memory.countDistinctEvidenceRuns.bind(store.memory);
+  const callsByEntryId = new Map<string, number>();
+  let totalCalls = 0;
+  store.memory.countDistinctEvidenceRuns = (entryId: string) => {
+    totalCalls += 1;
+    callsByEntryId.set(entryId, (callsByEntryId.get(entryId) ?? 0) + 1);
+    return originalCount(entryId);
+  };
+
+  let result;
+  try {
+    const distiller = new MemoryDistiller(dir, store);
+    result = distiller.consolidate({ force: true });
+  } finally {
+    store.memory.countDistinctEvidenceRuns = originalCount;
+  }
+
+  assert.equal(result.ran, true);
+  assert.equal(result.mergedCount, 2);
+  assert.ok(result.movedCount > 0);
+
+  // Every queried entry must be scored at most once, and total queries must not exceed the 23 hot entries.
+  assert.ok(totalCalls <= 23, `Expected <= 23 SQLite score queries, got ${totalCalls}`);
+  for (const [entryId, count] of callsByEntryId) {
+    assert.equal(count, 1, `Expected entry ${entryId} to be scored once, got ${count}`);
+  }
+
+  const hotAfter = readWorkspaceFile(dir, 'MEMORY.md');
+  const archiveAfter = readWorkspaceFile(dir, 'memories/archive.md');
+
+  // Duplicate winner (dupHighNew) is kept in MEMORY.md; losers are removed.
+  assert.ok(hotAfter.includes(dupHighNew));
+  assert.ok(!hotAfter.includes(dupLow));
+  assert.ok(!hotAfter.includes(dupHighOld));
+
+  // All rank-3 entries remain in MEMORY.md because enough rank-2 entries exist to drop below 8 KiB.
+  for (const id of highRankIds) {
+    assert.ok(hotAfter.includes(id), `Expected rank-3 entry ${id} to stay in MEMORY.md`);
+    assert.ok(!archiveAfter.includes(id), `Expected rank-3 entry ${id} not to be archived`);
+  }
+
+  // Among rank-2 entries, the oldest updatedAt entries must be demoted first.
+  const sortedLowByAge = [...lowRankEntries].sort((a, b) => a.updatedAt - b.updatedAt);
+  for (let i = 0; i < sortedLowByAge.length; i += 1) {
+    const { id } = sortedLowByAge[i]!;
+    if (i < result.movedCount) {
+      assert.ok(archiveAfter.includes(id), `Expected older rank-2 entry ${id} (idx ${i}) to be archived`);
+      assert.ok(!hotAfter.includes(id), `Expected older rank-2 entry ${id} (idx ${i}) to be removed from MEMORY.md`);
+    } else {
+      assert.ok(hotAfter.includes(id), `Expected newer rank-2 entry ${id} (idx ${i}) to stay in MEMORY.md`);
+      assert.ok(!archiveAfter.includes(id), `Expected newer rank-2 entry ${id} (idx ${i}) not to be archived`);
+    }
+  }
 });
