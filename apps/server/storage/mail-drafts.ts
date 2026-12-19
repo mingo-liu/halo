@@ -18,8 +18,14 @@ export type StoredMail = z.infer<typeof row>;
 export class MailDrafts {
   readonly #db: DatabaseSync;
 
-  constructor(db: DatabaseSync) {
+  readonly #tx: <T>(change: () => T) => T;
+
+  constructor(db: DatabaseSync, transaction: <T>(change: () => T) => T) {
     this.#db = db;
+    this.#tx = transaction;
+  }
+
+  static install(db: DatabaseSync): void {
     db.exec(`CREATE TABLE IF NOT EXISTS mail_drafts (
       id TEXT PRIMARY KEY, runId TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
       revision INTEGER NOT NULL, "to" TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL,
@@ -71,16 +77,20 @@ export class MailDrafts {
   }
 
   decide(id: string, version: number, decision: 'approve' | 'reject', grant: string | null = null, now = Date.now()) {
-    this.expire(now);
-    const draft = required(this.get(id));
-    if (draft.version !== version) throw new HttpError(409, '邮件草稿已更改，请重新审阅。');
-    if (decision === 'approve' && draft.approvedAt !== null && draft.state !== 'rejected') return draft;
-    if (decision === 'reject' && draft.state === 'rejected') return draft;
-    const result = decision === 'approve'
-      ? this.#db.prepare("UPDATE mail_drafts SET state = 'queued', grant = COALESCE(grant, ?), approvedAt = ?, updatedAt = ? WHERE id = ? AND version = ? AND state = 'pending'").run(grant, now, now, id, version)
-      : this.#db.prepare("UPDATE mail_drafts SET state = 'rejected', updatedAt = ? WHERE id = ? AND version = ? AND state IN ('pending', 'queued')").run(now, id, version);
-    if (!result.changes) throw new HttpError(409, '此邮件审批已处理或已失效。');
-    return required(this.get(id));
+    const decided = this.#tx(() => {
+      this.expire(now);
+      const draft = required(this.get(id));
+      if (draft.version !== version) throw new HttpError(409, '邮件草稿已更改，请重新审阅。');
+      if (decision === 'approve' && draft.approvedAt !== null && draft.state !== 'rejected') return draft;
+      if (decision === 'reject' && draft.state === 'rejected') return draft;
+      const result = decision === 'approve'
+        ? this.#db.prepare("UPDATE mail_drafts SET state = 'queued', grant = COALESCE(grant, ?), approvedAt = ?, updatedAt = ? WHERE id = ? AND version = ? AND state = 'pending'").run(grant, now, now, id, version)
+        : this.#db.prepare("UPDATE mail_drafts SET state = 'rejected', updatedAt = ? WHERE id = ? AND version = ? AND state IN ('pending', 'queued')").run(now, id, version);
+      if (!result.changes) return null;
+      return required(this.get(id));
+    });
+    if (!decided) throw new HttpError(409, '此邮件审批已处理或已失效。');
+    return decided;
   }
 
   next() {
@@ -126,7 +136,7 @@ export class MailDrafts {
     this.#db.prepare("UPDATE mail_drafts SET state = 'unknown', updatedAt = ? WHERE state = 'sending'").run(Date.now());
   }
 
-  // Static so backups of older databases are not given a mail_drafts table by the constructor.
+  // Older backups may predate mail drafts.
   static quarantineBackup(db: DatabaseSync, now = Date.now()): void {
     const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mail_drafts'").get();
     if (!hasTable) return;

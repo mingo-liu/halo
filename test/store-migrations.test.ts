@@ -28,7 +28,7 @@ test('fresh Store sets PRAGMA user_version to latest schema version', async (t) 
   } finally {
     store.close();
   }
-  assert.equal(getUserVersion(path), 10);
+  assert.equal(getUserVersion(path), 11);
 });
 
 test('reopening an already-migrated DB skips v1 migrations and preserves data', async (t) => {
@@ -58,7 +58,7 @@ test('reopening an already-migrated DB skips v1 migrations and preserves data', 
     store.close();
   }
 
-  assert.equal(getUserVersion(path), 10);
+  assert.equal(getUserVersion(path), 11);
   const check = new DatabaseSync(path, { readOnly: true });
   try {
     const index = z.object({ sql: z.string() }).parse(
@@ -97,7 +97,7 @@ test('legacy user_version = 0 database upgrades to the latest version and preser
   } finally {
     store.close();
   }
-  assert.equal(getUserVersion(path), 10);
+  assert.equal(getUserVersion(path), 11);
 });
 
 test('v1 database migrates memory_records into memory_entries_meta and preserves tombstones', async (t) => {
@@ -130,7 +130,7 @@ test('v1 database migrates memory_records into memory_entries_meta and preserves
   } finally {
     store.close();
   }
-  assert.equal(getUserVersion(path), 10);
+  assert.equal(getUserVersion(path), 11);
 });
 
 test('opening a DB with a newer PRAGMA user_version throws without mutating the database', async (t) => {
@@ -215,4 +215,64 @@ test('an unrecognized foreign key violation rolls back v9 repairs and preserves 
     assert.equal(db.prepare('SELECT runId FROM run_models').get()?.runId, 'missing');
     assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'orphaned_v9_run_models'").get(), undefined);
   } finally { db.close(); }
+});
+
+test('v11 keeps existing drafts and makes mail decisions atomic', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'halo-mail-upgrade-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'app.sqlite');
+  let store = new Store(path);
+  const run = store.createRun({ trigger: 'manual', requestKey: randomUUID(), prompt: 'mail' });
+  const draft = store.mail.create(run.id, run.revision, { account: 'test', from: 'a@example.com', grant: null },
+    { to: ['b@example.com'], subject: 'subject', body: 'body' });
+  store.plans.db.exec('DROP INDEX mail_dispatch; PRAGMA user_version = 10');
+  store.close();
+  store = new Store(path);
+  t.after(() => store.close());
+  assert.equal(getUserVersion(path), 11);
+  assert.deepEqual(store.mail.get(draft.id), draft);
+  assert.ok(store.plans.db.prepare("SELECT 1 FROM sqlite_master WHERE name='mail_dispatch'").get());
+  store.plans.db.exec("CREATE TRIGGER corrupt AFTER UPDATE ON mail_drafts BEGIN UPDATE mail_drafts SET body='' WHERE id=NEW.id; END");
+  assert.throws(() => store.mail.decide(draft.id, 1, 'approve'), z.ZodError);
+  assert.deepEqual(store.mail.get(draft.id), draft);
+});
+
+test('automatic SQLite rollback preserves the original failure and leaves the store usable', (t) => {
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  const run = store.createRun({ trigger: 'manual', requestKey: randomUUID(), prompt: 'task' });
+  store.plans.db.exec("CREATE TRIGGER fail BEFORE UPDATE OF entryId ON run_inputs BEGIN SELECT RAISE(ROLLBACK, 'input failure'); END");
+  assert.throws(() => store.setFirstEntry(run.id, 7), /input failure/);
+  assert.equal(store.getRun(run.id)?.firstEntry, null);
+  store.plans.db.exec('DROP TRIGGER fail');
+  store.setFirstEntry(run.id, 7);
+  assert.equal(store.getRun(run.id)?.firstEntry, 7);
+});
+
+test('skipping a stale parked job does not reactivate it or change the queue', (t) => {
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  store.memory.setAutoDistillEnabled(true);
+  const run = store.createRun({ trigger: 'manual', requestKey: randomUUID(), prompt: 'remember' });
+  store.dispatchAttempt(store.createAttempt(run.id, 0), 1);
+  store.finishRun(store.getRun(run.id)!, 'succeeded', null);
+  const queue = store.memory.getDistillQueueItem(run.threadId)!;
+  const job = store.memory.createDistillJob({ id: randomUUID(), threadId: run.threadId, generation: queue.generation,
+    fromSeq: 0, targetSeq: queue.targetSeq });
+  store.memory.parkDistillJob(job.id, run.threadId, 3, 'fixture');
+  store.plans.db.prepare('INSERT OR REPLACE INTO memory_distill_cursors (threadId, processedSeq, updatedAt) VALUES (?, ?, ?)').run(run.threadId, queue.targetSeq, Date.now());
+  assert.equal(store.memory.skipParkedDistillJob(job.id), false);
+  assert.equal(store.memory.getDistillJob(job.id)?.state, 'parked');
+  assert.equal(store.memory.getDistillQueueItem(run.threadId)?.reason, 'parked');
+});
+
+test('late failure cannot replace a completed operation receipt', (t) => {
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  const run = store.createRun({ trigger: 'manual', requestKey: randomUUID(), prompt: 'report' });
+  store.dispatchAttempt(store.createAttempt(run.id, 0), 1);
+  const op = store.beginOperation({ runId: run.id, taskId: 1, callId: 'report', tool: 'create_report', arguments: '{}', replay: 'safe' });
+  const receipt = store.createReport({ runId: run.id, taskId: 1, title: 'report', markdown: 'body', urls: [] });
+  store.settleOperation(1, true);
+  assert.equal(store.reuseOperation(run.id, op.id), receipt);
 });

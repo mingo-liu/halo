@@ -338,6 +338,7 @@ const migrations: readonly ((db: DatabaseSync) => void)[] = [
       if (tables.has(table)) db.exec(`CREATE INDEX IF NOT EXISTS ${table}_${columns.replaceAll(', ', '_')} ON ${table}(${columns})`);
     }
   },
+  MailDrafts.install,
 ];
 
 export class Store {
@@ -360,7 +361,7 @@ export class Store {
       if (this.#db.prepare('PRAGMA foreign_keys').get()?.foreign_keys !== 1) throw new Error('SQLite foreign keys unavailable.');
       this.plans = new Plans(this.#db, (change) => this.#transaction(change));
       this.watches = new Watches(this.#db, (change) => this.#transaction(change), (eventId) => this.plans.queue(eventId));
-      this.mail = new MailDrafts(this.#db);
+      this.mail = new MailDrafts(this.#db, (change) => this.#transaction(change));
       this.memory = new MemoryStore(this.#db, (change) => this.#transaction(change));
       this.connectors = new ConnectorStore(
         this.#db,
@@ -596,11 +597,11 @@ export class Store {
     });
   }
   decideAccessRequest(id: string, decision: 'approved' | 'rejected', now = Date.now()) {
-    this.expireApprovals(now);
-    return this.#transaction(() => {
+    const decided = this.#transaction(() => {
+      this.expireApprovals(now);
       const item = required(this.#one(accessRow, 'SELECT * FROM access_requests WHERE id = ?', id));
       if (item.status === decision || (item.status === 'applied' && decision === 'approved')) return accessRequest.parse(item);
-      if (item.status !== 'pending') throw new HttpError(409, '此授权已处理或已过期。');
+      if (item.status !== 'pending') return null;
       const parent = required(this.getRun(item.runId));
       if (parent.cancelRequested || isTerminal(parent.status)) throw new HttpError(409, '任务正在停止或已经结束。');
       if (decision === 'approved' && item.group !== 'sandbox' && item.group !== 'pdf' && this.getPermission(item.group) === 'deny') {
@@ -609,6 +610,8 @@ export class Store {
       this.#db.prepare('UPDATE access_requests SET status = ?, signalPending = 1 WHERE id = ?').run(decision, id);
       return accessRequest.parse(required(this.accessForTask(item.taskId)));
     });
+    if (!decided) throw new HttpError(409, '此授权已处理或已过期。');
+    return decided;
   }
   markAccessApplied(taskId: number) {
     this.#db.prepare("UPDATE access_requests SET status = 'applied', signalPending = 0 WHERE taskId = ? AND status = 'approved'").run(taskId);
@@ -640,7 +643,7 @@ export class Store {
         this.#db.exec('COMMIT');
         return result;
       } catch (error) {
-        this.#db.exec('ROLLBACK');
+        if (this.#db.isTransaction) this.#db.exec('ROLLBACK');
         throw error;
       } finally {
         this.#txDepth = 0;
@@ -654,8 +657,10 @@ export class Store {
       this.#db.exec(`RELEASE SAVEPOINT ${name}`);
       return result;
     } catch (error) {
-      this.#db.exec(`ROLLBACK TO SAVEPOINT ${name}`);
-      this.#db.exec(`RELEASE SAVEPOINT ${name}`);
+      if (this.#db.isTransaction) {
+        this.#db.exec(`ROLLBACK TO SAVEPOINT ${name}`);
+        this.#db.exec(`RELEASE SAVEPOINT ${name}`);
+      }
       throw error;
     } finally {
       this.#txDepth -= 1;
@@ -676,12 +681,14 @@ export class Store {
   }
 
   updateThread(id: string, input: ThreadUpdate) {
-    const previous = required(this.getThread(id));
-    if (previous.kind === 'main' && input.archived === true) throw new HttpError(409, '主会话不能归档。');
-    this.#db.prepare('UPDATE threads SET title = ?, pinned = ?, archived = ? WHERE id = ?')
-      .run(input.title ?? previous.title, +(input.pinned ?? previous.pinned), +(input.archived ?? previous.archived), id);
-    if (input.archived === true && !previous.archived) this.memory.accelerateThread(id);
-    return thread.parse(required(this.getThread(id)));
+    return this.#transaction(() => {
+      const previous = required(this.getThread(id));
+      if (previous.kind === 'main' && input.archived === true) throw new HttpError(409, '主会话不能归档。');
+      this.#db.prepare('UPDATE threads SET title = ?, pinned = ?, archived = ? WHERE id = ?')
+        .run(input.title ?? previous.title, +(input.pinned ?? previous.pinned), +(input.archived ?? previous.archived), id);
+      if (input.archived === true && !previous.archived) this.memory.accelerateThread(id);
+      return thread.parse(required(this.getThread(id)));
+    });
   }
 
   deleteThread(id: string): void {
@@ -997,8 +1004,10 @@ export class Store {
     });
   }
   setFirstEntry(id: string, entry: number) {
-    this.#db.prepare('UPDATE runs SET firstEntry = ? WHERE id = ? AND firstEntry IS NULL').run(entry, id);
-    this.#db.prepare('UPDATE run_inputs SET entryId = ? WHERE requestKey = (SELECT requestKey FROM runs WHERE id = ?) AND entryId IS NULL').run(entry, id);
+    this.#transaction(() => {
+      this.#db.prepare('UPDATE runs SET firstEntry = ? WHERE id = ? AND firstEntry IS NULL').run(entry, id);
+      this.#db.prepare('UPDATE run_inputs SET entryId = ? WHERE requestKey = (SELECT requestKey FROM runs WHERE id = ?) AND entryId IS NULL').run(entry, id);
+    });
   }
   markWaiting(id: string, waiting: boolean, at = Date.now()) {
     const state = waiting ? 'waiting_approval' : 'running';
@@ -1126,9 +1135,11 @@ export class Store {
     return [...reminders, ...items, ...watches].sort((a, b) => b.time - a.time).slice(0, 200);
   }
   markRead(id: string) {
-    this.#db.prepare('UPDATE reminders SET read = 1 WHERE id = ?').run(id);
-    this.#db.prepare('UPDATE inbox SET read = 1 WHERE id = ?').run(id);
-    this.watches.markRead(id);
+    this.#transaction(() => {
+      this.#db.prepare('UPDATE reminders SET read = 1 WHERE id = ?').run(id);
+      this.#db.prepare('UPDATE inbox SET read = 1 WHERE id = ?').run(id);
+      this.watches.markRead(id);
+    });
   }
   pendingSignals(runId: string) { return this.#all(accessRow, 'SELECT * FROM access_requests WHERE runId = ? AND signalPending = 1', runId); }
   markSignalSent(id: string) {
