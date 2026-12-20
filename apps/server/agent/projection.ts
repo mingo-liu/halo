@@ -14,6 +14,9 @@ export const liveShape = z.object({
   })).optional(),
 });
 
+const toolArguments = z.record(z.string(), z.json());
+const backgroundTask = z.object({ id: z.uuid(), title: z.string(), childRunId: z.uuid() });
+
 export const textShape = z.object({ type: z.literal('text'), text: z.string() });
 
 export const entered = z.object({
@@ -40,10 +43,11 @@ export function timeline(entries: readonly EntryRecord[], live?: ConversationVie
   const settled = new Set(entries.flatMap((entry) => (entry.model ?? []).flatMap((message) => message.role === 'toolResult' ? [message.toolCallId] : [])));
   function metadata(callId: string, name: string, details: unknown) {
     const call = calls.get(callId);
+    const args = call && toolArguments.safeParse(call.arguments);
     const shell = shellDetails.safeParse(details);
     const command = z.object({ command: z.string() }).safeParse(call?.arguments);
     return {
-      ...(call ? { arguments: z.record(z.string(), z.json()).parse(call.arguments) } : {}),
+      ...(args?.success ? { arguments: args.data } : {}),
       ...(name === 'bash' ? { shell: {
         ...(command.success ? { command: command.data.command } : {}), ...(shell.success ? shell.data : {}),
       } } : {}),
@@ -58,8 +62,9 @@ export function timeline(entries: readonly EntryRecord[], live?: ConversationVie
       }
       if ((entry.kind === 'pi.assistant' || entry.kind === 'halo.background-result') && message.role === 'assistant') {
         const text = textOf(message.content);
+        const task = entry.kind === 'halo.background-result' ? backgroundTask.safeParse(entry.data) : undefined;
         if (text) items.push({ kind: 'message', role: 'assistant', id: entry.id, text,
-          ...(entry.kind === 'halo.background-result' ? { backgroundTask: z.object({ id: z.uuid(), title: z.string(), childRunId: z.uuid() }).parse(entry.data) } : {}) });
+          ...(task?.success ? { backgroundTask: task.data } : {}) });
         for (const call of message.content) {
           if (call.type !== 'toolCall' || settled.has(call.id)) continue;
           const progress = parsed.success ? parsed.data.tools?.find((tool) => tool.callId === call.id) : undefined;

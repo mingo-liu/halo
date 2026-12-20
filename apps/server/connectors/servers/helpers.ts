@@ -15,7 +15,7 @@ export async function githubApiRequest<T>(path: string, token: string, schema: z
     if (!response.ok) {
       await response.body?.cancel();
       if (response.status === 401) throw new HttpError(401, 'GitHub 令牌无效或已过期，请重新连接。');
-      if (response.status === 403 || response.status === 429) throw new HttpError(403, 'GitHub 拒绝访问或触发限流，请检查令牌权限并稍后重试。');
+      if (response.status === 403 || response.status === 429) throw new HttpError(response.status, 'GitHub 拒绝访问或触发限流，请检查令牌权限并稍后重试。');
       if (response.status === 404) throw new HttpError(404, 'GitHub 仓库不存在，或当前令牌没有读取权限。');
       throw new HttpError(502, 'GitHub 暂时无法完成请求。');
     }
@@ -290,6 +290,15 @@ const feishuAuthCodes = new Set([99991663, 99991664, 99991668, 99991677]);
 const feishuPermissionCodes = new Set([99991672]);
 const feishuRateLimitCodes = new Set([99991400]);
 
+function feishuErrorForStatus(status: number, code?: number): HttpError {
+  if (status === 401 || (code !== undefined && feishuAuthCodes.has(code))) return new HttpError(401, '飞书授权已失效，请重新连接。');
+  if (status === 403 || (code !== undefined && feishuPermissionCodes.has(code))) return new HttpError(403, '飞书拒绝访问，请检查应用权限或授权范围。');
+  if (status === 429 || (code !== undefined && feishuRateLimitCodes.has(code))) return new HttpError(429, '飞书请求过于频繁，请稍后重试。');
+  if (status === 404) return new HttpError(404, '找不到目标飞书资源，或当前账号没有访问权限。');
+  if (status === 400) return new HttpError(400, '飞书请求参数无效，请检查后重试。');
+  return new HttpError(502, code === undefined ? '飞书返回了无法识别的数据。' : '飞书暂时无法完成请求。');
+}
+
 export async function feishuApiRequest<T>(
   path: string,
   token: string,
@@ -312,44 +321,11 @@ export async function feishuApiRequest<T>(
     try {
       value = await readBoundedJson(response);
     } catch {
-      if (response.status === 401) throw new HttpError(401, '飞书授权已失效，请重新连接。');
-      if (response.status === 403) throw new HttpError(403, '飞书拒绝访问，请检查应用权限或授权范围。');
-      if (response.status === 429) throw new HttpError(429, '飞书请求过于频繁，请稍后重试。');
-      if (response.status === 404) throw new HttpError(404, '找不到目标飞书资源，或当前账号没有访问权限。');
-      if (response.status === 400) throw new HttpError(400, '飞书请求参数无效，请检查后重试。');
-      throw new HttpError(502, '飞书返回了无法识别的数据。');
+      throw feishuErrorForStatus(response.status);
     }
     const envelope = feishuEnvelope.safeParse(value);
-    if (!envelope.success) {
-      if (response.status === 401) throw new HttpError(401, '飞书授权已失效，请重新连接。');
-      if (response.status === 403) throw new HttpError(403, '飞书拒绝访问，请检查应用权限或授权范围。');
-      if (response.status === 429) throw new HttpError(429, '飞书请求过于频繁，请稍后重试。');
-      if (response.status === 404) throw new HttpError(404, '找不到目标飞书资源，或当前账号没有访问权限。');
-      if (response.status === 400) throw new HttpError(400, '飞书请求参数无效，请检查后重试。');
-      throw new HttpError(502, '飞书返回了无法识别的数据。');
-    }
-    if (envelope.data.code !== 0) {
-      if (response.status === 401 || feishuAuthCodes.has(envelope.data.code)) {
-        throw new HttpError(401, '飞书授权已失效，请重新连接。');
-      }
-      if (response.status === 403 || feishuPermissionCodes.has(envelope.data.code)) {
-        throw new HttpError(403, '飞书拒绝访问，请检查应用权限或授权范围。');
-      }
-      if (response.status === 429 || feishuRateLimitCodes.has(envelope.data.code)) {
-        throw new HttpError(429, '飞书请求过于频繁，请稍后重试。');
-      }
-      if (response.status === 404) throw new HttpError(404, '找不到目标飞书资源，或当前账号没有访问权限。');
-      if (response.status === 400) throw new HttpError(400, '飞书请求参数无效，请检查后重试。');
-      throw new HttpError(502, '飞书暂时无法完成请求。');
-    }
-    if (!response.ok) {
-      if (response.status === 401) throw new HttpError(401, '飞书授权已失效，请重新连接。');
-      if (response.status === 403) throw new HttpError(403, '飞书拒绝访问，请检查应用权限或授权范围。');
-      if (response.status === 429) throw new HttpError(429, '飞书请求过于频繁，请稍后重试。');
-      if (response.status === 404) throw new HttpError(404, '找不到目标飞书资源，或当前账号没有访问权限。');
-      if (response.status === 400) throw new HttpError(400, '飞书请求参数无效，请检查后重试。');
-      throw new HttpError(502, '飞书暂时无法完成请求。');
-    }
+    if (!envelope.success) throw feishuErrorForStatus(response.status);
+    if (!response.ok || envelope.data.code !== 0) throw feishuErrorForStatus(response.status, envelope.data.code);
     const parsed = schema.safeParse(envelope.data.data);
     if (!parsed.success) throw new HttpError(502, '飞书返回了无法识别的数据。');
     return parsed.data;

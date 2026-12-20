@@ -66,6 +66,7 @@ export class GitHubOAuth {
       });
       if (!response.ok && response.status !== 400) {
         await response.body?.cancel();
+        if (response.status === 429) throw new HttpError(429, 'GitHub 授权请求过多，请稍后重试。');
         throw new HttpError(response.status === 401 ? 401 : 502, 'GitHub 授权失败，请重新连接。');
       }
       const body: unknown = await readBoundedJson(response, oauthMaxBytes);
