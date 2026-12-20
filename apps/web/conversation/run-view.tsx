@@ -1,13 +1,16 @@
 import { getLocale, t, useLocale } from '../i18n/index.ts';
 import { ArrowDownToLine, ExternalLink, FileText, RotateCcw, Square } from 'lucide-react';
-import { memo, useCallback, createContext, useContext, Fragment, useEffect, useId, useRef, useState } from 'react';
+import { memo, useCallback, createContext, useContext, Fragment, useEffect, useLayoutEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { isTerminal, run, runView } from '../../../packages/contracts/index.ts';
+import { isTerminal, run } from '../../../packages/contracts/index.ts';
 import type { Schedule, Attachment, Run, RunView, TimelineItem } from '../../../packages/contracts/index.ts';
 import { api, errorMessage } from '../shared/api.ts';
 import { Link, navigate } from '../shared/navigation.tsx';
 import { dateText, Markdown, Notice, Status } from '../shared/ui.tsx';
 import { schedule } from '../../../packages/contracts/index.ts';
+import { subscribeRunSnapshots } from './run-snapshots.ts';
+import type { RunConnection } from './run-snapshots.ts';
+import { timelineKey } from './timeline.ts';
 import { ToolCall } from './tool-call.tsx';
 import { UserMessage } from './user-message.tsx';
 import { MessageActions } from './message-actions.tsx';
@@ -15,64 +18,18 @@ import { SubagentActivity } from './subagents.tsx';
 
 export function useRunView(id: string | undefined, minimumRevision = 0, terminal = false) {
   const [view, setView] = useState<RunView>();
-  const [connection, setConnection] = useState<'connected' | 'reconnecting' | 'connecting'>('connecting');
+  const [connection, setConnection] = useState<RunConnection>('connecting');
   const [error, setError] = useState('');
   const revision = useRef(minimumRevision);
-  revision.current = minimumRevision;
+  useLayoutEffect(() => { revision.current = minimumRevision; }, [minimumRevision]);
   useEffect(() => {
     setView((previous) => previous?.run.id === id ? previous : undefined);
     setError('');
     setConnection('connecting');
     if (!id) return;
-    const abort = new AbortController();
-    let events: EventSource | undefined;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    let newestRevision = 0;
-    let newestAttempt = 0;
-    function accept(data: RunView): boolean {
-      if (data.run.revision < Math.max(revision.current, newestRevision) || (data.run.attemptId ?? 0) < newestAttempt) return false;
-      newestRevision = data.run.revision;
-      newestAttempt = data.run.attemptId ?? 0;
-      setView(data);
-      return true;
-    }
-    function connect() {
-      if (abort.signal.aborted) return;
-      const source = new EventSource(`/api/runs/${id}/events`);
-      events = source;
-      source.addEventListener('snapshot', (event: MessageEvent<string>) => {
-        if (abort.signal.aborted) return;
-        try {
-          const data = runView.parse(JSON.parse(event.data));
-          if (!accept(data)) return;
-          setError('');
-          setConnection('connected');
-          if (isTerminal(data.run.status)) source.close();
-        } catch { setError('暂时无法读取任务进度。'); }
-      });
-      source.addEventListener('error', () => {
-        if (abort.signal.aborted) return;
-        setConnection('reconnecting');
-        // CONNECTING retries automatically. CLOSED needs a fresh status check.
-        if (source.readyState === EventSource.CLOSED) retry = setTimeout(load, 3200);
-      });
-    }
-    async function load() {
-      try {
-        const data = await api(`/runs/${id}`, runView, { signal: abort.signal });
-        if (abort.signal.aborted) return;
-        if (accept(data) && isTerminal(data.run.status)) {
-          setConnection('connected');
-          setError('');
-          return;
-        }
-      } catch (cause) {
-        if (!abort.signal.aborted) setError(errorMessage(cause));
-      }
-      if (!terminal) connect();
-    }
-    void load();
-    return () => { abort.abort(); clearTimeout(retry); events?.close(); };
+    return subscribeRunSnapshots(id, {
+      terminal, minimumRevision: () => revision.current, setView, setConnection, setError,
+    });
   }, [id, terminal]);
   return { view: view?.run.id === id ? view : undefined, connection, error };
 }
@@ -114,7 +71,7 @@ export function Timeline({ items, partial, onEdit, afterItem, afterPartial }: {
   }, [expanded]);
   return <div className="timeline">
     {items.map((item, index) => {
-      const key = item.kind === 'tool' ? `tool:${item.callId}` : item.input ? `input:${item.input.id}` : `message:${item.id}`;
+      const key = timelineKey(item);
       return <Fragment key={key}>
         {item.kind === 'message'
           && item.superseded ? <details className="superseded-message">

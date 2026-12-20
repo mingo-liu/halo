@@ -16,27 +16,12 @@ import { SpeechInputButton, SpeechInputSession } from '../speech/speech-input-bu
 import { ComposerModelInfo } from './model-info.tsx';
 import { MailDraftCard } from './mail-draft-card.tsx';
 import { placeMailDrafts } from './mail-timeline.ts';
+import { mergeTimeline } from './timeline.ts';
 import { threadSyncKey } from './thread-sync.ts';
 
 export { threadSyncKey };
 
 const activeStatus = (run: Run) => !isTerminal(run.status);
-
-function mergeTimeline(base: TimelineItem[], live: TimelineItem[]): TimelineItem[] {
-  const flattened = new Map<string, TimelineItem>();
-  for (const item of [...base, ...live]) {
-    const key = item.kind === 'tool' ? `tool:${item.callId}` : item.input ? `input:${item.input.id}` : `message:${item.id}`;
-    const previous = flattened.get(key);
-    if (!previous || item.id > 0 || previous.id <= 0) {
-      flattened.set(key, item.kind === 'message' && previous?.kind === 'message' && previous.superseded ? { ...item, superseded: true } : item);
-    }
-  }
-  return [...flattened.values()].sort((left, right) => {
-    const a = left.kind === 'message' ? left.input : undefined;
-    const b = right.kind === 'message' ? right.input : undefined;
-    return (a?.after ?? left.id) - (b?.after ?? right.id) || Number(Boolean(a)) - Number(Boolean(b)) || (a?.id ?? left.id) - (b?.id ?? right.id);
-  });
-}
 
 type ChatProps = {
   selected?: Thread; runs: Run[]; refresh: () => void; showApprovals: () => void;
