@@ -11,7 +11,7 @@ const nativeInvoker = 'commandForElement' in HTMLButtonElement.prototype;
 export function DataSettings({ refresh }: { refresh: () => void }) {
   const [summary, setSummary] = useState<z.infer<typeof dataSummary>>();
   const [draft, setDraft] = useState<z.infer<typeof memoryArchive>>();
-  const [importKey, setImportKey] = useState(crypto.randomUUID());
+  const [importKey, setImportKey] = useState(() => crypto.randomUUID());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [resetError, setResetError] = useState('');

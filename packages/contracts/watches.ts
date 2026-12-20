@@ -1,19 +1,11 @@
 import { z } from 'zod';
-import { calendarId, isNonDotSegment } from './google.ts';
+import { githubSegment, ianaTimezone, isNonDotSegment, maxTimestamp } from './common.ts';
+import { calendarId } from './google.ts';
 import { permissionMode } from './permissions.ts';
 
 const uuid = z.uuid();
-const maxTimestamp = 253402300799999;
 
-export const watchTimezone = z.string().trim().min(1).max(100).refine((value) => {
-  if (/^[+-]/.test(value)) return false;
-  try {
-    new Intl.DateTimeFormat('en', { timeZone: value });
-    return true;
-  } catch {
-    return false;
-  }
-}, '请使用 IANA 时区，例如 Asia/Singapore');
+export const watchTimezone = ianaTimezone;
 
 export const watchIntervalMinutes = z.union([
   z.literal(5),
@@ -24,8 +16,6 @@ export const watchIntervalMinutes = z.union([
 export type WatchIntervalMinutes = z.infer<typeof watchIntervalMinutes>;
 
 const gmailId = z.string().trim().regex(/^[A-Za-z0-9_-]{1,200}$/, 'Gmail ID 格式无效。');
-const githubSegment = z.string().trim().regex(/^[A-Za-z0-9_.-]{1,100}$/, 'GitHub 仓库标识无效。')
-  .refine((value) => value !== '.' && value !== '..', 'GitHub 仓库标识无效。');
 const calendarEventId = z.string().trim().min(1).max(500)
   .refine((value) => isNonDotSegment(value) && !/[\s/?#]/.test(value), '日历事件 ID 格式无效。');
 

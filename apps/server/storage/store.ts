@@ -140,10 +140,6 @@ const schema = `
     id TEXT PRIMARY KEY, title TEXT NOT NULL, prompt TEXT NOT NULL, time TEXT NOT NULL,
     cadence TEXT NOT NULL, weekday INTEGER, timezone TEXT NOT NULL, enabled INTEGER NOT NULL, nextRunAt INTEGER
   ) STRICT;
-  CREATE TABLE IF NOT EXISTS schedule_skips (
-    scheduleId TEXT NOT NULL, dueAt INTEGER NOT NULL, recordedAt INTEGER NOT NULL,
-    PRIMARY KEY (scheduleId, dueAt)
-  ) STRICT;
   CREATE TABLE IF NOT EXISTS artifacts (
     id TEXT PRIMARY KEY, runId TEXT NOT NULL REFERENCES runs(id), title TEXT NOT NULL,
     markdown TEXT NOT NULL, sources TEXT NOT NULL, createdAt INTEGER NOT NULL

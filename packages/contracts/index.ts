@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ianaTimezone, maxTimestamp } from './common.ts';
 import { attachment } from './attachments.ts';
 import { accessRequest } from './permissions.ts';
 import { watchInboxItem } from './watches.ts';
@@ -61,25 +62,21 @@ export const reminderItem = z.object({
   id, runId: z.null(), approvalId: z.null(), kind: z.literal('reminder'), scheduleId: id, title, body: prompt,
   dueAt: z.number(), time: z.number(), read: z.boolean(), snoozed: z.boolean(),
 });
-export const inboxItem = z.union([runInboxItem, reminderItem, watchInboxItem]);
+export const inboxItem = z.discriminatedUnion('kind', [runInboxItem, reminderItem, watchInboxItem]);
 export const preferences = z.object({
   language: z.string().trim().max(60), format: z.string().trim().max(400), topics: z.string().trim().max(400),
 });
 export const scheduleInput = z.object({
-  kind: z.enum(['agent','reminder']).optional(), endAt: z.number().int().positive().max(253402300799999).nullable().optional(),
+  kind: z.enum(['agent','reminder']).optional(), endAt: z.number().int().positive().max(maxTimestamp).nullable().optional(),
   title, prompt, time: z.iso.time({ precision: -1 }),
   period: z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('once'), at: z.number().int().positive().max(253402300799999) }),
+    z.object({ kind: z.literal('once'), at: z.number().int().positive().max(maxTimestamp) }),
     z.object({ kind: z.literal('monthly'), day: z.union([z.literal('last'), z.number().int().min(1).max(31)]) }),
     z.object({ kind: z.literal('weekdays'), days: z.array(z.number().int().min(1).max(7)).min(1).max(7).transform((days) => [...new Set(days)]) }),
     z.object({ kind: z.literal('daily') }),
     z.object({ kind: z.literal('weekly'), weekday: z.number().int().min(1).max(7) }),
   ]),
-  timezone: z.string().trim().min(1).max(100).refine((value) => {
-    if (/^[+-]/.test(value)) return false;
-    try { new Intl.DateTimeFormat('zh-CN', { timeZone: value }); return true; }
-    catch { return false; }
-  }, '请使用 IANA 时区，例如 Asia/Singapore'),
+  timezone: ianaTimezone,
   enabled: z.boolean(),
 });
 export const schedule = scheduleInput.extend({

@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { calendarId, gmailPermission, googleAuthorizationOutcome, googleOAuthState, googleService, isNonDotSegment } from './google.ts';
+import { githubSegment, ianaTimezone, isNonDotSegment } from './common.ts';
+import { calendarId, gmailPermission, googleAuthorizationResult, googleOAuthState, googleService } from './google.ts';
 
 export const connectorId = z.string().regex(/^[a-z][a-zA-Z0-9-]{0,47}$/);
 export const connectorCategory = z.enum(['productivity', 'communication', 'developer', 'design']);
@@ -91,13 +92,12 @@ export const connectorAuthorizeResponse = z.discriminatedUnion('kind', [
 export type ConnectorAuthorizeResponse = z.infer<typeof connectorAuthorizeResponse>;
 
 export const connectorAuthorizeCancel = z.object({ state: googleOAuthState }).strict();
-export const connectorOAuthResult = z.object({ state: googleOAuthState, result: googleAuthorizationOutcome });
+export const connectorOAuthResult = googleAuthorizationResult;
 
 export const connectorTokenInput = z.object({
   token: z.string().trim().min(1).max(500).regex(/^[A-Za-z0-9_]+$/, '令牌格式无效。'),
 }).strict();
 
-const githubSegment = z.string().regex(/^[A-Za-z0-9_.-]+$/).max(100).refine((value) => value !== '.' && value !== '..');
 export const githubListRepositoriesArgs = z.object({
   page: z.number().int().min(1).max(100).default(1),
 }).strict();
@@ -120,12 +120,6 @@ export const gmailGetMessageArgs = z.object({
 export const gmailGetThreadArgs = z.object({
   id: messageId,
 }).strict();
-
-const ianaTimezone = z.string().min(1).max(100).refine((value) => {
-  if (/^[+-]/.test(value)) return false;
-  try { new Intl.DateTimeFormat('en', { timeZone: value }); return true; }
-  catch { return false; }
-}, '请使用 IANA 时区，例如 Asia/Singapore');
 
 export const calendarListCalendarsArgs = z.object({
   pageToken,

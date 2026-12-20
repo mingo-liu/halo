@@ -1052,11 +1052,6 @@ export class MemoryStore {
       .get(sourceThreadId, sourceRunId, sourceInputId, spanEnd, spanStart));
   }
 
-  clearThreadFromRevisions(threadId: string) {
-    void required;
-    void threadId;
-  }
-
   getConsolidationState(): { lastConsolidatedAt: number; lastConsolidatedHash: string; autoWritesSinceConsolidation: number } {
     return this.#one(
       z.object({
