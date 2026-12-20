@@ -36,7 +36,6 @@ export function SettingsDialog({ value, requests, loaded, loadError, initialSect
   const dialog = useRef<HTMLDialogElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const errorSummary = useRef<HTMLDivElement>(null);
-  const preferenceForm = useRef<HTMLFormElement>(null);
   const permissionSettings = useRef<PermissionSettingsHandle>(null);
   const workspaceSettings = useRef<WorkspaceSettingsHandle>(null);
   const saving = useRef(false);
@@ -45,7 +44,19 @@ export function SettingsDialog({ value, requests, loaded, loadError, initialSect
   const [expandedFile, setExpandedFile] = useState<WorkspaceFileName | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [preferencesDirty, setPreferencesDirty] = useState(false);
+  const [edits, setEdits] = useState<Partial<Preferences>>({});
+  const [saved, setSaved] = useState<{ previous: Preferences; result: Preferences }>();
+  // A later section can fail to save before the parent refreshes its preferences.
+  const current = saved?.previous === value ? saved.result : value;
+  const draft = { ...current, ...edits };
+  const preferencesDirty = Object.keys(edits).length > 0;
+  function edit(field: keyof Preferences, text: string) {
+    setEdits((previous) => {
+      const next = { ...previous, [field]: text };
+      if (text === current[field]) delete next[field];
+      return next;
+    });
+  }
   const [permissionsDirty, setPermissionsDirty] = useState(false);
   const [unsavedFiles, setUnsavedFiles] = useState({ 'SOUL.md': false, 'MEMORY.md': false });
   const dirty = preferencesDirty || permissionsDirty || Object.values(unsavedFiles).some(Boolean);
@@ -69,9 +80,10 @@ export function SettingsDialog({ value, requests, loaded, loadError, initialSect
     saving.current = true;
     setBusy(true); setError('');
     try {
-      if (preferencesDirty && preferenceForm.current) {
-        await api('/preferences', preferences, { method: 'PUT', body: Object.fromEntries(new FormData(preferenceForm.current)) });
-        setPreferencesDirty(false);
+      if (preferencesDirty) {
+        const result = await api('/preferences', preferences, { method: 'PUT', body: draft });
+        setSaved({ previous: value, result });
+        setEdits({});
       }
       const failedFile = await workspaceSettings.current?.save();
       if (failedFile) {
@@ -112,15 +124,15 @@ export function SettingsDialog({ value, requests, loaded, loadError, initialSect
               <AppearanceSettings />
               {visited.has('general') && <NotificationSettings />}
               <section className="settings-section" aria-labelledby="preferences-heading"><h3 id="preferences-heading">{t('回答偏好')}</h3>
-                <form ref={preferenceForm} key={JSON.stringify(value)} aria-labelledby="preferences-heading" onChange={() => setPreferencesDirty(true)} onSubmit={(event) => event.preventDefault()}>
+                <form aria-labelledby="preferences-heading" onSubmit={(event) => event.preventDefault()}>
                   <div className="settings-card">
-                    <label className="settings-row">{t('语言')}<select name="language" defaultValue={value.language}>
-                      {!['简体中文', 'English'].includes(value.language) && <option value={value.language}>{value.language || t('未设置')}</option>}
+                    <label className="settings-row">{t('语言')}<select name="language" value={draft.language} onChange={(event) => edit('language', event.target.value)}>
+                      {!['简体中文', 'English'].includes(draft.language) && <option value={draft.language}>{draft.language || t('未设置')}</option>}
                       <option value="简体中文" lang="zh-CN">简体中文</option>
                       <option value="English" lang="en">English</option>
                     </select></label>
-                    <label className="settings-row settings-textarea">{t('输出格式')}<textarea name="format" rows={2} maxLength={400} defaultValue={value.format} placeholder={t('例如：简洁、分点回答')} /></label>
-                    <label className="settings-row settings-textarea">{t('关注主题')}<textarea name="topics" rows={2} maxLength={400} defaultValue={value.topics} placeholder={t('添加关注的主题')} /></label>
+                    <label className="settings-row settings-textarea">{t('输出格式')}<textarea name="format" rows={2} maxLength={400} value={draft.format} onChange={(event) => edit('format', event.target.value)} placeholder={t('例如：简洁、分点回答')} /></label>
+                    <label className="settings-row settings-textarea">{t('关注主题')}<textarea name="topics" rows={2} maxLength={400} value={draft.topics} onChange={(event) => edit('topics', event.target.value)} placeholder={t('添加关注的主题')} /></label>
                   </div>
                 </form>
               </section>
