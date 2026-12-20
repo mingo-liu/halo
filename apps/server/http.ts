@@ -508,7 +508,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   server.get('/api/push', async () => ({ key: keys(store).publicKey }));
   server.post('/api/push', async request => {
     const sub = subscription.parse(request.body);
-    store.plans.db.prepare('INSERT OR REPLACE INTO devices VALUES(?,?)').run(sub.endpoint, JSON.stringify(sub));
+    store.plans.subscribe(sub);
     return empty;
   });
   server.delete('/api/push', async request => {

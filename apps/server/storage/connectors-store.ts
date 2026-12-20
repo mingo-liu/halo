@@ -1,4 +1,5 @@
-import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import { sqliteQueries } from './sqlite-helpers.ts';
+import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { permissionGroupId, permissionMode } from '../../../packages/contracts/permissions.ts';
 import type { PermissionMode } from '../../../packages/contracts/permissions.ts';
@@ -136,6 +137,8 @@ export function migrateConnectorsUnified(db: DatabaseSync): void {
 
 export class ConnectorStore {
   readonly #db: DatabaseSync;
+  readonly #one;
+  readonly #all;
   readonly #mail: MailDrafts;
   readonly #watches: Watches;
   readonly #transaction: <T>(change: () => T) => T;
@@ -149,19 +152,13 @@ export class ConnectorStore {
     onWatchesBlocked: (watchIds: readonly string[]) => void = () => {},
   ) {
     this.#db = db;
+    const queries = sqliteQueries(this.#db);
+    this.#one = queries.one;
+    this.#all = queries.all;
     this.#mail = mail;
     this.#watches = watches;
     this.#transaction = transaction;
     this.#onWatchesBlocked = onWatchesBlocked;
-  }
-
-  #one<T>(parser: z.ZodType<T>, sql: string, ...bindings: SQLInputValue[]): T | undefined {
-    const result = this.#db.prepare(sql).get(...bindings);
-    return result === undefined ? undefined : parser.parse(result);
-  }
-
-  #all<T>(parser: z.ZodType<T>, sql: string, ...bindings: SQLInputValue[]): T[] {
-    return parser.array().parse(this.#db.prepare(sql).all(...bindings));
   }
 
   getAccount(providerId: string, accountKey = 'default'): StoredConnectorAccount | undefined {

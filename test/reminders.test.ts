@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -180,17 +181,10 @@ test('model tool creates a reminder anchored to the input with a reusable operat
 });
 
 test('push queue retries offline devices without exposing reminder content', async () => {
-  const store = new Store(':memory:');
+  const db = new DatabaseSync(':memory:');
+  const store = new Store(db);
   try {
-    const db = store.plans.db;
-    const url = 'https://fcm.googleapis.com/example';
-    db.prepare('INSERT INTO devices VALUES(?,?)').run(
-      url,
-      JSON.stringify({
-        endpoint: url,
-        keys: { auth: 'YWJj', p256dh: 'YWJj' },
-      }),
-    );
+    store.plans.subscribe({ endpoint: 'https://fcm.googleapis.com/example', keys: { auth: 'YWJj', p256dh: 'YWJj' } });
     store.plans.create(input, { now: start });
     store.enqueueDue(start + 1800000);
     const job = () => db.prepare('SELECT * FROM deliveries').get();

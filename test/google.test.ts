@@ -718,7 +718,7 @@ test('send-only Gmail selection preserves Calendar and grants review only to the
 });
 
 test('mail recovery resumes queued work and quarantines interrupted sends and backup approvals', async (t) => {
-  const { store } = await fixture(t);
+  const { store, directory } = await fixture(t);
   const sender = { from: identity.email, account: identity.sub, grant: randomUUID() };
   const content = { to: ['person@example.com'], subject: 'Status', body: 'Please confirm.' };
   function draft() {
@@ -734,7 +734,8 @@ test('mail recovery resumes queued work and quarantines interrupted sends and ba
   store.mail.recover();
   assert.equal(store.mail.get(sending.id)?.state, 'unknown');
   assert.equal(store.mail.next()?.id, queued.id);
-  MailDrafts.quarantineBackup(store.plans.db);
+  const db = new DatabaseSync(join(directory, 'app.sqlite'));
+  try { MailDrafts.quarantineBackup(db); } finally { db.close(); }
   assert.equal(store.mail.get(pending.id)?.state, 'stale');
   assert.equal(store.mail.get(queued.id)?.state, 'unknown');
   assert.equal(store.mail.next(), undefined);

@@ -66,10 +66,7 @@ test('lease crash recovery, stale result rejection, push rollback, and backup qu
 
   // Subscribe a push device.
   const pushEndpoint = 'https://fcm.googleapis.com/watch-test';
-  store.plans.db.prepare('INSERT INTO devices VALUES(?,?)').run(
-    pushEndpoint,
-    JSON.stringify({ endpoint: pushEndpoint, keys: { auth: 'YWJj', p256dh: 'YWJj' } }),
-  );
+  store.plans.subscribe({ endpoint: pushEndpoint, keys: { auth: 'YWJj', p256dh: 'YWJj' } });
 
   const created = store.watches.create(ghInput, { key: randomUUID(), now });
   const enabled = store.watches.enable(created.id, created.version, rev, ghSnapshot(rev), now);
@@ -162,11 +159,10 @@ test('lease crash recovery, stale result rejection, push rollback, and backup qu
 });
 
 test('transaction failure rolls back event, push queue, and baseline together', () => {
-  const db = new DatabaseSync(':memory:');
-  const store = new Store(':memory:');
+  const innerDb = new DatabaseSync(':memory:');
+  const store = new Store(innerDb);
   try {
     // Test using direct Watches instance with failing queuePush hook.
-    const innerDb = store.plans.db;
     let shouldFail = true;
     const watches = new Watches(innerDb, (work) => {
       innerDb.exec('BEGIN IMMEDIATE');
@@ -230,7 +226,6 @@ test('transaction failure rolls back event, push queue, and baseline together', 
     assert.equal(ok.committed, true);
     assert.equal(watches.listInboxItems().length, 1);
   } finally {
-    db.close();
     store.close();
   }
 });

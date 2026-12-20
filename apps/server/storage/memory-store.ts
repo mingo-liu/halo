@@ -1,3 +1,4 @@
+import { sqlBoolean, sqliteQueries } from './sqlite-helpers.ts';
 import { createHash } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { z } from 'zod';
@@ -21,8 +22,6 @@ import type {
   MemorySettings,
 } from '../../../packages/contracts/workspace.ts';
 import { required } from '../errors.ts';
-
-const sqlBoolean = z.union([z.literal(0), z.literal(1)]).transform(Boolean);
 
 export const memoryEntryMetaRow = z.object({
   entryId: z.string(),
@@ -368,24 +367,20 @@ export function migrateMemoryPhase3(db: DatabaseSync): void {
 
 export class MemoryStore {
   readonly #db: DatabaseSync;
+  readonly #one;
+  readonly #all;
   readonly #tx: <T>(fn: () => T) => T;
 
   constructor(db: DatabaseSync, transaction: <T>(fn: () => T) => T) {
     this.#db = db;
+    const queries = sqliteQueries(this.#db);
+    this.#one = queries.one;
+    this.#all = queries.all;
     this.#tx = transaction;
   }
 
   transaction<T>(fn: () => T): T {
     return this.#tx(fn);
-  }
-
-  #one<T>(parser: z.ZodType<T>, sql: string, ...bindings: SQLInputValue[]): T | undefined {
-    const row = this.#db.prepare(sql).get(...bindings);
-    return row === undefined ? undefined : parser.parse(row);
-  }
-
-  #all<T>(parser: z.ZodType<T>, sql: string, ...bindings: SQLInputValue[]): T[] {
-    return parser.array().parse(this.#db.prepare(sql).all(...bindings));
   }
 
   listIndexedFiles() {

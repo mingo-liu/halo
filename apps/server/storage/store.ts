@@ -1,13 +1,13 @@
+import { sqlBoolean, sqliteQueries } from './sqlite-helpers.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import type { SQLInputValue } from 'node:sqlite';
 import { z } from 'zod';
 import {
   accessRequest, artifact, attachment, executionAttempt, executionMode, id, runInboxItem, occurrence, isTerminal, operation, permissions, preferences, run, source, subagent, thread, title,
 } from '../../../packages/contracts/index.ts';
 import type { Artifact, ExecutionMode, Preferences, Run, RunStatus, Schedule, ScheduleInput, Source, ThreadUpdate } from '../../../packages/contracts/index.ts';
 import { HttpError, required } from '../errors.ts';
-import { installPlans, Plans, reminderRow, reminderQuery } from './plans.ts';
+import { indexScheduleRequests, installPlans, Plans, reminderRow, reminderQuery } from './plans.ts';
 import type { ParsedFile } from '../attachments/attachments.ts';
 import { documentContent } from '../attachments/attachments.ts';
 import { dataSummary, memoryImport, memoryImportResult } from '../../../packages/contracts/data.ts';
@@ -23,7 +23,6 @@ import { installWatches, Watches } from './watches.ts';
 import type { MailContent } from '../../../packages/contracts/mail.ts';
 
 const active = "('queued', 'running', 'retry_wait', 'waiting_approval')";
-const sqlBoolean = z.union([z.literal(0), z.literal(1)]).transform(Boolean);
 const sqliteId = z.number().int().positive().nullable();
 const threadRow = thread.extend({ piId: sqliteId, pinned: sqlBoolean, archived: sqlBoolean });
 const runRow = run.extend({
@@ -340,10 +339,13 @@ const migrations: readonly ((db: DatabaseSync) => void)[] = [
     }
   },
   MailDrafts.install,
+  indexScheduleRequests,
 ];
 
 export class Store {
   readonly #db: DatabaseSync;
+  readonly #one;
+  readonly #all;
   readonly #defaultExecutionMode: ExecutionMode;
   readonly #watchBlockListeners = new Set<(watchIds: readonly string[]) => void>();
   readonly plans: Plans;
@@ -352,9 +354,13 @@ export class Store {
   readonly memory: MemoryStore;
   readonly connectors: ConnectorStore;
 
-  constructor(path: string, defaultExecutionMode: ExecutionMode = 'full') {
+  // Store owns the connection and closes it on shutdown or failed initialization.
+  constructor(path: string | DatabaseSync, defaultExecutionMode: ExecutionMode = 'full') {
     this.#defaultExecutionMode = defaultExecutionMode;
-    this.#db = new DatabaseSync(path);
+    this.#db = typeof path === 'string' ? new DatabaseSync(path) : path;
+    const queries = sqliteQueries(this.#db);
+    this.#one = queries.one;
+    this.#all = queries.all;
     try {
       this.#db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
       this.#migrate();
@@ -622,15 +628,6 @@ export class Store {
     return this.#db.prepare(`UPDATE access_requests SET status = 'applied', signalPending = 0
       WHERE taskId = ? AND "group" = ? AND digest = ? AND status = 'approved' AND expiresAt > ?`)
       .run(taskId, group, digest, Date.now()).changes === 1;
-  }
-
-  #one<T>(parser: z.ZodType<T>, sql: string, ...bindings: SQLInputValue[]): T | undefined {
-    const result = this.#db.prepare(sql).get(...bindings);
-    return result === undefined ? undefined : parser.parse(result);
-  }
-
-  #all<T>(parser: z.ZodType<T>, sql: string, ...bindings: SQLInputValue[]): T[] {
-    return parser.array().parse(this.#db.prepare(sql).all(...bindings));
   }
 
   #txDepth = 0;
@@ -1068,12 +1065,7 @@ export class Store {
   writeSchedule(input: ScheduleInput, id: string = randomUUID(), now = Date.now()) {
     return this.plans.create(input, { id, now });
   }
-  deleteSchedule(id: string) {
-    this.#transaction(() => {
-      this.#db.prepare("DELETE FROM schedule_requests WHERE json_extract(result, '$.id') = ?").run(id);
-      this.#db.prepare('DELETE FROM schedules WHERE id = ?').run(id);
-    });
-  }
+  deleteSchedule(id: string) { this.plans.delete(id); }
   enqueueDue(now: number) {
     this.plans.dispatch(now, (item, at) => this.#createRun({
       trigger: 'schedule', requestKey: `schedule:${item.id}:${at}`, prompt: item.prompt, scheduleId: item.id,

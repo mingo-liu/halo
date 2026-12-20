@@ -22,36 +22,17 @@ export const subscription = z.object({
   keys: z.object({ auth: z.base64url().max(128), p256dh: z.base64url().max(256) }),
 });
 export function keys(store: Store) {
-  const saved = store.plans.db.prepare("SELECT value FROM plan_settings WHERE name='vapid'").get();
-  if (saved)
-    return z.object({ publicKey: z.string(), privateKey: z.string() }).parse(JSON.parse(z.string().parse(saved.value)));
-  const pair = webpush.generateVAPIDKeys();
-  store.plans.db.prepare("INSERT INTO plan_settings VALUES('vapid',?)").run(JSON.stringify(pair));
-  return pair;
+  return store.plans.vapidKeys(webpush.generateVAPIDKeys);
 }
 
 export function dispatchPush(store: Store, send = webpush.sendNotification) {
-  const db = store.plans.db;
-  const jobs = db
-    .prepare('SELECT * FROM deliveries JOIN devices USING(endpoint) WHERE retryAt<=? LIMIT 10')
-    .all(Date.now());
-  for (const job of jobs) {
-    const {
-      event,
-      endpoint,
-      attempt,
-      subscription: raw,
-    } = z.object({ event: z.uuid(), endpoint: z.string(), attempt: z.number(), subscription: z.string() }).parse(job);
-    const remove = () => db.prepare('DELETE FROM deliveries WHERE event=? AND endpoint=?').run(event, endpoint);
+  for (const { event, endpoint, attempt, subscription: raw } of store.plans.dueDeliveries(Date.now())) {
+    const remove = () => store.plans.removeDelivery(event, endpoint);
     if (attempt >= 6) {
       remove();
       continue;
     }
-    db.prepare('UPDATE deliveries SET attempt=attempt+1,retryAt=? WHERE event=? AND endpoint=?').run(
-      Date.now() + 60000 * 2 ** attempt,
-      event,
-      endpoint,
-    );
+    store.plans.deferDelivery(event, endpoint, Date.now() + 60000 * 2 ** attempt);
     const sub = subscription.parse(JSON.parse(raw));
     // A response can arrive after workspace reset. Never apply it to a replacement database.
     void send(sub, JSON.stringify({ event }), {
@@ -60,18 +41,15 @@ export function dispatchPush(store: Store, send = webpush.sendNotification) {
       vapidDetails: { subject: 'mailto:halo@localhost.localdomain', ...keys(store) },
     }).then(
       () => {
-        if (db.isOpen) remove();
+        if (store.isOpen) remove();
       },
       (err: unknown) => {
-        if (db.isOpen && err instanceof webpush.WebPushError && [404, 410].includes(err.statusCode))
+        if (store.isOpen && err instanceof webpush.WebPushError && [404, 410].includes(err.statusCode))
           unsubscribe(store, endpoint);
       },
     );
   }
 }
 export function unsubscribe(store: Store, url: string) {
-  store.plans.tx(() => {
-    store.plans.db.prepare('DELETE FROM deliveries WHERE endpoint=?').run(url);
-    store.plans.db.prepare('DELETE FROM devices WHERE endpoint=?').run(url);
-  });
+  store.plans.unsubscribe(url);
 }
