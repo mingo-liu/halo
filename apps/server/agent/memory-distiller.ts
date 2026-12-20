@@ -574,7 +574,6 @@ export class MemoryDistiller {
     const state = this.#store.memory.getConsolidationState();
     const bytes = Buffer.byteLength(hot.content);
     const unchanged = state.lastConsolidatedHash === hot.hash;
-    if (bytes > 24 * 1024 && !unchanged) return true;
     if (bytes > MEMORY_HOT_SOFT_TARGET && !unchanged) return true;
     const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
     return now - state.lastConsolidatedAt >= sevenDaysMs && state.autoWritesSinceConsolidation >= 20;

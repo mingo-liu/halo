@@ -87,7 +87,9 @@ const components = {
   img: () => null,
   pre: CodeBlock,
   table: ({ children }: ComponentPropsWithoutRef<'table'>) => <div className="table-wrapper" role="region" aria-label={t('表格（可横向滚动）')} tabIndex={0}><table>{children}</table></div>,
-  a: ({ href, children }: ComponentPropsWithoutRef<'a'>) => <a href={href} target="_blank" rel="noreferrer noopener">{children}</a>,
+  a: ({ href, children }: ComponentPropsWithoutRef<'a'>) => href?.trim()
+    ? <a href={href} target="_blank" rel="noreferrer noopener">{children}</a>
+    : <span>{children}</span>,
 };
 
 export default memo(function Markdown({ children }: { children: string }) {
