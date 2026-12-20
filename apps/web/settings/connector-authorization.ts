@@ -70,6 +70,10 @@ export async function authorizeConnector(
       body: request ?? {},
     });
 
+    // Keep the state for server-side cancellation even if the dialog closed during the request.
+    if (authorization.kind === 'popup') state = authorization.state;
+    signal.throwIfAborted();
+
     if (authorization.kind === 'form_post') {
       popup?.close();
       const form = document.createElement('form');
@@ -96,10 +100,8 @@ export async function authorizeConnector(
       return undefined;
     }
 
-    state = authorization.state;
-    signal.throwIfAborted();
     if (!popup || popup.closed) throw new ApiError(0, 'Google 连接已取消。');
-    channel = new BroadcastChannel(googleAuthorizationChannel(state));
+    channel = new BroadcastChannel(googleAuthorizationChannel(authorization.state));
     const outcome = new Promise<string>((resolve, reject) => {
       if (channel) {
         channel.onmessage = (event: MessageEvent<unknown>) => {
