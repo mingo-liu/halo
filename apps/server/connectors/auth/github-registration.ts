@@ -1,3 +1,4 @@
+import { matchesStateCookie } from './oauth-state.ts';
 import { oauthMaxBytes, readBoundedJson } from '../bounded-json.ts';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
@@ -34,8 +35,7 @@ export class GitHubRegistration {
   #consume(kind: 'registration' | 'installation', query: unknown, cookies: string | undefined) {
     const parsed = callback.safeParse(query);
     const name = this.origin.startsWith('https:') ? '__Host-halo_github_setup=' : 'halo_github_setup=';
-    const values = cookies?.split(';').map((part) => part.trim()).filter((part) => part.startsWith(name)) ?? [];
-    if (!parsed.success || values.length !== 1 || values[0]?.slice(name.length) !== parsed.data.state) {
+    if (!parsed.success || !matchesStateCookie(cookies, name, parsed.data.state)) {
       throw new HttpError(400, 'GitHub 授权已过期或校验失败，请重新连接。');
     }
     const pending = this.#pending.get(parsed.data.state);

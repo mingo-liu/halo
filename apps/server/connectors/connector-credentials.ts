@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { HttpError } from '../errors.ts';
 
-const sealed = z.object({ iv: z.string(), tag: z.string(), data: z.string() });
+const sealed = z.object({ iv: z.base64(), tag: z.base64(), data: z.base64() });
 
 export class ConnectorCredentials {
   readonly #path: string;
@@ -38,7 +38,7 @@ export class ConnectorCredentials {
 
   encrypt(value: string): string {
     const iv = randomBytes(12);
-    const cipher = createCipheriv('aes-256-gcm', this.#key(true), iv);
+    const cipher = createCipheriv('aes-256-gcm', this.#key(true), iv, { authTagLength: 16 });
     const data = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
     return JSON.stringify({ iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: data.toString('base64') });
   }
@@ -47,8 +47,11 @@ export class ConnectorCredentials {
     const key = this.#key(false);
     try {
       const parsed = sealed.parse(JSON.parse(value));
-      const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(parsed.iv, 'base64'));
-      decipher.setAuthTag(Buffer.from(parsed.tag, 'base64'));
+      const iv = Buffer.from(parsed.iv, 'base64');
+      const tag = Buffer.from(parsed.tag, 'base64');
+      if (iv.length !== 12 || tag.length !== 16) throw new Error('Invalid credential envelope');
+      const decipher = createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
+      decipher.setAuthTag(tag);
       return Buffer.concat([decipher.update(Buffer.from(parsed.data, 'base64')), decipher.final()]).toString('utf8');
     } catch { throw new HttpError(503, '连接凭据无法解密，请重新连接服务。'); }
   }
