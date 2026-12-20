@@ -1,0 +1,23 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["react", "typescript"],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "react/rules-of-hooks": "error",
+    "react/exhaustive-deps": "error",
+    "react/jsx-no-duplicate-props": "error",
+    "react/jsx-key": "error",
+    "no-async-promise-executor": "error",
+    "no-cond-assign": "error",
+    "no-constant-binary-expression": "error",
+    "no-dupe-else-if": "error",
+    "no-duplicate-case": "error",
+    "no-fallthrough": "error",
+    "no-self-assign": "error",
+    "no-unreachable": "error",
+    "no-unsafe-finally": "error",
+    "use-isnan": "error",
+    "valid-typeof": "error",
+    "typescript/no-non-null-asserted-optional-chain": "error"
+  }
+}

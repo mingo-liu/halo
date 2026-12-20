@@ -2,7 +2,7 @@ import { Search } from 'lucide-react';
 import { useId, useMemo, useRef } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { ConnectorCategory } from '../../../../packages/contracts/connectors.ts';
-import { t, useLocale } from '../../i18n/index.ts';
+import { t, translate, useLocale } from '../../i18n/index.ts';
 import { Notice } from '../../shared/ui.tsx';
 import { ConnectorIcon } from './connector-icon.tsx';
 import type { ConnectorActions } from './use-connectors.ts';
@@ -40,8 +40,8 @@ export function ConnectorDirectory({ actions, tab, setTab, query, setQuery, sele
     if (!needle) return items;
     return items.filter((item) =>
       item.name.toLowerCase().includes(needle)
-      || t(item.name).toLowerCase().includes(needle)
-      || t(item.description).toLowerCase().includes(needle)
+      || translate(locale, item.name).toLowerCase().includes(needle)
+      || translate(locale, item.description).toLowerCase().includes(needle)
       || item.description.toLowerCase().includes(needle)
       || (item.connection.status !== 'disconnected' && item.connection.accountLabel.toLowerCase().includes(needle)));
   }, [connectors, query, locale]);
