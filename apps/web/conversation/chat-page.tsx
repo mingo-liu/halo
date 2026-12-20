@@ -69,13 +69,14 @@ export function Chat({ selected, runs, refresh, showApprovals, mail, incomingDra
   const partial = adjusting ? '' : view?.partial ?? '';
   const waiting = busy && !['waiting_approval', 'retry_wait'].includes(view?.run.status ?? current?.status ?? '');
 
+  const threadId = selected?.id;
   const syncKey = threadSyncKey(selected, runs);
 
   useEffect(() => {
-    if (!selected) return;
+    if (!threadId) return;
     const abort = new AbortController();
     const fail = (cause: unknown) => { if (!abort.signal.aborted) setError(errorMessage(cause)); };
-    void api(`/threads/${selected.id}/subagents`, subagent.array(), { signal: abort.signal }).then((children) => {
+    void api(`/threads/${threadId}/subagents`, subagent.array(), { signal: abort.signal }).then((children) => {
       if (abort.signal.aborted) return;
       const newlyDelivered = children.filter((item) => item.delivered && !delivered.current.has(item.childRunId));
       if (initialized.current && newlyDelivered.length) setBackgroundNotice(newlyDelivered.map((item) => item.title));
@@ -83,13 +84,13 @@ export function Chat({ selected, runs, refresh, showApprovals, mail, incomingDra
       initialized.current = true;
       setChildren(children);
     }).catch(fail);
-    void api(`/threads/${selected.id}/messages`, history, { signal: abort.signal }).then((incoming) => {
+    void api(`/threads/${threadId}/messages`, history, { signal: abort.signal }).then((incoming) => {
       if (abort.signal.aborted) return;
       setHistoryLoaded(true);
       setState((previous) => ({ items: mergeTimeline(previous.items, incoming.items), cursor: previous.cursor ?? incoming.cursor }));
     }).catch(fail);
     return () => abort.abort();
-  }, [selected?.id, syncKey]);
+  }, [threadId, syncKey]);
 
   async function loadEarlier() {
     if (!selected || !state.cursor) return;

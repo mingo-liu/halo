@@ -305,17 +305,18 @@ npm run dev
 npm run dev:web
 ```
 
-通过 Vite 输出的地址访问开发界面。开发验证使用临时数据目录、假提供商或演示模式，避免影响真实数据和调用真实模型。
+通过 Vite 输出的地址访问开发界面。Vite 已启用 React Fast Refresh，兼容的组件修改会保留当前状态。开发验证使用临时数据目录、假提供商或演示模式，避免影响真实数据和调用真实模型。
 
 Halo 使用 Pi Durable、Pi AI、Pi Schema 和 Chord，具体依赖版本以 [package.json](package.json) 和 [package-lock.json](package-lock.json) 为准。
 
 | 命令 | 用途 |
 | --- | --- |
 | `npm ci` | 按锁文件安装依赖 |
-| `npm run check` | TypeScript 类型检查 |
+| `npm run lint` | 使用 Oxlint 检查 React Hooks 和常见错误 |
+| `npm run check` | 运行静态检查，分别检查服务端、浏览器和测试的 TypeScript 类型 |
 | `npm test` | 运行全部测试 |
 | `node --test test/<name>.test.ts` | 运行指定测试文件 |
-| `npm run build` | 类型检查并构建前端 |
+| `npm run build` | 运行全部静态检查并构建前端 |
 | `npm start` | 启动服务，提供 API 和已构建的前端 |
 | `npm run backup -- ./backups` | 停服后创建完整快照 |
 

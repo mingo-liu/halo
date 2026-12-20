@@ -2,6 +2,7 @@ FROM node:26-bookworm-slim AS build
 WORKDIR /app
 COPY package*.json tsconfig*.json ./
 RUN npm ci
+COPY .oxlintrc.json ./
 COPY apps ./apps
 COPY packages ./packages
 RUN npm run build && npm prune --omit=dev

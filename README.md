@@ -334,17 +334,18 @@ npm run dev
 npm run dev:web
 ```
 
-Open the address printed by Vite to access the development interface. Use temporary data directories, fake providers, or demo mode for development checks to avoid affecting real data or calling real models.
+Open the address printed by Vite to access the development interface. Vite uses React Fast Refresh to preserve component state during compatible edits. Use temporary data directories, fake providers, or demo mode for development checks to avoid affecting real data or calling real models.
 
 Halo uses Pi Durable, Pi AI, Pi Schema, and Chord. See [package.json](package.json) and [package-lock.json](package-lock.json) for the dependency versions.
 
 | Command | Purpose |
 | --- | --- |
 | `npm ci` | Install dependencies from the lockfile |
-| `npm run check` | Check TypeScript types |
+| `npm run lint` | Run Oxlint checks for React Hooks and common errors |
+| `npm run check` | Run lint and check TypeScript projects for server, browser and tests |
 | `npm test` | Run all tests |
 | `node --test test/<name>.test.ts` | Run a specific test file |
-| `npm run build` | Check types and build the frontend |
+| `npm run build` | Run all static checks and build the frontend |
 | `npm start` | Start the service, serving the API and built frontend |
 | `npm run backup -- ./backups` | Create a full snapshot after stopping the service |
 
