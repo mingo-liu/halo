@@ -164,3 +164,15 @@ test('timeline projects settled done/error tool results and bash shell metadata 
     },
   ]);
 });
+
+test('invalid optional metadata does not hide readable messages or tool results', () => {
+  const rows = [
+    entry(1, 'halo.background-result', [assistant([{ type: 'text', text: 'delivered' }])], { id: 'invalid' }),
+    entry(2, 'pi.assistant', [assistant([{ type: 'toolCall', id: 'call', name: 'read', arguments: { offset: Infinity } }])]),
+    entry(3, 'pi.tool', [toolResult('call', 'read', 'result')]),
+  ];
+  assert.deepEqual(timeline(rows), [
+    { kind: 'message', role: 'assistant', id: 1, text: 'delivered' },
+    { kind: 'tool', id: 3, callId: 'call', name: 'read', state: 'done', text: 'result', outputTruncated: false },
+  ]);
+});

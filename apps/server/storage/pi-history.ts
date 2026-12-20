@@ -1,13 +1,18 @@
 import { DatabaseSync } from 'node:sqlite';
 
-// Pi Durable 1.9.1 has no deletion API. Keep this tied to its pinned SQLite schema.
+// Recheck the deletion contract before supporting a new Pi Durable schema.
+const supportedSchemaVersion = 3;
+
 export function deletePiHistory(path: string, conversationIds: readonly number[]): void {
+  if (!conversationIds.length) return;
   const db = new DatabaseSync(path);
   const ids = JSON.stringify(conversationIds);
   const selected = 'SELECT value FROM json_each(?)';
   try {
     db.exec('PRAGMA busy_timeout = 5000; PRAGMA synchronous = FULL; BEGIN IMMEDIATE');
     try {
+      const schema = db.prepare('SELECT version FROM durable_schema WHERE singleton = 1').get();
+      if (schema?.version !== supportedSchemaVersion) throw new Error('Unsupported Pi Durable schema for history deletion.');
       if (db.prepare(`SELECT 1 FROM tasks WHERE conversation_id IN (${selected}) AND status != 'terminal' LIMIT 1`).get(ids)) {
         throw new Error('Cannot delete Pi history while its tasks are active.');
       }

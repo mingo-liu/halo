@@ -70,7 +70,11 @@ export class GitHubRegistration {
         method: 'POST', headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2026-03-10' },
         redirect: 'error', signal: AbortSignal.timeout(15_000),
       });
-      if (!response.ok) { await response.body?.cancel(); throw new HttpError(502, 'GitHub 授权失败，请重新连接。'); }
+      if (!response.ok) {
+        await response.body?.cancel();
+        if (response.status === 429) throw new HttpError(429, 'GitHub 授权请求过多，请稍后重试。');
+        throw new HttpError(502, 'GitHub 授权失败，请重新连接。');
+      }
       const parsed = conversion.safeParse(await readBoundedJson(response, oauthMaxBytes));
       if (!parsed.success) throw new HttpError(502, 'GitHub 授权失败，请重新连接。');
       return { generation: pending.generation, app: registeredGitHubApp.parse({
