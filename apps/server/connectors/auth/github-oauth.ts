@@ -1,3 +1,4 @@
+import { callbackUrlSchema, OAuthStateStore } from './oauth-state.ts';
 import { oauthMaxBytes, readBoundedJson } from '../bounded-json.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
@@ -6,11 +7,7 @@ import { HttpError } from '../../errors.ts';
 export const githubCallbackPath = '/api/connectors/github/oauth/callback';
 export const githubOAuthConfig = z.object({
   clientId: z.string().min(1), clientSecret: z.string().min(1),
-  callbackUrl: z.url().refine((value) => {
-    const url = new URL(value);
-    return !url.username && !url.password && !url.search && !url.hash && url.pathname === githubCallbackPath
-      && (url.protocol === 'https:' || (url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)));
-  }, 'GitHub callback must use HTTPS or loopback HTTP and the Halo callback path.'),
+  callbackUrl: callbackUrlSchema(githubCallbackPath, 'GitHub'),
 });
 export type GitHubOAuthConfig = z.infer<typeof githubOAuthConfig>;
 export const refreshableCredential = z.object({
@@ -23,30 +20,29 @@ const tokenResponse = z.union([
     refresh_token: z.string().min(1), refresh_token_expires_in: z.number().int().positive() }),
   z.object({ access_token: z.string().min(1), expires_in: z.undefined(), refresh_token: z.undefined() }),
 ]);
-const callback = z.object({
-  state: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-  code: z.string().min(1).max(500).optional(), error: z.string().max(100).optional(),
-});
-const lifetime = 10 * 60_000;
-type Pending = { verifier: string; generation: number; expiresAt: number };
+type Pending = { verifier: string; generation: number };
 
 export class GitHubOAuth {
   readonly config: GitHubOAuthConfig;
-  readonly #pending = new Map<string, Pending>();
+  readonly #pending: OAuthStateStore<Pending>;
 
-  constructor(config: GitHubOAuthConfig) { this.config = config; }
+  constructor(config: GitHubOAuthConfig) {
+    this.config = config;
+    this.#pending = new OAuthStateStore({
+      provider: 'github', callbackUrl: config.callbackUrl, maxCodeLength: 500,
+      busy: 'GitHub 授权请求过多，请稍后重试。',
+      expired: 'GitHub 授权已过期或校验失败，请重新连接。',
+      denied: 'GitHub 授权已取消。',
+    });
+  }
 
-  cookie(state: string, maxAge = lifetime / 1000): string {
-    const secure = this.config.callbackUrl.startsWith('https:');
-    return `${secure ? '__Host-' : ''}halo_github_oauth=${state}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
+  cookie(state: string, maxAge?: number): string {
+    return this.#pending.cookie(state, maxAge);
   }
 
   begin(generation: number) {
-    for (const [key, value] of this.#pending) if (value.expiresAt <= Date.now()) this.#pending.delete(key);
-    if (this.#pending.size >= 100) throw new HttpError(429, 'GitHub 授权请求过多，请稍后重试。');
-    const state = randomBytes(32).toString('base64url');
     const verifier = randomBytes(32).toString('base64url');
-    this.#pending.set(state, { verifier, generation, expiresAt: Date.now() + lifetime });
+    const state = this.#pending.begin({ verifier, generation });
     const url = new URL('https://github.com/login/oauth/authorize');
     url.search = new URLSearchParams({
       client_id: this.config.clientId, redirect_uri: this.config.callbackUrl, state,
@@ -56,18 +52,8 @@ export class GitHubOAuth {
   }
 
   async complete(query: unknown, cookies: string | undefined) {
-    const parsed = callback.safeParse(query);
-    const name = this.config.callbackUrl.startsWith('https:') ? '__Host-halo_github_oauth=' : 'halo_github_oauth=';
-    const values = cookies?.split(';').map((part) => part.trim()).filter((part) => part.startsWith(name)) ?? [];
-    if (!parsed.success || values.length !== 1 || values[0]?.slice(name.length) !== parsed.data.state) {
-      throw new HttpError(400, 'GitHub 授权已过期或校验失败，请重新连接。');
-    }
-    const pending = this.#pending.get(parsed.data.state);
-    this.#pending.delete(parsed.data.state);
-    if (!pending || pending.expiresAt <= Date.now()) throw new HttpError(400, 'GitHub 授权已过期或校验失败，请重新连接。');
-    if (parsed.data.error) throw new HttpError(403, 'GitHub 授权已取消。');
-    if (!parsed.data.code) throw new HttpError(400, 'GitHub 授权已过期或校验失败，请重新连接。');
-    const credential = await this.exchange({ code: parsed.data.code, redirect_uri: this.config.callbackUrl, code_verifier: pending.verifier });
+    const { pending, code } = this.#pending.consume(query, cookies);
+    const credential = await this.exchange({ code, redirect_uri: this.config.callbackUrl, code_verifier: pending.verifier });
     return { credential, generation: pending.generation };
   }
 

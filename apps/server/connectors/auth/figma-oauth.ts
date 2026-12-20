@@ -1,3 +1,4 @@
+import { callbackUrlSchema, OAuthStateStore } from './oauth-state.ts';
 import { oauthMaxBytes, readBoundedJson } from '../bounded-json.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
@@ -14,11 +15,7 @@ export const figmaScopes = [
 export const figmaOAuthConfig = z.object({
   clientId: z.string().min(1),
   clientSecret: z.string().min(1),
-  callbackUrl: z.url().refine((value) => {
-    const url = new URL(value);
-    return !url.username && !url.password && !url.search && !url.hash && url.pathname === figmaCallbackPath
-      && (url.protocol === 'https:' || (url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)));
-  }, 'Figma callback must use HTTPS or loopback HTTP and the Halo callback path.'),
+  callbackUrl: callbackUrlSchema(figmaCallbackPath, 'Figma'),
 });
 export type FigmaOAuthConfig = z.infer<typeof figmaOAuthConfig>;
 
@@ -39,34 +36,29 @@ const tokenResponse = z.object({
   user_id_string: z.string().optional(),
 });
 
-const callback = z.object({
-  state: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-  code: z.string().min(1).max(4000).optional(),
-  error: z.string().max(100).optional(),
-});
-
-const lifetime = 10 * 60_000;
-type Pending = { verifier: string; generation: number; expiresAt: number };
+type Pending = { verifier: string; generation: number };
 
 export class FigmaOAuth {
   readonly config: FigmaOAuthConfig;
-  readonly #pending = new Map<string, Pending>();
+  readonly #pending: OAuthStateStore<Pending>;
 
   constructor(config: FigmaOAuthConfig) {
     this.config = config;
+    this.#pending = new OAuthStateStore({
+      provider: 'figma', callbackUrl: config.callbackUrl,
+      busy: 'Figma 授权请求过多，请稍后重试。',
+      expired: 'Figma 授权已过期或校验失败，请重新连接。',
+      denied: 'Figma 授权已取消。',
+    });
   }
 
-  cookie(state: string, maxAge = lifetime / 1000): string {
-    const secure = this.config.callbackUrl.startsWith('https:');
-    return `${secure ? '__Host-' : ''}halo_figma_oauth=${state}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
+  cookie(state: string, maxAge?: number): string {
+    return this.#pending.cookie(state, maxAge);
   }
 
   begin(generation: number) {
-    for (const [key, value] of this.#pending) if (value.expiresAt <= Date.now()) this.#pending.delete(key);
-    if (this.#pending.size >= 100) throw new HttpError(429, 'Figma 授权请求过多，请稍后重试。');
-    const state = randomBytes(32).toString('base64url');
     const verifier = randomBytes(32).toString('base64url');
-    this.#pending.set(state, { verifier, generation, expiresAt: Date.now() + lifetime });
+    const state = this.#pending.begin({ verifier, generation });
     const url = new URL('https://www.figma.com/oauth');
     url.search = new URLSearchParams({
       client_id: this.config.clientId,
@@ -81,22 +73,10 @@ export class FigmaOAuth {
   }
 
   async complete(query: unknown, cookies: string | undefined) {
-    const parsed = callback.safeParse(query);
-    const name = this.config.callbackUrl.startsWith('https:') ? '__Host-halo_figma_oauth=' : 'halo_figma_oauth=';
-    const values = cookies?.split(';').map((part) => part.trim()).filter((part) => part.startsWith(name)) ?? [];
-    if (!parsed.success || values.length !== 1 || values[0]?.slice(name.length) !== parsed.data.state) {
-      throw new HttpError(400, 'Figma 授权已过期或校验失败，请重新连接。');
-    }
-    const pending = this.#pending.get(parsed.data.state);
-    this.#pending.delete(parsed.data.state);
-    if (!pending || pending.expiresAt <= Date.now()) {
-      throw new HttpError(400, 'Figma 授权已过期或校验失败，请重新连接。');
-    }
-    if (parsed.data.error) throw new HttpError(403, 'Figma 授权已取消。');
-    if (!parsed.data.code) throw new HttpError(400, 'Figma 授权已过期或校验失败，请重新连接。');
+    const { pending, code } = this.#pending.consume(query, cookies);
     const token = await this.exchange({
       grant_type: 'authorization_code',
-      code: parsed.data.code,
+      code,
       code_verifier: pending.verifier,
       redirect_uri: this.config.callbackUrl,
     });

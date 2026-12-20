@@ -1,5 +1,5 @@
+import { callbackUrlSchema, OAuthStateStore } from './oauth-state.ts';
 import { oauthMaxBytes, readBoundedJson } from '../bounded-json.ts';
-import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { HttpError } from '../../errors.ts';
 
@@ -22,12 +22,7 @@ export const slackUserScopes = [
 export const slackOAuthConfig = z.object({
   clientId: z.string().min(1),
   clientSecret: z.string().min(1),
-  callbackUrl: z.url().refine((value) => {
-    const url = new URL(value);
-    return !url.username && !url.password && !url.search && !url.hash
-      && url.pathname === slackCallbackPath
-      && url.protocol === 'https:';
-  }, 'Slack OAuth callback must use HTTPS (set HALO_ORIGIN=https://...) and the Halo callback path.'),
+  callbackUrl: callbackUrlSchema(slackCallbackPath, 'Slack', true),
 });
 export type SlackOAuthConfig = z.infer<typeof slackOAuthConfig>;
 
@@ -92,14 +87,7 @@ const refreshResponse = z.union([
   }),
 ]);
 
-const callback = z.object({
-  state: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-  code: z.string().min(1).max(4000).optional(),
-  error: z.string().max(100).optional(),
-});
-
-const lifetime = 10 * 60_000;
-type Pending = { generation: number; expiresAt: number };
+type Pending = { generation: number };
 
 function parseSlackScopes(raw: string | undefined): string[] {
   return raw ? raw.split(/[,\s]+/).map((item) => item.trim()).filter(Boolean) : [];
@@ -117,22 +105,24 @@ function throwOAuthError(errorCode: string | undefined): never {
 
 export class SlackOAuth {
   readonly config: SlackOAuthConfig;
-  readonly #pending = new Map<string, Pending>();
+  readonly #pending: OAuthStateStore<Pending>;
 
   constructor(config: SlackOAuthConfig) {
     this.config = config;
+    this.#pending = new OAuthStateStore({
+      provider: 'slack', callbackUrl: config.callbackUrl,
+      busy: 'Slack 授权请求过多，请稍后重试。',
+      expired: 'Slack 授权已过期或校验失败，请重新连接。',
+      denied: 'Slack 授权已取消。',
+    });
   }
 
-  cookie(state: string, maxAge = lifetime / 1000): string {
-    const secure = this.config.callbackUrl.startsWith('https:');
-    return `${secure ? '__Host-' : ''}halo_slack_oauth=${state}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
+  cookie(state: string, maxAge?: number): string {
+    return this.#pending.cookie(state, maxAge);
   }
 
   begin(generation: number) {
-    for (const [key, value] of this.#pending) if (value.expiresAt <= Date.now()) this.#pending.delete(key);
-    if (this.#pending.size >= 100) throw new HttpError(429, 'Slack 授权请求过多，请稍后重试。');
-    const state = randomBytes(32).toString('base64url');
-    this.#pending.set(state, { generation, expiresAt: Date.now() + lifetime });
+    const state = this.#pending.begin({ generation });
     const url = new URL('https://slack.com/oauth/v2/authorize');
     url.search = new URLSearchParams({
       client_id: this.config.clientId,
@@ -144,20 +134,8 @@ export class SlackOAuth {
   }
 
   async complete(query: unknown, cookies: string | undefined) {
-    const parsed = callback.safeParse(query);
-    const name = this.config.callbackUrl.startsWith('https:') ? '__Host-halo_slack_oauth=' : 'halo_slack_oauth=';
-    const values = cookies?.split(';').map((part) => part.trim()).filter((part) => part.startsWith(name)) ?? [];
-    if (!parsed.success || values.length !== 1 || values[0]?.slice(name.length) !== parsed.data.state) {
-      throw new HttpError(400, 'Slack 授权已过期或校验失败，请重新连接。');
-    }
-    const pending = this.#pending.get(parsed.data.state);
-    this.#pending.delete(parsed.data.state);
-    if (!pending || pending.expiresAt <= Date.now()) {
-      throw new HttpError(400, 'Slack 授权已过期或校验失败，请重新连接。');
-    }
-    if (parsed.data.error) throw new HttpError(403, 'Slack 授权已取消。');
-    if (!parsed.data.code) throw new HttpError(400, 'Slack 授权已过期或校验失败，请重新连接。');
-    const exchange = await this.exchangeCode(parsed.data.code);
+    const { pending, code } = this.#pending.consume(query, cookies);
+    const exchange = await this.exchangeCode(code);
     return { ...exchange, generation: pending.generation };
   }
 

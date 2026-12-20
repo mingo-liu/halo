@@ -1,3 +1,4 @@
+import { callbackUrlSchema, OAuthStateStore } from './oauth-state.ts';
 import { oauthMaxBytes, readBoundedJson } from '../bounded-json.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
@@ -8,11 +9,7 @@ export const feishuCallbackPath = '/api/connectors/feishu/oauth/callback';
 export const feishuOAuthConfig = z.object({
   appId: z.string().min(1),
   appSecret: z.string().min(1),
-  callbackUrl: z.url().refine((value) => {
-    const url = new URL(value);
-    return !url.username && !url.password && !url.search && !url.hash && url.pathname === feishuCallbackPath
-      && (url.protocol === 'https:' || (url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)));
-  }, 'Feishu callback must use HTTPS or loopback HTTP and the Halo callback path.'),
+  callbackUrl: callbackUrlSchema(feishuCallbackPath, 'Feishu'),
 });
 export type FeishuOAuthConfig = z.infer<typeof feishuOAuthConfig>;
 
@@ -63,35 +60,30 @@ export type FeishuTokenResponse = {
   scope?: string;
 };
 
-const callback = z.object({
-  state: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-  code: z.string().min(1).max(4000).optional(),
-  error: z.string().max(100).optional(),
-});
-
 const authErrorCodes = new Set([20003, 20004, 20005, 20026, 20037, 20064, 20071, 99991663, 99991664, 99991668, 99991677]);
-const lifetime = 10 * 60_000;
-type Pending = { verifier: string; generation: number; expiresAt: number };
+type Pending = { verifier: string; generation: number };
 
 export class FeishuOAuth {
   readonly config: FeishuOAuthConfig;
-  readonly #pending = new Map<string, Pending>();
+  readonly #pending: OAuthStateStore<Pending>;
 
   constructor(config: FeishuOAuthConfig) {
     this.config = config;
+    this.#pending = new OAuthStateStore({
+      provider: 'feishu', callbackUrl: config.callbackUrl,
+      busy: '飞书授权请求过多，请稍后重试。',
+      expired: '飞书授权已过期或校验失败，请重新连接。',
+      denied: '飞书授权已取消。',
+    });
   }
 
-  cookie(state: string, maxAge = lifetime / 1000): string {
-    const secure = this.config.callbackUrl.startsWith('https:');
-    return `${secure ? '__Host-' : ''}halo_feishu_oauth=${state}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
+  cookie(state: string, maxAge?: number): string {
+    return this.#pending.cookie(state, maxAge);
   }
 
   begin(generation: number) {
-    for (const [key, value] of this.#pending) if (value.expiresAt <= Date.now()) this.#pending.delete(key);
-    if (this.#pending.size >= 100) throw new HttpError(429, '飞书授权请求过多，请稍后重试。');
-    const state = randomBytes(32).toString('base64url');
     const verifier = randomBytes(32).toString('base64url');
-    this.#pending.set(state, { verifier, generation, expiresAt: Date.now() + lifetime });
+    const state = this.#pending.begin({ verifier, generation });
     const url = new URL('https://accounts.feishu.cn/open-apis/authen/v1/authorize');
     url.search = new URLSearchParams({
       client_id: this.config.appId,
@@ -106,20 +98,10 @@ export class FeishuOAuth {
   }
 
   async complete(query: unknown, cookies: string | undefined) {
-    const parsed = callback.safeParse(query);
-    const name = this.config.callbackUrl.startsWith('https:') ? '__Host-halo_feishu_oauth=' : 'halo_feishu_oauth=';
-    const values = cookies?.split(';').map((part) => part.trim()).filter((part) => part.startsWith(name)) ?? [];
-    if (!parsed.success || values.length !== 1 || values[0]?.slice(name.length) !== parsed.data.state) {
-      throw new HttpError(400, '飞书授权已过期或校验失败，请重新连接。');
-    }
-    const pending = this.#pending.get(parsed.data.state);
-    this.#pending.delete(parsed.data.state);
-    if (!pending || pending.expiresAt <= Date.now()) throw new HttpError(400, '飞书授权已过期或校验失败，请重新连接。');
-    if (parsed.data.error) throw new HttpError(403, '飞书授权已取消。');
-    if (!parsed.data.code) throw new HttpError(400, '飞书授权已过期或校验失败，请重新连接。');
+    const { pending, code } = this.#pending.consume(query, cookies);
     const token = await this.exchange({
       grant_type: 'authorization_code',
-      code: parsed.data.code,
+      code,
       redirect_uri: this.config.callbackUrl,
       code_verifier: pending.verifier,
     });
