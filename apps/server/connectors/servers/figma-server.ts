@@ -141,7 +141,7 @@ const figmaCommentsResponseSchema = z.object({
 
 const figmaImagesResponseSchema = z.object({
   err: z.string().nullable().optional(),
-  images: z.record(z.string(), z.string().nullable()),
+  images: z.record(z.string(), z.url({ protocol: /^https$/ }).nullable()),
 });
 
 type SummarizedPaint = {

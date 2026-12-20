@@ -34,7 +34,9 @@ const acknowledgmentPattern = /^(?:ok(?:ay)?|yes|no|yep|nope|sure|thanks?|thx|go
 const secretPatterns = [
   /\bsk-[A-Za-z0-9_-]{16,}\b/,
   /\bgh[pousr]_[A-Za-z0-9]{20,}\b/,
-  /\bAIza[0-9A-Za-z_-]{30,}\b/,
+  /\bAIza[0-9A-Za-z_-]{30,}/,
+  /\bya29\.[\w.-]+|\b1\/\/[\w-]{12,}/,
+  /\bxox[baprs]-[\w-]+|\bxapp-[\w-]+|\bxoxe(?:\.xox[bp]|-\d+)-[\w-]+/i,
   /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}\b/i,
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
   /\b(?:api[_-]?key|secret|password|token)\s*[:=]\s*['"]?[A-Za-z0-9._~+/=-]{12,}/i,
@@ -159,6 +161,8 @@ function extractJsonObject(raw: string): unknown {
 
 function sanitizeError(error: unknown): string {
   const message = error instanceof Error ? error.message : 'Memory distillation failed.';
+  // A secret may span multiple lines or appear more than once in a provider error.
+  if (containsSecret(message)) return 'Memory distillation failed. [redacted]';
   return message.replaceAll(/sk-[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9]+|Bearer\s+\S+/gi, '[redacted]').slice(0, 300);
 }
 

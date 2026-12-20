@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { HttpError } from '../../errors.ts';
 
@@ -13,6 +13,14 @@ export function callbackUrlSchema(path: string, provider: string, httpsOnly = fa
   }, httpsOnly
     ? `${provider} OAuth callback must use HTTPS (set HALO_ORIGIN=https://...) and the Halo callback path.`
     : `${provider} callback must use HTTPS or loopback HTTP and the Halo callback path.`);
+}
+
+export function matchesStateCookie(cookies: string | undefined, prefix: string, state: string): boolean {
+  const matches = cookies?.split(';').map((part) => part.trim()).filter((part) => part.startsWith(prefix));
+  if (matches?.length !== 1 || !matches[0]) return false;
+  const actual = Buffer.from(matches[0].slice(prefix.length));
+  const expected = Buffer.from(state);
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
 type Options = {
@@ -59,8 +67,7 @@ export class OAuthStateStore<T> {
 
   consume(query: unknown, cookies: string | undefined) {
     const parsed = this.#callback.safeParse(query);
-    const values = cookies?.split(';').map((part) => part.trim()).filter((part) => part.startsWith(this.#name)) ?? [];
-    if (!parsed.success || values.length !== 1 || values[0] !== this.#name + parsed.data.state) {
+    if (!parsed.success || !matchesStateCookie(cookies, this.#name, parsed.data.state)) {
       throw new HttpError(400, this.#options.expired);
     }
     const { state, code, error } = parsed.data;
