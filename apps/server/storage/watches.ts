@@ -1,3 +1,4 @@
+import { sqlBoolean, sqliteQueries } from './sqlite-helpers.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { z } from 'zod';
@@ -71,8 +72,6 @@ export const watchBaselineSchema = z.union([
   calendarAllDayBaselineSchema,
 ]);
 export type WatchBaseline = z.infer<typeof watchBaselineSchema>;
-
-const sqlBoolean = z.union([z.literal(0), z.literal(1)]).transform(Boolean);
 
 const storedJson = z.string().transform((value, ctx): unknown => {
   try { return JSON.parse(value); }
@@ -345,18 +344,15 @@ export function formatWatchInstant(ms: number, timezone: string): string {
 
 export class Watches {
   readonly #db: DatabaseSync;
+  readonly #one;
   readonly #tx: Tx;
   readonly #queuePush: (eventId: string) => void;
 
   constructor(db: DatabaseSync, tx: Tx, queuePush: (eventId: string) => void) {
     this.#db = db;
+    this.#one = sqliteQueries(db).one;
     this.#tx = tx;
     this.#queuePush = queuePush;
-  }
-
-  #one<T>(parser: z.ZodType<T>, sql: string, ...bindings: SQLInputValue[]): T | undefined {
-    const result = this.#db.prepare(sql).get(...bindings);
-    return result === undefined ? undefined : parser.parse(result);
   }
 
   count(): number {

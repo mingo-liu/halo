@@ -1,10 +1,12 @@
+import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { Store } from '../apps/server/storage/store.ts';
 
 test('only an active distillation job in the queued generation shows retry diagnostics', (t) => {
-  const store = new Store(':memory:');
+  const db = new DatabaseSync(':memory:');
+  const store = new Store(db);
   t.after(() => store.close());
   const memory = store.memory;
   const threadId = randomUUID();
@@ -26,15 +28,15 @@ test('only an active distillation job in the queued generation shows retry diagn
   assert.equal(jobs.length, 3);
   assert.partialDeepStrictEqual(jobs[0], { state: 'parked', attempts: 3, lastError: 'retry later' });
   for (const job of jobs.slice(1)) assert.partialDeepStrictEqual(job, { attempts: 0, lastError: null });
-  store.plans.db.exec('UPDATE memory_distill_queue SET generation = generation + 1');
+  db.exec('UPDATE memory_distill_queue SET generation = generation + 1');
   assert.partialDeepStrictEqual(memory.listDistillJobs()[0], { attempts: 0, lastError: null });
 });
 
 test('corrupt watch rows warn without exposing content, preserve pagination and fail export', (t) => {
-  const store = new Store(':memory:');
+  const db = new DatabaseSync(':memory:');
+  const store = new Store(db);
   t.after(() => store.close());
   const warnings = t.mock.method(process, 'emitWarning', () => {});
-  const db = store.plans.db;
   const input = {
     title: 'Issue', timezone: 'UTC', intervalMinutes: 15,
     rule: { kind: 'github.issue_state', owner: 'octo', repository: 'halo', number: 7 },
