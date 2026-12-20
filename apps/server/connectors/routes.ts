@@ -94,82 +94,41 @@ export function registerConnectorRoutes(
     }
   });
 
-  server.get(githubCallbackPath, { logLevel: 'silent' }, async (request, reply) => {
-    const { connectors, runtime } = current();
-    let result = 'connected';
-    try {
-      await connectors.completeGitHubAuthorization(request.query, request.headers.cookie);
-      runtime.notifyAllRuns();
-      void runtime.tick();
-    } catch (error) {
-      result = error instanceof HttpError && error.statusCode === 403 ? 'denied'
-        : error instanceof HttpError && error.statusCode === 400 ? 'expired' : 'failed';
-    }
-    if (connectors.githubOAuth) reply.header('set-cookie', connectors.githubOAuth.cookie('', 0));
-    return reply.code(303).redirect(`/settings?section=connectors&github=${result}`);
-  });
+  function registerOAuthCallback(
+    path: string,
+    provider: 'github' | 'figma' | 'google' | 'slack' | 'feishu',
+    complete: (manager: ConnectorManager, query: unknown, cookies?: string) => Promise<void | string | undefined>,
+  ) {
+    server.get(path, { logLevel: 'silent' }, async (request, reply) => {
+      const { connectors, runtime } = current();
+      let result = 'connected';
+      let reviewCookie: string | void = undefined;
+      try {
+        reviewCookie = await complete(connectors, request.query, request.headers.cookie);
+        runtime.notifyAllRuns();
+        void runtime.tick();
+      } catch (error) {
+        const status = error instanceof HttpError ? error.statusCode : undefined;
+        result = status === 403 ? 'denied' : status === 400 ? 'expired'
+          : provider === 'google' && status === 409 ? 'changed' : 'failed';
+      }
+      const oauth = connectors[`${provider}OAuth`];
+      if (oauth) {
+        const clear = oauth.cookie('', 0);
+        reply.header('set-cookie', reviewCookie ? [clear, reviewCookie] : clear);
+      }
+      if (provider === 'google') {
+        const parsed = z.object({ state: googleOAuthState }).safeParse(request.query);
+        const fragment = new URLSearchParams({ googleOAuth: parsed.success ? parsed.data.state : '', result });
+        return reply.code(303).redirect(`/settings?section=connectors#${fragment}`);
+      }
+      return reply.code(303).redirect(`/settings?section=connectors&${provider}=${result}`);
+    });
+  }
 
-  server.get(figmaCallbackPath, { logLevel: 'silent' }, async (request, reply) => {
-    const { connectors, runtime } = current();
-    let result = 'connected';
-    try {
-      await connectors.completeFigmaAuthorization(request.query, request.headers.cookie);
-      runtime.notifyAllRuns();
-      void runtime.tick();
-    } catch (error) {
-      result = error instanceof HttpError && error.statusCode === 403 ? 'denied'
-        : error instanceof HttpError && error.statusCode === 400 ? 'expired' : 'failed';
-    }
-    if (connectors.figmaOAuth) reply.header('set-cookie', connectors.figmaOAuth.cookie('', 0));
-    return reply.code(303).redirect(`/settings?section=connectors&figma=${result}`);
-  });
-
-  server.get(googleCallbackPath, { logLevel: 'silent' }, async (request, reply) => {
-    const { connectors, runtime } = current();
-    let result = 'connected';
-    let reviewCookie: string | undefined;
-    try {
-      reviewCookie = await connectors.completeGoogleAuthorization(request.query, request.headers.cookie);
-      runtime.notifyAllRuns();
-      void runtime.tick();
-    } catch (error) {
-      result = error instanceof HttpError && error.statusCode === 403 ? 'denied'
-        : error instanceof HttpError && error.statusCode === 400 ? 'expired'
-        : error instanceof HttpError && error.statusCode === 409 ? 'changed' : 'failed';
-    }
-    if (connectors.googleOAuth) reply.header('set-cookie', [connectors.googleOAuth.cookie('', 0), ...(reviewCookie ? [reviewCookie] : [])]);
-    const parsed = z.object({ state: googleOAuthState }).safeParse(request.query);
-    const fragment = new URLSearchParams({ googleOAuth: parsed.success ? parsed.data.state : '', result });
-    return reply.code(303).redirect(`/settings?section=connectors#${fragment}`);
-  });
-
-  server.get(slackCallbackPath, { logLevel: 'silent' }, async (request, reply) => {
-    const { connectors, runtime } = current();
-    let result = 'connected';
-    try {
-      await connectors.completeSlackAuthorization(request.query, request.headers.cookie);
-      runtime.notifyAllRuns();
-      void runtime.tick();
-    } catch (error) {
-      result = error instanceof HttpError && error.statusCode === 403 ? 'denied'
-        : error instanceof HttpError && error.statusCode === 400 ? 'expired' : 'failed';
-    }
-    if (connectors.slackOAuth) reply.header('set-cookie', connectors.slackOAuth.cookie('', 0));
-    return reply.code(303).redirect(`/settings?section=connectors&slack=${result}`);
-  });
-
-  server.get(feishuCallbackPath, { logLevel: 'silent' }, async (request, reply) => {
-    const { connectors, runtime } = current();
-    let result = 'connected';
-    try {
-      await connectors.completeFeishuAuthorization(request.query, request.headers.cookie);
-      runtime.notifyAllRuns();
-      void runtime.tick();
-    } catch (error) {
-      result = error instanceof HttpError && error.statusCode === 403 ? 'denied'
-        : error instanceof HttpError && error.statusCode === 400 ? 'expired' : 'failed';
-    }
-    if (connectors.feishuOAuth) reply.header('set-cookie', connectors.feishuOAuth.cookie('', 0));
-    return reply.code(303).redirect(`/settings?section=connectors&feishu=${result}`);
-  });
+  registerOAuthCallback(githubCallbackPath, 'github', (manager, query, cookies) => manager.completeGitHubAuthorization(query, cookies));
+  registerOAuthCallback(figmaCallbackPath, 'figma', (manager, query, cookies) => manager.completeFigmaAuthorization(query, cookies));
+  registerOAuthCallback(googleCallbackPath, 'google', (manager, query, cookies) => manager.completeGoogleAuthorization(query, cookies));
+  registerOAuthCallback(slackCallbackPath, 'slack', (manager, query, cookies) => manager.completeSlackAuthorization(query, cookies));
+  registerOAuthCallback(feishuCallbackPath, 'feishu', (manager, query, cookies) => manager.completeFeishuAuthorization(query, cookies));
 }
