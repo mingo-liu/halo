@@ -80,6 +80,8 @@ Choose **Settings → General → Interface language** to switch between Simplif
 
 Halo loads Markdown rendering, secondary pages and English translations on demand. Code blocks highlight Bash, CSS, diff, Go, JavaScript, JSON, Python, SQL, TypeScript, XML/HTML and YAML. Other languages remain available as plain code with copy and download controls.
 
+In **Settings → General**, you can switch the response language back to its saved value before closing settings. Choose **Not set** to clear the preference. This leaves the interface language unchanged.
+
 ### Research and background tasks
 
 Give a specific request, for example:
