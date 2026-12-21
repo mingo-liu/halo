@@ -1,3 +1,4 @@
+import { answerLanguages } from './answer-languages.ts';
 import { t } from '../i18n/index.ts';
 import { Database, FileText, PanelsTopLeft, Plug, Shield, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -127,9 +128,10 @@ export function SettingsDialog({ value, requests, loaded, loadError, initialSect
                 <form aria-labelledby="preferences-heading" onSubmit={(event) => event.preventDefault()}>
                   <div className="settings-card">
                     <label className="settings-row">{t('语言')}<select name="language" value={draft.language} onChange={(event) => edit('language', event.target.value)}>
-                      {!['简体中文', 'English'].includes(draft.language) && <option value={draft.language}>{draft.language || t('未设置')}</option>}
-                      <option value="简体中文" lang="zh-CN">简体中文</option>
-                      <option value="English" lang="en">English</option>
+                      {answerLanguages(current.language, draft.language).map(language =>
+                        <option key={language} value={language} lang={language === '简体中文' ? 'zh-CN' : language === 'English' ? 'en' : undefined}>
+                          {language || t('未设置')}
+                        </option>)}
                     </select></label>
                     <label className="settings-row settings-textarea">{t('输出格式')}<textarea name="format" rows={2} maxLength={400} value={draft.format} onChange={(event) => edit('format', event.target.value)} placeholder={t('例如：简洁、分点回答')} /></label>
                     <label className="settings-row settings-textarea">{t('关注主题')}<textarea name="topics" rows={2} maxLength={400} value={draft.topics} onChange={(event) => edit('topics', event.target.value)} placeholder={t('添加关注的主题')} /></label>
