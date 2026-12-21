@@ -128,3 +128,4 @@ export type Schedule = z.infer<typeof schedule>;
 export type TimelineItem = z.infer<typeof timelineItem>;
 export type History = z.infer<typeof history>;
 export type RunView = z.infer<typeof runView>;
+export * from './automations.ts';

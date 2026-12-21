@@ -8,11 +8,13 @@ import { Notice } from '../../shared/ui.tsx';
 import { date, days, formatted } from './format.ts';
 
 export function ScheduleEditor({
+  initialKind,
   old,
   origin,
   close,
   refresh,
 }: {
+  initialKind?: Schedule['kind'];
   old?: Schedule;
   origin?: Run;
   close: () => void;
@@ -20,7 +22,7 @@ export function ScheduleEditor({
 }) {
   const p = old?.period;
   const [freq, setFreq] = useState<string>(p?.kind === 'weekly' ? 'weekdays' : (p?.kind ?? 'once'));
-  const [kind, setKind] = useState(old?.kind ?? (origin ? 'agent' : 'reminder'));
+  const [kind, setKind] = useState(old?.kind ?? (origin ? 'agent' : initialKind ?? 'reminder'));
   const [times, setTimes] = useState<string[]>([]);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);

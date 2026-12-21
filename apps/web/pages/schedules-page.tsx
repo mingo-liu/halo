@@ -13,25 +13,25 @@ import {
 } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { run, schedule } from '../../../packages/contracts/index.ts';
-import type { Schedule, Run } from '../../../packages/contracts/index.ts';
+import type { AutomationSummary, Schedule, Run } from '../../../packages/contracts/index.ts';
 import { api, errorMessage, success } from '../shared/api.ts';
 import { navigate, useLocation } from '../shared/navigation.tsx';
 import { Blank, Notice, PageTitle } from '../shared/ui.tsx';
 import type { SettingsSection } from '../settings/settings-dialog.tsx';
-import { WatchesPanel } from './watches-panel.tsx';
+import { useWatchControls } from './watches-panel.tsx';
 import './schedules-page.css';
 import { date, describe, formatted, labels, types } from './schedules/format.ts';
 import { ScheduleEditor } from './schedules/schedule-editor.tsx';
 import { ScheduleHistory } from './schedules/schedule-history.tsx';
 
 export function Schedules({
-  items,
+  items = [],
   origin,
   refresh,
   demo,
   openSettings,
 }: {
-  items: Schedule[];
+  items?: AutomationSummary[];
   origin?: Run;
   refresh: () => void;
   demo: boolean;
@@ -57,7 +57,7 @@ export function Schedules({
   }
   const [form, setForm] = useState<Schedule | 'new' | undefined>(origin ? 'new' : undefined);
   const [error, setError] = useState('');
-  const [expanded, setExpanded] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(params.get('plan'));
   const [filter, setFilter] = useState('');
   const [busy, setBusy] = useState(false);
   const focus = params.get('plan');
@@ -73,25 +73,33 @@ export function Schedules({
       setBusy(false);
     }
   }
+  const watches = useWatchControls({
+    demo, openSettings, focusWatchId: focusWatch, refreshInbox: refresh,
+    blockedCount: items.filter(row => row.item.status === 'blocked').length,
+  });
+  const focused = (row: AutomationSummary) => row.item.id === (row.kind === 'watch' ? focusWatch : focus);
   const list = items
-    .filter((i) => (!kind || i.kind === kind) && (!filter || i.status === filter))
-    .sort(
-      (a, b) =>
-        Number(b.id === focus) - Number(a.id === focus) ||
-        Number(b.status === 'pending') - Number(a.status === 'pending'),
-    );
+    .filter(row => (!kind || (row.kind === 'watch' ? 'watches' : row.item.kind) === kind)
+      && (!filter || row.item.status === filter))
+    .sort((a, b) => Number(focused(b)) - Number(focused(a)));
   return (
     <div className="page plans-page">
       <PageTitle
-        title={t('提醒与计划')}
+        title={t('自动化')}
         description={t('提醒直接送达收件箱，智能任务按时运行，持续关注在授权有效期间静默检查外部变化。')}
         action={
-          kind !== 'watches' ? (
-            <button type="button" className="button primary" onClick={() => setForm('new')}>
-              <Plus size={16} />
-              {t('新建计划')}
-            </button>
-          ) : undefined
+          <div className="automation-actions">
+            {kind !== 'watches' && (
+              <button className="button primary" disabled={watches.editing} onClick={() => setForm('new')}>
+                <Plus size={16} />{t('新建计划')}
+              </button>
+            )}
+            {(!kind || kind === 'watches') && (
+              <button className={kind ? 'button primary' : 'button secondary'} disabled={!!form} onClick={watches.create}>
+                <Plus size={16} />{t('新建关注')}
+              </button>
+            )}
+          </div>
         }
       />
       <div className="plan-toolbar">
@@ -102,24 +110,20 @@ export function Schedules({
             </button>
           ))}
         </div>
-        {kind !== 'watches' && (
-          <label className="plan-filter">
-            <ListFilter size={15} aria-hidden />
-            <select aria-label={t('筛选')} value={filter} onChange={(e) => setFilter(e.target.value)}>
-              <option value="">{t('全部状态')}</option>
-              {Object.entries(labels).map(([key, label]) => (
-                <option key={key} value={key}>
-                  {t(label)}
-                </option>
-              ))}
-            </select>
-            <ChevronDown size={14} aria-hidden />
-          </label>
-        )}
+        <label className="plan-filter">
+          <ListFilter size={15} aria-hidden />
+          <select aria-label={t('筛选')} value={filter} onChange={(e) => setFilter(e.target.value)}>
+            <option value="">{t('全部状态')}</option>
+            {Object.entries({ ...labels, blocked: '已阻塞' }).map(([key, label]) => (
+              <option key={key} value={key}>
+                {t(label)}
+              </option>
+            ))}
+          </select>
+          <ChevronDown size={14} aria-hidden />
+        </label>
       </div>
-      {kind === 'watches' ? (
-        <WatchesPanel demo={demo} focusWatchId={focusWatch} openSettings={openSettings} refreshInbox={refresh} />
-      ) : (<>
+      {watches.controls}
       {!target && <Notice error={error} />}
       <dialog ref={dialog} className="thread-dialog" aria-labelledby="plan-confirm-heading"
         aria-describedby="plan-confirm-description" onCancel={event => { if (busy) event.preventDefault(); }}
@@ -152,6 +156,7 @@ export function Schedules({
       {form && (
         <ScheduleEditor
           key={form === 'new' ? 'new' : form.id}
+          initialKind={kind === 'agent' ? 'agent' : 'reminder'}
           old={form === 'new' ? undefined : form}
           origin={origin}
           close={() => {
@@ -161,12 +166,12 @@ export function Schedules({
           refresh={refresh}
         />
       )}
-      {!items.length && !form && (
-        <Blank title={t('暂无执行计划')} text={t('在对话中告诉 Halo 何时提醒你，或在这里新建计划。')} />
+      {!items.length && !form && !watches.editing && (
+        <Blank title={t('暂无自动化')} text={t('新建提醒、智能任务或持续关注，也可以在对话中提出要求。')} />
       )}
       {!!items.length && !list.length && (
         <div className="plan-empty">
-          {t('没有符合筛选条件的计划')}
+          {t('没有符合筛选条件的自动化')}
           <button
             className="button subtle"
             onClick={() => {
@@ -179,7 +184,9 @@ export function Schedules({
         </div>
       )}
       <div className="plan-list">
-        {list.map((i) => {
+        {list.map(row => {
+          if (row.kind === 'watch') return watches.renderWatch(row);
+          const i = row.item;
           const path = '/schedules/' + i.id;
           const terminal = i.status === 'cancelled' || i.status === 'completed';
           const version = { expectedVersion: i.version };
@@ -196,7 +203,7 @@ export function Schedules({
           const Icon = i.kind === 'agent' ? CalendarDays : Bell;
           const Timing = i.period.kind === 'once' ? Clock3 : Repeat2;
           return (
-            <article className="plan-item" key={i.id}>
+            <article className="plan-item" key={'schedule:' + i.id}>
               <button
                 className="plan-summary"
                 aria-expanded={open}
@@ -213,9 +220,9 @@ export function Schedules({
                     <Timing size={14} />
                     {describe(i)}
                   </span>
-                  {i.nextRunAt && i.period.kind !== 'once' && (
+                  {row.next && i.period.kind !== 'once' && (
                     <span className="plan-next">
-                      {t('下次执行')} {formatted(i.nextRunAt, i.timezone)}
+                      {t('下次执行')} {formatted(row.next.time, i.timezone)}
                     </span>
                   )}
                 </span>
@@ -240,7 +247,7 @@ export function Schedules({
                 {open && <ScheduleHistory id={i.id} key={i.version} />}
                 {!terminal && (
                   <div className="actions">
-                    {i.kind === 'agent' && (
+                    {row.capabilities.includes('trial') && (
                       <button
                         disabled={busy}
                         className="button secondary"
@@ -285,7 +292,6 @@ export function Schedules({
           );
         })}
       </div>
-      </>)}
     </div>
   );
 }
