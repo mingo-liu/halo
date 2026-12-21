@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { test } from 'node:test';
-import { connectorView, inboxItem, run, runView, thread, watchEventsPage, watchView } from '../packages/contracts/index.ts';
+import { automationSummary, connectorView, inboxItem, run, runView, thread, watchEventsPage, watchView } from '../packages/contracts/index.ts';
 import { readConfig } from '../apps/server/config.ts';
 import { createServer } from '../apps/server/http.ts';
 import { configureModel } from './fixtures/model-settings.ts';
@@ -168,7 +168,8 @@ test('HTTP watch lifecycle: GitHub issue polling, inbox delivery, snooze rejecti
   assert.equal((await server.inject({ method: 'POST', url: '/api/watches', headers, payload })).statusCode, 410);
 });
 
-test('propose_watch tool creates a single pending draft with zero external fetches and zero watch-triggered model calls', async (t) => {
+for (const name of ['propose_watch', 'propose_follow_up']) {
+test(`${name} creates one pending draft without starting external checks`, async (t) => {
   let modelCalls = 0;
   let step = 0;
   const fixture = modelServer(async (req, res) => {
@@ -183,10 +184,10 @@ test('propose_watch tool creates a single pending draft with zero external fetch
           id: randomUUID(),
           type: 'function',
           function: {
-            name: 'propose_watch',
+            name,
             arguments: JSON.stringify({
               kind: 'github.issue_state',
-              title: '关注 Halo #88',
+              [name === 'propose_watch' ? 'title' : 'goal']: '关注 Halo #88',
               owner: 'octo',
               repository: 'halo',
               number: 88,
@@ -241,6 +242,16 @@ test('propose_watch tool creates a single pending draft with zero external fetch
     const view = runView.parse((await server.inject({ url: `/api/runs/${submitted.id}` })).json());
     if (view.run.status === 'succeeded') {
       const watches = watchView.array().parse((await server.inject({ url: '/api/watches' })).json());
+      if (name === 'propose_follow_up') {
+        assert.equal(watches.length, 0);
+        const list = automationSummary.array().parse((await server.inject('/api/automations')).json());
+        assert.equal(list.length, 1);
+        assert.equal(list[0]?.kind, 'follow_up');
+        assert.equal(list[0]?.item.status, 'pending');
+        assert.equal(list[0]?.item.sourceRunId, submitted.id);
+        assert.equal(modelCalls, 2);
+        return;
+      }
       assert.equal(watches.length, 1);
       assert.equal(watches[0]?.status, 'pending');
       assert.equal(watches[0]?.sourceRunId, submitted.id);
@@ -250,5 +261,6 @@ test('propose_watch tool creates a single pending draft with zero external fetch
     }
     await setTimeout(50);
   }
-  assert.fail('propose_watch run timed out');
+  assert.fail(name + ' run timed out');
 });
+}

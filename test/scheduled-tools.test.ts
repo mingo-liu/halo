@@ -29,7 +29,7 @@ test('scheduled calls are blocked before reserving budget or recording an operat
     const conversationId = ++taskId;
     store.setConversation(run.threadId, conversationId);
     store.dispatchAttempt(store.createAttempt(run.id, 0), conversationId);
-    for (const name of ['propose_email', 'propose_watch', 'drive__create_folder']) {
+    for (const name of ['propose_email', 'propose_watch', 'propose_follow_up', 'drive__create_folder']) {
       const decision: unknown = await handlers.beforeTool({ name, id: randomUUID(), arguments: {} }, { taskId: ++taskId, conversationId });
       assert.ok(decision && typeof decision === 'object' && 'block' in decision && decision.block, name);
     }

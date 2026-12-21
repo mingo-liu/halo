@@ -6,6 +6,7 @@ import { workspaceDirectory } from '../agent/workspace-memory.ts';
 import { acquireDataLock } from './data-lock.ts';
 import { recoverWorkspace } from './data-files.ts';
 import { MailDrafts } from './mail-drafts.ts';
+import { FollowUps } from './follow-ups.ts';
 import { Watches } from './watches.ts';
 
 async function fsyncPath(path: string): Promise<void> {
@@ -51,6 +52,7 @@ try {
   try {
     MailDrafts.quarantineBackup(copy);
     Watches.quarantineBackup(copy);
+    FollowUps.quarantineBackup(copy);
   } finally { copy.close(); }
   if (existsSync(join(data, 'connector.key'))) {
     await copyFile(join(data, 'connector.key'), join(working, 'connector.key'));

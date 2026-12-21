@@ -220,9 +220,10 @@ export class WatchWorker {
     }
 
     try {
+      const deadline = this.#store.followUps.deadline(claimed.watch.id);
       const observation = await this.#reader.observe({
         input: claimed.watch.input,
-        etag: claimed.state.baseline ? claimed.state.etag : null,
+        etag: claimed.state.baseline && !(deadline && claimed.startedAt >= deadline) ? claimed.state.etag : null,
         expected: { subject: claimed.subject, serviceRevision: claimed.serviceRevision },
         signal,
         now: claimed.startedAt,
@@ -235,6 +236,7 @@ export class WatchWorker {
         : undefined;
 
       const evaluation = evaluateWatch({
+        followUpDeadline: deadline,
         input: claimed.watch.input,
         baseline: claimed.state.baseline,
         etag: claimed.state.etag,

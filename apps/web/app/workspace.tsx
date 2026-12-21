@@ -2,7 +2,7 @@ import { t } from '../i18n/index.ts';
 import { Archive, Bell, CalendarClock, CheckCircle2, ListTodo, Menu, MessageSquare, PanelRight, Plus, Search, Settings as SettingsIcon, ShieldCheck, X } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { automationSummary, accessRequest, inboxItem, isTerminal, preferences, run as runSchema, schedule as scheduleSchema, thread as threadSchema } from '../../../packages/contracts/index.ts';
-import type { AutomationSummary, AccessRequest, InboxItem, Preferences, Run, Schedule, Thread, WatchInboxItem } from '../../../packages/contracts/index.ts';
+import type { AutomationSummary, AccessRequest, InboxItem, Preferences, Run, Schedule, Thread, WatchInboxItem, FollowUpInbox } from '../../../packages/contracts/index.ts';
 import { api, errorMessage } from '../shared/api.ts';
 import { startVisibilityPolling } from '../shared/polling.ts';
 import { Link, navigate, useLocation } from '../shared/navigation.tsx';
@@ -75,12 +75,12 @@ export function Workspace({ demo }: { demo: boolean }) {
     setContextOpen(false);
     setSettingsSection(section);
   }
-  function continueWatchInMainChat(item: WatchInboxItem) {
+  function continueWatchInMainChat(item: WatchInboxItem | FollowUpInbox) {
     const lines = [
-      `${t('持续关注通知')}：${item.title}`,
+      `${t(item.kind === 'follow_up' ? '主动跟进' : '持续关注通知')}：${item.title}`,
       item.body,
       `${t('观测时间')}：${dateText(item.time)}`,
-      ...(item.sourceUrl ? [`${t('来源')}：${item.sourceUrl}`] : []),
+      ...(item.kind === 'watch' && item.sourceUrl ? [`${t('来源')}：${item.sourceUrl}`] : []),
       '',
       t('请帮我处理这项变化：'),
     ];

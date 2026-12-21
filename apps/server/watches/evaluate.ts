@@ -176,7 +176,9 @@ function formatRange(
   return `${formatWatchInstant(state.startMs, timezone)} - ${formatWatchInstant(state.endMs, timezone)}`;
 }
 
-export function evaluateWatch(params: {
+type EvaluationInput = {
+  // undefined identifies an independent watch. A follow-up can have no deadline.
+  followUpDeadline?: number | null;
   input: WatchInput;
   baseline: WatchBaseline | null;
   etag: string | null;
@@ -185,7 +187,38 @@ export function evaluateWatch(params: {
   observedAt: number;
   gap?: WatchGap;
   jitter?: number;
-}): WatchEvaluationResult {
+};
+
+export function evaluateWatch(params: EvaluationInput): WatchEvaluationResult {
+  const result = evaluateObservation(params);
+  const { followUpDeadline, input, observation, observedAt, startedAt, gap } = params;
+  if (followUpDeadline === undefined || result.nextStatus === 'blocked') return result;
+  if (observation.kind === 'github.issue_state') {
+    if (!params.baseline && observation.state === 'closed') {
+      const reason = observation.stateReason ? ` (${observation.stateReason})` : '';
+      result.event = makeEvent(input, 'issue_state', `Issue 当前已关闭${reason}。`, observedAt, observation.updatedAt, true, gap);
+    }
+    if (!result.event && followUpDeadline !== null && startedAt >= followUpDeadline) {
+      result.event = makeEvent(input, 'timeout', `已到复查时间，Issue 状态为 ${observation.state}。`, observedAt, observation.updatedAt, true, gap);
+    }
+    if (result.event && followUpDeadline !== null && startedAt >= followUpDeadline && result.event.kind === 'issue_state') {
+      result.event.delta.summary += ' 已到复查时间。';
+    }
+  }
+  if (observation.kind === 'github.not_modified' && followUpDeadline && startedAt >= followUpDeadline) {
+    throw new Error('Full issue state required at deadline');
+  }
+  if (observation.kind === 'calendar.event_time' && result.nextStatus === 'completed') {
+    if (observation.cancelled && !result.event) {
+      result.event = makeEvent(input, 'cancelled', '日程已取消。', observedAt, observation.updatedAt, true, gap);
+    } else if (result.event?.kind === 'rescheduled') result.event.delta.summary += ' 日程已结束。';
+  }
+  if (result.event) return { ...result, nextStatus: 'completed', nextCheckAt: null };
+  if (followUpDeadline && result.nextCheckAt) result.nextCheckAt = Math.min(result.nextCheckAt, followUpDeadline);
+  return result;
+}
+
+function evaluateObservation(params: EvaluationInput): WatchEvaluationResult {
   const { input, baseline, etag, observation, startedAt, observedAt, gap, jitter = Math.random() } = params;
   const regularNext = observedAt + regularCheckDelayMs(input.intervalMinutes, jitter);
 
@@ -221,8 +254,9 @@ export function evaluateWatch(params: {
       };
     }
 
+    const seen = new Set(baseline?.kind === 'gmail.reply' ? baseline.seen : []);
     const candidates = observation.messages.filter(
-      (msg) => msg.id !== anchor.id && !msg.labelIds.some((label) => EXCLUDED_GMAIL_LABELS.has(label)),
+      (msg) => msg.id !== anchor.id && !seen.has(msg.id) && !msg.labelIds.some((label) => EXCLUDED_GMAIL_LABELS.has(label)),
     );
 
     let incompleteTimestamp = false;
@@ -256,6 +290,14 @@ export function evaluateWatch(params: {
     const winner = matches[0];
     const nextBaseline: WatchBaseline = { kind: 'gmail.reply', anchorSentAt: anchor.internalDate };
 
+    if (params.followUpDeadline !== undefined) {
+      for (const msg of matches) seen.add(msg.id);
+      if (seen.size > 2000 || incompleteTimestamp || unparseableFrom || sameTimestampBoundary) {
+        return { nextStatus: 'blocked', statusReason: 'incomplete_data', baseline, etag: null, nextCheckAt: null,
+          event: makeEvent(input, 'blocked', '无法可靠核对全部回复，请人工检查邮件。', observedAt, null, true, gap) };
+      }
+      nextBaseline.seen = [...seen];
+    }
     if (winner) {
       const isLate = rule.deadlineAt !== undefined && winner.internalDate > rule.deadlineAt;
       const sourceText = formatWatchInstant(winner.internalDate, input.timezone);
@@ -272,7 +314,7 @@ export function evaluateWatch(params: {
         event: makeEvent(
           input,
           isLate ? 'late_reply' : 'reply',
-          summary,
+          params.followUpDeadline !== undefined && matches.length > 1 ? summary + ` 共 ${matches.length} 封。` : summary,
           observedAt,
           winner.internalDate,
           true,

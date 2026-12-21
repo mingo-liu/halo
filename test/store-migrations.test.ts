@@ -28,7 +28,7 @@ test('fresh Store sets PRAGMA user_version to latest schema version', async (t) 
   } finally {
     store.close();
   }
-  assert.equal(getUserVersion(path), 12);
+  assert.equal(getUserVersion(path), 13);
 });
 
 test('reopening an already-migrated DB skips v1 migrations and preserves data', async (t) => {
@@ -58,7 +58,7 @@ test('reopening an already-migrated DB skips v1 migrations and preserves data', 
     store.close();
   }
 
-  assert.equal(getUserVersion(path), 12);
+  assert.equal(getUserVersion(path), 13);
   const check = new DatabaseSync(path, { readOnly: true });
   try {
     const index = z.object({ sql: z.string() }).parse(
@@ -97,7 +97,7 @@ test('legacy user_version = 0 database upgrades to the latest version and preser
   } finally {
     store.close();
   }
-  assert.equal(getUserVersion(path), 12);
+  assert.equal(getUserVersion(path), 13);
 });
 
 test('v1 database migrates memory_records into memory_entries_meta and preserves tombstones', async (t) => {
@@ -130,7 +130,7 @@ test('v1 database migrates memory_records into memory_entries_meta and preserves
   } finally {
     store.close();
   }
-  assert.equal(getUserVersion(path), 12);
+  assert.equal(getUserVersion(path), 13);
 });
 
 test('opening a DB with a newer PRAGMA user_version throws without mutating the database', async (t) => {
@@ -231,7 +231,7 @@ test('v11 keeps existing drafts and makes mail decisions atomic', async (t) => {
   db = new DatabaseSync(path);
   store = new Store(db);
   t.after(() => store.close());
-  assert.equal(getUserVersion(path), 12);
+  assert.equal(getUserVersion(path), 13);
   assert.deepEqual(store.mail.get(draft.id), draft);
   assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name='mail_dispatch'").get());
   db.exec("CREATE TRIGGER corrupt AFTER UPDATE ON mail_drafts BEGIN UPDATE mail_drafts SET body='' WHERE id=NEW.id; END");

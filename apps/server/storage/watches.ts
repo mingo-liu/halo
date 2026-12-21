@@ -39,6 +39,7 @@ const DEFAULT_TOMBSTONE_RETENTION_MS = 7 * DAY_MS;
 export const gmailBaselineSchema = z.object({
   kind: z.literal('gmail.reply'),
   anchorSentAt: z.number().int(),
+  seen: z.array(z.string()).max(2000).optional(),
 }).strict();
 
 export const githubBaselineSchema = z.object({
@@ -348,7 +349,11 @@ export class Watches {
   readonly #tx: Tx;
   readonly #queuePush: (eventId: string) => void;
 
-  constructor(db: DatabaseSync, tx: Tx, queuePush: (eventId: string) => void) {
+  readonly #follow: (id: string, now: number, input?: WatchCommitInput) => boolean;
+
+  constructor(db: DatabaseSync, tx: Tx, queuePush: (eventId: string) => void,
+    follow: (id: string, now: number, input?: WatchCommitInput) => boolean = () => false) {
+    this.#follow = follow;
     this.#db = db;
     this.#one = sqliteQueries(db).one;
     this.#tx = tx;
@@ -369,12 +374,19 @@ export class Watches {
     return this.#one(storedWatchRow, 'SELECT * FROM watches WHERE id = ?', id);
   }
 
+  requirePublic(id: string) {
+    if (this.#db.prepare('SELECT 1 FROM follow_up_rounds WHERE watchId=?').get(id)) {
+      throw new HttpError(404, '找不到该关注规则。');
+    }
+    return id;
+  }
+
   getState(watchId: string): StoredWatchState | undefined {
     return this.#one(storedWatchStateRow, 'SELECT * FROM watch_state WHERE watchId = ?', watchId);
   }
 
   listRaw(): StoredWatch[] {
-    const rows = this.#db.prepare('SELECT * FROM watches ORDER BY createdAt DESC, id DESC').all();
+    const rows = this.#db.prepare('SELECT * FROM watches WHERE NOT EXISTS (SELECT 1 FROM follow_up_rounds WHERE watchId=watches.id) ORDER BY createdAt DESC, id DESC').all();
     const items: StoredWatch[] = [];
     for (const raw of rows) {
       const watch = readWatchRow(storedWatchRow, raw, 'watches');
@@ -654,6 +666,7 @@ export class Watches {
         `).all(kind),
       );
       for (const { id } of rows) {
+        this.#follow(id, now);
         this.#db.prepare(`
           UPDATE watches SET status = 'blocked', statusReason = ?, version = version + 1, updatedAt = ?
           WHERE id = ? AND status = 'active'
@@ -766,7 +779,9 @@ export class Watches {
 
       let createdEvent: WatchEvent | null = null;
       let nextSequence = state.sequence;
-      if (input.event) {
+      const owned = this.#follow(current.id, input.now, input);
+      if (owned && input.event) nextSequence++;
+      if (!owned && input.event) {
         nextSequence += 1;
         const eventId = randomUUID();
         const delta = watchEventDelta.parse(input.event.delta);
@@ -849,6 +864,7 @@ export class Watches {
   }
 
   listEvents(watchId: string, options: { cursor?: string; limit?: number } = {}): { items: WatchEvent[]; nextCursor: string | null } {
+    this.requirePublic(watchId);
     required(this.get(watchId), '找不到该关注规则。');
     const limit = Math.min(100, Math.max(1, options.limit ?? 30));
     const bindings: SQLInputValue[] = [watchId];
@@ -1043,7 +1059,7 @@ export class Watches {
   }
 
   *exportRecords(): Generator<{ kind: 'watch' | 'watchEvent'; value: unknown }> {
-    for (const raw of this.#db.prepare('SELECT * FROM watches ORDER BY createdAt, id').iterate()) {
+    for (const raw of this.#db.prepare('SELECT * FROM watches WHERE NOT EXISTS (SELECT 1 FROM follow_up_rounds WHERE watchId=watches.id) ORDER BY createdAt, id').iterate()) {
       const item = readWatchRow(storedWatchRow, raw, 'watches', true);
       yield {
         kind: 'watch',
