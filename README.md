@@ -106,7 +106,7 @@ Expand an automation to open **History**. Schedules show up to 100 recent dispat
 
 ### Follow-ups
 
-Open **Automations → New follow-up**, or ask Halo to follow a goal until you confirm it is complete. Review and enable the draft. Each goal uses one source.
+Ask Halo in chat to follow a goal, for example “Every Sunday at 8 pm, ask how many chapters I read this week.” Review and enable the draft under **Automations → Follow-ups**. Each goal uses one source.
 
 - **Check in with me** works without a connector or model. Choose a one-time or recurring question and answer it in the inbox. Halo schedules the next check-in only when you choose **Continue**. A missed check-in arrives once after restart.
 - **Gmail** checks a sent thread for new replies and a deadline using metadata only. Continue with a new deadline after expiry.
@@ -117,7 +117,7 @@ External checks use the same account, read permission and polling rules as watch
 
 ### Proactive watches
 
-Under **Automations → Watches**, monitor specific targets without model calls or external writes:
+Ask Halo in chat to watch a specific target, then review and enable the draft under **Automations → Watches**. Halo monitors targets without model calls or external writes:
 - **Gmail thread reply / deadline**: reads only thread metadata (`id`, `threadId`, `internalDate`, `labelIds`, `From`), never message bodies, attachments, or snippets.
 - **GitHub Issue state**: reads only the Issue resource ID, number, and `open`/`closed` state using conditional requests (`ETag`), excluding pull requests.
 - **Google Calendar single event instance**: reads only status, title, and start/end times for a single event or expanded recurring instance.

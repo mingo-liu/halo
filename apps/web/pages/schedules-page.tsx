@@ -1,4 +1,4 @@
-import { FollowUpCard, FollowUpEditor } from './follow-ups.tsx';
+import { FollowUpCard } from './follow-ups.tsx';
 import { t } from '../i18n/index.ts';
 import {
   Bell,
@@ -8,13 +8,12 @@ import {
   Clock3,
   History as HistoryIcon,
   ListFilter,
-  Plus,
   Repeat2,
   Trash2,
 } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { run, schedule } from '../../../packages/contracts/index.ts';
-import type { AutomationSummary, Schedule, Run } from '../../../packages/contracts/index.ts';
+import type { AutomationSummary, Schedule } from '../../../packages/contracts/index.ts';
 import { api, errorMessage, success } from '../shared/api.ts';
 import { navigate, useLocation } from '../shared/navigation.tsx';
 import { Blank, Notice, PageTitle } from '../shared/ui.tsx';
@@ -27,13 +26,11 @@ import { AutomationHistory } from './automation-history.tsx';
 
 export function Schedules({
   items = [],
-  origin,
   refresh,
   demo,
   openSettings,
 }: {
   items?: AutomationSummary[];
-  origin?: Run;
   refresh: () => void;
   demo: boolean;
   openSettings: (section: SettingsSection) => void;
@@ -47,7 +44,6 @@ export function Schedules({
   const params = useLocation().searchParams;
   const focusWatch = params.get('watch');
   const focusFollow = params.get('follow');
-  const [creatingFollow, setCreatingFollow] = useState(false);
   const tab = params.get('tab');
   const kind = focusFollow || tab === 'follow_up' ? 'follow_up' : focusWatch || tab === 'watches' ? 'watches' : tab === 'agent' || tab === 'reminder' ? tab : '';
   function setKind(value: string) {
@@ -59,7 +55,7 @@ export function Schedules({
     else next.delete('tab');
     navigate(next.size ? `/schedules?${next}` : '/schedules');
   }
-  const [form, setForm] = useState<Schedule | 'new' | undefined>(origin ? 'new' : undefined);
+  const [form, setForm] = useState<Schedule>();
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState(params.get('plan'));
   const [filter, setFilter] = useState('');
@@ -91,25 +87,7 @@ export function Schedules({
     <div className="page plans-page">
       <PageTitle
         title={t('自动化')}
-        description={t('提醒直接送达收件箱，智能任务按时运行，持续关注在授权有效期间静默检查外部变化。')}
-        action={
-          <div className="automation-actions">
-            {kind !== 'watches' && kind !== 'follow_up' && (
-              <button className="button primary" disabled={watches.editing || creatingFollow} onClick={() => setForm('new')}>
-                <Plus size={16} />{t('新建计划')}
-              </button>
-            )}
-            {(!kind || kind === 'watches') && (
-              <button className={kind ? 'button primary' : 'button secondary'} disabled={!!form || creatingFollow} onClick={watches.create}>
-                <Plus size={16} />{t('新建关注')}
-              </button>
-            )}
-            {(!kind || kind === 'follow_up') && (
-              <button className={kind ? 'button primary' : 'button secondary'} disabled={!!form || watches.editing}
-                onClick={() => setCreatingFollow(true)}><Plus size={16} />{t('新建跟进')}</button>
-            )}
-          </div>
-        }
+        description={t('在对话中告诉 Halo 何时提醒你、定期做什么，或需要关注和跟进哪些事。')}
       />
       <div className="plan-toolbar">
         <div className="plan-tabs" role="group" aria-label={t('类型')}>
@@ -132,7 +110,6 @@ export function Schedules({
           <ChevronDown size={14} aria-hidden />
         </label>
       </div>
-      {creatingFollow && <FollowUpEditor demo={demo} openSettings={openSettings} close={() => setCreatingFollow(false)} refresh={refresh} />}
       {watches.controls}
       {!target && <Notice error={error} />}
       <dialog ref={dialog} className="thread-dialog" aria-labelledby="plan-confirm-heading"
@@ -163,21 +140,9 @@ export function Schedules({
           </div>
         </form>}
       </dialog>
-      {form && (
-        <ScheduleEditor
-          key={form === 'new' ? 'new' : form.id}
-          initialKind={kind === 'agent' ? 'agent' : 'reminder'}
-          old={form === 'new' ? undefined : form}
-          origin={origin}
-          close={() => {
-            setForm(undefined);
-            if (origin) navigate('/schedules');
-          }}
-          refresh={refresh}
-        />
-      )}
-      {!items.length && !creatingFollow && !form && !watches.editing && (
-        <Blank title={t('暂无自动化')} text={t('新建提醒、智能任务或持续关注，也可以在对话中提出要求。')} />
+      {form && <ScheduleEditor key={form.id} old={form} close={() => setForm(undefined)} refresh={refresh} />}
+      {!items.length && !form && !watches.editing && (
+        <Blank title={t('暂无自动化')} text={t('试着对 Halo 说：“每周日晚上八点问我这周读了几章。”')} />
       )}
       {!!items.length && !list.length && (
         <div className="plan-empty">

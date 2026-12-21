@@ -10,7 +10,6 @@ import {
 import type {
   CalendarWatchCandidate,
   ConnectorView,
-  FollowUpView,
   GmailWatchCandidate,
   Permissions,
   WatchInput,
@@ -38,7 +37,6 @@ export function WatchEditor({
   demo,
   close,
   saved,
-  follow,
   openSettings,
 }: {
   existing?: WatchView;
@@ -47,13 +45,12 @@ export function WatchEditor({
   perms: Permissions;
   demo: boolean;
   close: () => void;
-  follow?: { kind: WatchRule['kind']; goal: string; save: (source: FollowUpView['source']) => Promise<void> };
-  saved?: (item: WatchView, promptEnable: boolean) => void;
+  saved: (item: WatchView, promptEnable: boolean) => void;
   openSettings: (section: SettingsSection) => void;
 }) {
   const seed = existing ?? duplicateFrom;
   const timezone = seed?.input.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const [kind, setKind] = useState<WatchRule['kind']>(follow?.kind ?? seed?.input.rule.kind ?? 'github.issue_state');
+  const [kind, setKind] = useState<WatchRule['kind']>(seed?.input.rule.kind ?? 'github.issue_state');
   const [title, setTitle] = useState(seed?.input.title ?? '');
   const [intervalMinutes, setIntervalMinutes] = useState<WatchIntervalMinutes>(seed?.input.intervalMinutes ?? 15);
 
@@ -200,17 +197,6 @@ export function WatchEditor({
 
     setSaving(true);
     try {
-      if (follow) {
-        if (rule.kind === 'github.issue_state') {
-          const value = new FormData(event.currentTarget).get('deadline');
-          const deadlineAt = value ? Temporal.PlainDateTime.from(String(value)).toZonedDateTime(timezone, { disambiguation: 'reject' }).epochMilliseconds : undefined;
-          await follow.save({ ...rule, intervalMinutes, deadlineAt });
-        } else if (rule.kind === 'gmail.reply') {
-          if (!rule.deadlineAt) { setError('请选择未来的执行时间。'); return; }
-          await follow.save({ ...rule, intervalMinutes, deadlineAt: rule.deadlineAt });
-        } else await follow.save({ ...rule, intervalMinutes });
-        return;
-      }
       const result = existing
         ? await api(`/watches/${existing.id}`, watchView, {
           method: 'PATCH',
@@ -220,7 +206,7 @@ export function WatchEditor({
           method: 'POST',
           body: { key: requestKey, input },
         });
-      saved?.(result, !existing || result.status === 'pending');
+      saved(result, !existing || result.status === 'pending');
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -230,7 +216,7 @@ export function WatchEditor({
 
   return (
     <form className="panel-form" onSubmit={(e) => void submit(e)} aria-labelledby="watch-form-heading">
-      <h2 id="watch-form-heading">{follow ? t(kindLabels[kind]) : existing ? t('编辑持续关注') : t('新建持续关注')}</h2>
+      <h2 id="watch-form-heading">{existing ? t('编辑持续关注') : t('新建持续关注')}</h2>
       <div className="watch-account-bar">
         <span>
           {t('服务账号')}：{connectedLabel ?? t('未连接')} · {t('当前权限')}：
@@ -246,7 +232,6 @@ export function WatchEditor({
       {existing && <small>{t('修改对象或条件会清空基线并回到“等待确认”；仅修改标题或频率会保留基线。')}</small>}
 
       <div className="form-grid">
-        {!follow && <>
         <label>
           {t('关注类型')}
           <select value={kind} onChange={(e) => { setKind(e.target.value as WatchRule['kind']); setError(''); }}>
@@ -259,8 +244,6 @@ export function WatchEditor({
           {t('规则标题')}
           <input name="title" required maxLength={120} value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t('例如：报价邮件回复提醒')} />
         </label>
-        </>}
-        {follow && kind === 'github.issue_state' && <label>{t('截止时间（可选）')} · {timezone}<input name="deadline" type="datetime-local" /></label>}
         <label>
           {t('检查频率')}
           <select value={intervalMinutes} onChange={(e) => setIntervalMinutes(Number(e.target.value) as WatchIntervalMinutes)}>
@@ -354,8 +337,8 @@ export function WatchEditor({
           </div>
           <div className="form-grid">
             <label>
-              {t(follow ? '截止日期' : '截止日期（可选）')}
-              <input type="date" required={!!follow} name="deadlineDate" value={deadlineDate} onChange={(e) => setDeadlineDate(e.target.value)} />
+              {t('截止日期（可选）')}
+              <input type="date" name="deadlineDate" value={deadlineDate} onChange={(e) => setDeadlineDate(e.target.value)} />
             </label>
             <label>
               {t('截止时间（可选）')} · {timezone}
@@ -422,7 +405,7 @@ export function WatchEditor({
 
       <Notice error={error} />
       <div className="actions">
-        <button type="submit" className="button primary" disabled={saving || (!!follow && !follow.goal.trim())}>
+        <button type="submit" className="button primary" disabled={saving}>
           {existing ? t('保存修改') : t('保存为待启用草案')}
         </button>
         <button type="button" className="button subtle" onClick={close}>

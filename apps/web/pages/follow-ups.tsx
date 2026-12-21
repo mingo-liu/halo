@@ -1,115 +1,21 @@
 import { Temporal } from '@js-temporal/polyfill';
 import { ChevronDown, ListChecks } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
-  connectorList, followUpView, permissions, watchSourceUrl,
+  followUpView, watchSourceUrl,
 } from '../../../packages/contracts/index.ts';
 import type {
-  AutomationSummary, ConnectorView, FollowUpView, Permissions, WatchRule,
+  AutomationSummary, FollowUpView,
 } from '../../../packages/contracts/index.ts';
 import { t } from '../i18n/index.ts';
 import { api, errorMessage, success } from '../shared/api.ts';
-import { navigate } from '../shared/navigation.tsx';
 import { Notice } from '../shared/ui.tsx';
-import type { SettingsSection } from '../settings/settings-dialog.tsx';
 import { AutomationHistory } from './automation-history.tsx';
-import { date, days, describe, formatted } from './schedules/format.ts';
-import { WatchEditor } from './watches/watch-editor.tsx';
-import { describeRule, kindLabels, readFieldsDescription, statusLabels } from './watches/format.ts';
+import { describe, formatted } from './schedules/format.ts';
+import { describeRule, readFieldsDescription, statusLabels } from './watches/format.ts';
 
 function instant(value: string, zone: string) {
   return Temporal.PlainDateTime.from(value).toZonedDateTime(zone, { disambiguation: 'reject' }).epochMilliseconds;
-}
-
-export function FollowUpEditor({ demo, openSettings, close, refresh }: {
-  demo: boolean;
-  openSettings: (section: SettingsSection) => void;
-  close: () => void;
-  refresh: () => void;
-}) {
-  const [goal, setGoal] = useState('');
-  const [kind, setKind] = useState<WatchRule['kind'] | 'check_in'>('check_in');
-  const [frequency, setFrequency] = useState('once');
-  const [connections, setConnections] = useState<ConnectorView[]>([]);
-  const [perms, setPerms] = useState<Permissions>({});
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [key] = useState(() => crypto.randomUUID());
-  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  useEffect(() => {
-    if (kind === 'check_in') return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    void Promise.all([api('/connectors', connectorList, { signal }), api('/permissions', permissions, { signal })])
-      .then(([list, access]) => { setConnections(list); setPerms(access); })
-      .catch(cause => { if (!signal.aborted) setError(errorMessage(cause)); });
-    return () => controller.abort();
-  }, [kind]);
-
-  async function save(source: FollowUpView['source']) {
-    const result = await api('/follow-ups', followUpView, { method: 'POST', body: { key, goal, timezone, source } });
-    close();
-    refresh();
-    navigate('/schedules?tab=follow_up&follow=' + result.id);
-  }
-
-  async function submit(form: HTMLFormElement) {
-    const data = new FormData(form);
-    const time = String(data.get('time'));
-    setBusy(true);
-    setError('');
-    try {
-      const period = frequency === 'once' ? { kind: 'once' as const, at: instant(data.get('date') + 'T' + time, timezone) }
-        : frequency === 'weekly' ? { kind: 'weekly' as const, weekday: Number(data.get('weekday')) }
-        : frequency === 'monthly' ? { kind: 'monthly' as const, day: Number(data.get('day')) }
-        : { kind: 'daily' as const };
-      if (period.kind === 'once' && period.at <= Date.now()) { setError(t('请选择未来的执行时间。')); return; }
-      await save({ kind: 'check_in', period, time, question: String(data.get('question') ?? '') });
-    } catch (cause) {
-      setError(cause instanceof RangeError ? t('请选择有效且无歧义的本地时间。') : errorMessage(cause));
-    } finally { setBusy(false); }
-  }
-
-  return <section>
-    <h2>{t('新建跟进')}</h2>
-    <div className="panel-form form-grid">
-      <label>{t('跟进目标')}<input required maxLength={120} value={goal} onChange={e => setGoal(e.target.value)} /></label>
-      <label>{t('进展来源')}
-        <select value={kind} onChange={e => {
-          const value = e.target.value;
-          if (value === 'check_in' || value === 'gmail.reply' || value === 'github.issue_state' || value === 'calendar.event_time') setKind(value);
-          setError('');
-        }}>
-          <option value="check_in">{t('定期问我')}</option>
-          {Object.entries(kindLabels).map(([key, label]) => <option key={key} value={key}>{t(label)}</option>)}
-        </select>
-      </label>
-    </div>
-    <Notice error={error} />
-    {kind === 'check_in' ? (
-      <form className="panel-form" onSubmit={e => { e.preventDefault(); void submit(e.currentTarget); }}>
-        <label>{t('回访问题（可选）')}<input name="question" maxLength={1000} /></label>
-        <div className="form-grid">
-          <label>{t('重复')}<select value={frequency} onChange={e => setFrequency(e.target.value)}>
-            <option value="once">{t('一次')}</option><option value="daily">{t('每日')}</option>
-            <option value="weekly">{t('每周')}</option><option value="monthly">{t('每月')}</option>
-          </select></label>
-          {frequency === 'once' && <label>{t('日期')}<input required type="date" name="date" defaultValue={date(Date.now(), timezone)} /></label>}
-          {frequency === 'weekly' && <label>{t('每周')}<select name="weekday">
-            {days.map((day, i) => <option key={day} value={i + 1}>{t(day)}</option>)}
-          </select></label>}
-          {frequency === 'monthly' && <label>{t('每月')}<input required name="day" type="number" min="1" max="31" defaultValue="1" /></label>}
-          <label>{t('时间')} · {timezone}<input required type="time" name="time" defaultValue="09:00" /></label>
-        </div>
-        <p>{t('回访送达后等待你记录进度，确认继续才会安排下一次。')}</p>
-        <div className="actions">
-          <button className="button primary" disabled={busy || !goal.trim()}>{t('保存为待启用草案')}</button>
-          <button type="button" className="button subtle" onClick={close}>{t('取消')}</button>
-        </div>
-      </form>
-    ) : <WatchEditor key={kind} follow={{ kind, goal, save }} connectors={connections} perms={perms}
-      demo={demo} openSettings={openSettings} close={close} />}
-  </section>;
 }
 
 function description(item: FollowUpView) {
@@ -170,7 +76,7 @@ export function FollowUpActions({ item, refresh }: Props) {
     </>}
     {account && !terminal && <p>{t('连接账号')} · {account.label || t('未连接')} · {t('当前权限')} ·
       {t(account.permission === 'allow' ? '允许' : account.permission === 'deny' ? '禁止' : '每次询问')}
-      {!available && <span className="watch-warning"> {t(account.mismatch ? '账号已更换，请新建跟进。' : '请检查服务连接和读取权限。')}</span>}
+      {!available && <span className="watch-warning"> {t(account.mismatch ? '账号已更换，请在对话中重新发起跟进。' : '请检查服务连接和读取权限。')}</span>}
     </p>}
     <Notice error={error} />
     <div className="actions">

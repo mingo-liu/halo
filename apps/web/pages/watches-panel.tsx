@@ -45,7 +45,7 @@ export function useWatchControls({
   const [perms, setPerms] = useState<Permissions>({});
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState<string | null>(focusWatchId);
-  const [editor, setEditor] = useState<{ mode: 'new' } | { mode: 'edit'; item: WatchView } | { mode: 'duplicate'; item: WatchView }>();
+  const [editor, setEditor] = useState<{ mode: 'edit' | 'duplicate'; item: WatchView }>();
   const [enableTarget, setEnableTarget] = useState<WatchView>();
   const [dangerTarget, setDangerTarget] = useState<DangerTarget>();
   const [busy, setBusy] = useState(false);
@@ -109,7 +109,7 @@ export function useWatchControls({
 
       {editor && (
         <WatchEditor
-          key={editor.mode === 'new' ? 'new' : `${editor.mode}:${editor.item.id}:${editor.item.version}`}
+          key={`${editor.mode}:${editor.item.id}:${editor.item.version}`}
           existing={editor.mode === 'edit' ? editor.item : undefined}
           duplicateFrom={editor.mode === 'duplicate' ? editor.item : undefined}
           connectors={connectors}
@@ -264,5 +264,5 @@ export function useWatchControls({
     );
   }
 
-  return { controls, renderWatch, editing: !!editor, create: () => setEditor({ mode: 'new' }) };
+  return { controls, renderWatch, editing: !!editor };
 }
