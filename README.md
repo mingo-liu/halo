@@ -74,7 +74,7 @@ For Docker deployment, backups, and recovery, see the [deployment and backup gui
 
 ## Getting started
 
-The left navigation contains conversations, tasks, the inbox, reminders and schedules, and settings. Use conversations to give instructions, the tasks page to inspect execution records, and the inbox to review results and pending approvals. For long tasks, the task details show the latest messages. Once the task ends, choose **Load earlier messages** to review older steps.
+The left navigation contains conversations, tasks, the inbox, reminders and schedules, and settings. Use conversations to give instructions, the tasks page to inspect execution records, and the inbox to review results and pending approvals. For long tasks, the task details show the latest messages. Once the task ends, choose **Load earlier messages** to review older steps. If the final details fail to load, Halo retries transient errors twice. **Reload task details** fetches the result again without running the task again.
 
 Choose **Settings → General → Interface language** to switch between Simplified Chinese and English. Connector status messages, validation errors and scheduled run times follow the interface language. Schedules keep their configured time zone.
 
