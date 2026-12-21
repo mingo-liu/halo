@@ -33,6 +33,7 @@ export const DEFAULT_RETRY_BASE_MS = 30_000;
 const acknowledgmentPattern = /^(?:ok(?:ay)?|yes|no|yep|nope|sure|thanks?|thx|got it|cool|great|nice|sounds good|好的|好|行|嗯|嗯嗯|谢谢|多谢|感谢|收到|明白|知道了|了解|可以|没问题)[!！.。~～\s]*$/i;
 const secretPatterns = [
   /\bsk-[A-Za-z0-9_-]{16,}\b/,
+  /github_pat_[A-Za-z0-9_]+/,
   /\bgh[pousr]_[A-Za-z0-9]{20,}\b/,
   /\bAIza[0-9A-Za-z_-]{30,}/,
   /\bya29\.[\w.-]+|\b1\/\/[\w-]{12,}/,
@@ -390,6 +391,8 @@ export class MemoryDistiller {
     // Apply each frozen action with stable operationKey = distill:<jobId>:<index>
     for (const action of frozenActions) {
       if (signal.aborted || !this.#isStillEligible(job.threadId, job.generation, job.id)) return;
+      // A persisted plan may predate the current secret filters.
+      if (containsSecret(action.text)) continue;
       const targetPath = topicFilePath(action.topic);
       const rawHash = contentHash(action.text);
       const normHash = normalizedMemoryHash(action.text);

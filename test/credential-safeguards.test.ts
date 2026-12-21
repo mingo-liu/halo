@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { z } from 'zod';
 import { MemoryDistiller } from '../apps/server/agent/memory-distiller.ts';
-import { initializeWorkspace } from '../apps/server/agent/workspace-memory.ts';
+import { initializeWorkspace, readWorkspaceFile } from '../apps/server/agent/workspace-memory.ts';
 import { matchesStateCookie } from '../apps/server/connectors/auth/oauth-state.ts';
 import { ConnectorCredentials } from '../apps/server/connectors/connector-credentials.ts';
 import { McpConnectorHost } from '../apps/server/connectors/mcp-host.ts';
@@ -48,7 +48,9 @@ test('Figma image exports reject insecure URLs but preserve signed HTTPS URLs', 
   assert.equal(JSON.parse(await render()).imageUrl, image);
 });
 
-test('distillation hides Google and Slack secrets in both retry and parked diagnostics', async (t) => {
+const githubPat = 'github_pat_' + 'a'.repeat(22) + '_' + 'b'.repeat(59);
+
+test('distillation hides provider secrets in both retry and parked diagnostics', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'halo-redaction-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   initializeWorkspace(dir);
@@ -58,7 +60,7 @@ test('distillation hides Google and Slack secrets in both retry and parked diagn
   const run = store.createRun({ trigger: 'manual', requestKey: randomUUID(), prompt: 'Remember this preference' });
   store.dispatchAttempt(store.createAttempt(run.id, 0), 1);
   store.finishRun(store.getRun(run.id)!, 'succeeded', null);
-  const secrets = ['ya29.fixture-secret', 'AIza' + 'x'.repeat(35), 'xoxb-123-fixture', 'xoxp-456-fixture'];
+  const secrets = [githubPat, 'ya29.fixture-secret', 'AIza' + 'x'.repeat(35), 'xoxb-123-fixture', 'xoxp-456-fixture', githubPat];
   let index = 0;
   const distiller = new MemoryDistiller(dir, store, undefined, true, {
     extractor: async () => { throw new Error('provider returned ' + secrets[index++]); },
@@ -71,3 +73,41 @@ test('distillation hides Google and Slack secrets in both retry and parked diagn
   }
   assert.equal(store.memory.getDistillQueueItem(run.threadId)?.reason, 'parked');
 });
+
+for (const resumed of [false, true]) {
+  test(`distillation excludes fine-grained GitHub tokens from ${resumed ? 'resumed' : 'new'} plans`, async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), 'halo-pat-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    initializeWorkspace(dir);
+    const store = new Store(':memory:');
+    t.after(() => store.close());
+    store.memory.setAutoDistillEnabled(true);
+    const safe = 'I prefer short replies.';
+    const run = store.createRun({ trigger: 'manual', requestKey: randomUUID(), prompt: safe + ' ' + githubPat });
+    store.dispatchAttempt(store.createAttempt(run.id, 0), 1);
+    store.finishRun(store.getRun(run.id)!, 'succeeded', null);
+    const inputId = store.inputsForRun(run.id)[0]!.id;
+    if (resumed) {
+      const queue = store.memory.getDistillQueueItem(run.threadId)!;
+      const job = store.memory.createDistillJob({
+        id: randomUUID(), threadId: run.threadId, generation: queue.generation, fromSeq: 0, targetSeq: queue.targetSeq,
+      });
+      store.memory.saveDistillJobPlan(job.id, JSON.stringify([githubPat, safe].map((text, index) => ({
+        action: 'remember', text, category: 'detail', operationKey: `distill:${job.id}:${index}`,
+        sourceThreadId: run.threadId, sourceRunId: run.id, sourceInputId: inputId,
+        spans: [{ spanStart: 0, spanEnd: safe.length, spanHash: 'fixture' }],
+      }))));
+    }
+    const distiller = new MemoryDistiller(dir, store, undefined, true, {
+      extractor: async () => JSON.stringify({ actions: [
+        { text: githubPat, quote: safe },
+        { text: 'Unsafe evidence', quote: githubPat },
+        { text: safe, quote: safe },
+      ].map(action => ({ ...action, runId: run.id, inputId })) }),
+    });
+    assert.ok(await distiller.tick(Date.now() + 600_000));
+    const memory = readWorkspaceFile(dir, 'MEMORY.md');
+    assert.ok(memory.includes(safe));
+    assert.doesNotMatch(memory, /github_pat_|Unsafe evidence/);
+  });
+}
