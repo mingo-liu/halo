@@ -176,6 +176,8 @@ GitHub App 的回调地址必须与 `HALO_ORIGIN` 对应。修改访问域名时
 3. 创建 **Web application** OAuth 客户端，回调地址设为 `HALO_ORIGIN` 加 `/api/connectors/google/oauth/callback`。
 4. 在 `.env` 设置 `GOOGLE_CLIENT_ID` 和 `GOOGLE_CLIENT_SECRET`，重启后连接；其余 Google 服务可使用同一账号增量授权。
 
+如果 Halo 无法读取已保存的 Google 凭据，点击“撤销整个 Google 授权”会在本地断开所有 Google 服务，并提示无法确认授权是否已撤销。请前往 Google 账号设置检查并移除仍然有效的授权。
+
 读取结果会发送给当前模型服务。断开所有 Google 服务（或撤销整个 Google 授权）后可更换 Google 账号。Testing 模式下刷新令牌通常七天过期；对外发布前核对 [OAuth 令牌有效期](https://developers.google.com/identity/protocols/oauth2#expiration)和 [Google Workspace 权限验证要求](https://developers.google.com/workspace/gmail/api/auth/scopes)。
 
 ### Figma

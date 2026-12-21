@@ -285,7 +285,8 @@ test('missing or rotated connector.key does not crash startup and allows Google 
       },
     });
     t.after(() => restarted.close());
-    await restarted.disconnectProvider('google');
+    await assert.rejects(restarted.disconnectProvider('google'), { statusCode: 410, message: /Google 账号设置/ });
+    assert.equal(restarted.view('gmail').connection.status, 'disconnected');
     assert.equal(store.connectors.getAccount('google'), undefined);
   } finally {
     globalThis.fetch = origFetch;

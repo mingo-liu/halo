@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { connectorList, connectorView } from '../../../../packages/contracts/connectors.ts';
 import type { ConnectorView } from '../../../../packages/contracts/connectors.ts';
 import { t } from '../../i18n/index.ts';
-import { api, errorMessage } from '../../shared/api.ts';
+import { api, ApiError, errorMessage } from '../../shared/api.ts';
 import {
   authorizeConnector,
   feishuAuthorizationMessages,
@@ -134,6 +134,9 @@ export function useConnectors(beforeConnect: () => Promise<boolean>) {
     } catch (cause) {
       setError(errorMessage(cause));
       setStatus(null);
+      if (cause instanceof ApiError && cause.status === 410) {
+        try { await reload(); } catch {}
+      }
     } finally {
       setBusyId(null);
       setBusyAction(null);
