@@ -181,8 +181,9 @@ export class ConnectorManager {
       });
     }
 
+    const account = this.#store.connectors.getAccount('google');
+    const revocationPending = account?.metadata.revocationPending === true;
     const googleServiceStatus = (name: GoogleService): ConnectorStatus => {
-      const account = this.#store.connectors.getAccount('google');
       const service = this.#store.connectors.getService(name);
       if (!account || !service) return { status: 'disconnected' };
       const message = !this.googleOAuth
@@ -214,6 +215,7 @@ export class ConnectorManager {
         ...(configured ? {} : { unavailableReason: googleOAuthNotConfigured }),
         interactionMode: spec.interactionMode,
         connection,
+        revocationPending,
         capabilities,
         tools: [
           ...spec.tools.map((tool) => ({ name: tool.haloName, mode: tool.mode, description: tool.summary })),
@@ -235,6 +237,7 @@ export class ConnectorManager {
       configured,
       ...(configured ? {} : { unavailableReason: googleOAuthNotConfigured }),
       interactionMode: spec.interactionMode,
+      revocationPending,
       connection: googleServiceStatus(spec.id),
       tools: spec.tools.map((tool) => ({ name: tool.haloName, mode: tool.mode, description: tool.summary })),
       supportsTokenAuth: spec.supportsTokenAuth,
@@ -729,9 +732,11 @@ export class ConnectorManager {
         this.#store.connectors.deleteAccount('google');
       }
     }
-    if (!credential) {
+    if (!saved || !credential) {
       throw new HttpError(410, 'Halo 已在本地断开 Google 服务，无法确认授权是否已撤销。请前往 Google 账号设置检查并撤销授权。');
     }
+    // Keep the retry action available across restarts until revocation or a new grant.
+    this.#store.connectors.saveAccount({ ...saved, metadata: { ...saved.metadata, revocationPending: true } });
     this.#googleRevoking = true;
     try {
       const response = await fetch('https://oauth2.googleapis.com/revoke', {

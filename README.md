@@ -196,6 +196,8 @@ Halo prefers plain text for Gmail messages. For HTML-only messages, it extracts 
 3. Create a **Web application** OAuth client with a callback URL of `HALO_ORIGIN` plus `/api/connectors/google/oauth/callback`.
 4. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `.env`, restart, and connect. Authorize additional Google services incrementally with the same account when needed.
 
+If Google temporarily fails to revoke access, Halo disables all Google services locally. Choose **Retry Google revocation** in the connector list to try again, even after a restart. Halo never retries revocation automatically.
+
 If Halo cannot read the saved Google credential, **Revoke full Google authorization** disconnects all Google services locally and warns that revocation is unconfirmed. Check your Google Account settings and remove access there if needed.
 
 Read results are sent to the current model service. Disconnect all Google services (or revoke the full Google authorization) before switching Google accounts. In Testing mode, refresh tokens usually expire after seven days. Before a public launch, check [OAuth token expiration](https://developers.google.com/identity/protocols/oauth2#expiration) and [Google Workspace OAuth scope verification requirements](https://developers.google.com/workspace/gmail/api/auth/scopes).
