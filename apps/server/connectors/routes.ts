@@ -67,10 +67,13 @@ export function registerConnectorRoutes(
   server.delete('/api/connectors/providers/:providerId', async (request) => {
     const { providerId } = providerParams.parse(request.params);
     const { connectors, runtime } = current();
-    const result = await connectors.disconnectProvider(providerId);
-    runtime.notifyAllRuns();
-    void runtime.tick();
-    return result;
+    try {
+      return await connectors.disconnectProvider(providerId);
+    } finally {
+      // Local services can be disabled even when remote revocation fails.
+      runtime.notifyAllRuns();
+      void runtime.tick();
+    }
   });
 
   // Authorization codes and state must never appear in request logs.

@@ -720,17 +720,20 @@ export class ConnectorManager {
     this.#googleProtectUntil = 0;
     this.#store.connectors.deleteServices(googleServicesAvailable);
     const saved = this.#store.connectors.getAccount('google');
-    if (!saved) return this.listViews();
-    this.#googleRevoking = true;
-    try {
-      let credential: z.infer<typeof googleCredential>;
+    let credential: z.infer<typeof googleCredential> | undefined;
+    if (saved) {
       try {
         credential = googleCredential.parse(JSON.parse(this.#credentials.decrypt(saved.encryptedCredential)));
       } catch {
-        // Local credential is unreadable (e.g. connector.key missing or rotated); remove local record so user can reconnect.
+        // Allow reconnection even when the previous key is unavailable.
         this.#store.connectors.deleteAccount('google');
-        return this.listViews();
       }
+    }
+    if (!credential) {
+      throw new HttpError(410, 'Halo 已在本地断开 Google 服务，无法确认授权是否已撤销。请前往 Google 账号设置检查并撤销授权。');
+    }
+    this.#googleRevoking = true;
+    try {
       const response = await fetch('https://oauth2.googleapis.com/revoke', {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
