@@ -48,7 +48,7 @@ export function Chat({ selected, runs, refresh, showApprovals, mail, incomingDra
   const composerLayer = useRef<HTMLDivElement>(null);
   const followBottom = useRef(true);
   const current = localRun && (!latest || (localRun.id === latest.id ? localRun.revision > latest.revision : localRun.createdAt >= latest.createdAt)) ? localRun : latest;
-  const { view, connection, error: viewError } = useRunView(current?.id, current?.revision, current && isTerminal(current.status));
+  const { view, connection, error: viewError, reload } = useRunView(current?.id, current?.revision, current && isTerminal(current.status));
   const busy = view?.run && view.run.revision >= (current?.revision ?? 0) ? activeStatus(view.run) : Boolean(current && activeStatus(current));
   const adjusting = busy && Boolean((sending && selected) || view?.adjusting || (current && view && current.revision > view.run.revision));
   const partial = adjusting ? '' : view?.partial ?? '';
@@ -136,6 +136,7 @@ export function Chat({ selected, runs, refresh, showApprovals, mail, incomingDra
         afterItem={(_item, index) => renderMailDrafts(mailPlacement.afterIndex.get(index))}
         afterPartial={renderMailDrafts(mailPlacement.afterPartial)}
         onEdit={onEdit} />
+      {reload && <button type="button" className="button secondary" onClick={reload}>{t('重新加载任务详情')}</button>}
       <SubagentActivity items={children} refresh={refresh} />
       {waiting && <div className="typing-indicator" role="status">
         {adjusting ? <span>{t('正在根据新要求调整…')}</span> : <><span className="sr-only">{connection === 'reconnecting' ? t('正在重新连接任务进度…') : t('Halo 正在回复…')}</span>

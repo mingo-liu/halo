@@ -1,6 +1,6 @@
 import { isTerminal, runView } from '../../../packages/contracts/index.ts';
 import type { RunView } from '../../../packages/contracts/index.ts';
-import { api, errorMessage } from '../shared/api.ts';
+import { api, ApiError, errorMessage } from '../shared/api.ts';
 
 export type RunConnection = 'connected' | 'reconnecting' | 'connecting';
 
@@ -16,6 +16,7 @@ export function subscribeRunSnapshots(id: string, {
   const abort = new AbortController();
   let events: EventSource | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  let retries = 0;
   let newestRevision = 0;
   let newestAttempt = 0;
   function accept(data: RunView): boolean {
@@ -62,10 +63,19 @@ export function subscribeRunSnapshots(id: string, {
         setError('');
         return;
       }
+      if (terminal) setError('暂时无法读取任务进度。');
     } catch (cause) {
-      if (!abort.signal.aborted) setError(errorMessage(cause));
+      if (abort.signal.aborted) return;
+      setError(errorMessage(cause));
+      if (terminal && cause instanceof ApiError && cause.status < 500 && cause.status !== 429) return;
     }
-    if (!terminal) connect();
+    if (!terminal) {
+      connect();
+    } else if (retries < 2) {
+      retries++;
+      setConnection('reconnecting');
+      retry = setTimeout(load, 3200);
+    }
   }
   void load();
   return () => { abort.abort(); clearTimeout(retry); events?.close(); };

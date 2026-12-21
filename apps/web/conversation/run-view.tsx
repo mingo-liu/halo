@@ -20,6 +20,7 @@ export function useRunView(id: string | undefined, minimumRevision = 0, terminal
   const [view, setView] = useState<RunView>();
   const [connection, setConnection] = useState<RunConnection>('connecting');
   const [error, setError] = useState('');
+  const [reloadCount, setReloadCount] = useState(0);
   const revision = useRef(minimumRevision);
   useLayoutEffect(() => { revision.current = minimumRevision; }, [minimumRevision]);
   useEffect(() => {
@@ -30,8 +31,10 @@ export function useRunView(id: string | undefined, minimumRevision = 0, terminal
     return subscribeRunSnapshots(id, {
       terminal, minimumRevision: () => revision.current, setView, setConnection, setError,
     });
-  }, [id, terminal]);
-  return { view: view?.run.id === id ? view : undefined, connection, error };
+  }, [id, terminal, reloadCount]);
+  const visible = view && view.run.id === id && (!terminal || isTerminal(view.run.status)) ? view : undefined;
+  const reload = terminal && error ? () => setReloadCount(count => count + 1) : undefined;
+  return { view: visible, connection, error, reload };
 }
 
 const AssistantMessage = memo(function AssistantMessage({ text, expanded, messageKey, onToggle, backgroundTask }: { text: string; expanded: boolean; messageKey: string; onToggle: (key: string) => void; backgroundTask?: { title: string; childRunId: string } }) {

@@ -39,10 +39,11 @@ export function Tasks({ runs, selected, refresh, showApprovals, mail }: {
   runs: Run[]; selected?: string; refresh: () => void; showApprovals: () => void; mail: ReactNode[];
 }) {
   const item = runs.find((entry) => entry.id === selected);
-  const { view, connection, error } = useRunView(selected, item?.revision, item && isTerminal(item.status));
+  const { view, connection, error, reload } = useRunView(selected, item?.revision, item && isTerminal(item.status));
   return <div className="page">
     <PageTitle title={t('任务')} description={t('查看后台执行、结果与遇到的问题。')} action={<Link className="button primary" href="/?new=1"><Plus size={16} aria-hidden />{t('新建任务')}</Link>} />
     <Notice error={error} />
+    {reload && <button type="button" className="button secondary" onClick={reload}>{t('重新加载任务详情')}</button>}
     {selected && view && <section className="selected-run">
       <div className="row between"><h2>{view.run.prompt}</h2><Link href={`/?thread=${(view.delegation?.parentThreadId ?? view.run.threadId)}`}>{t('打开对话')}</Link></div>
       <TaskTimeline key={view.run.id} view={view} />

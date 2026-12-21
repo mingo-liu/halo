@@ -389,6 +389,7 @@ export const english: Readonly<Record<string, string>> = {
   "分享消息": "Share message",
   "分享": "Share",
   "编辑消息": "Edit message",
+  "重新加载任务详情": "Reload task details",
   "暂时无法读取任务进度。": "Unable to load task progress right now.",
   "后台结果 ·": "Background result ·",
   "· 查看任务": "· View task",

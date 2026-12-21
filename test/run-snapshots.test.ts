@@ -128,3 +128,41 @@ test('a known terminal run never subscribes to stale active data', async (t) => 
   assert.deepEqual(views, []);
   assert.equal(sources.length, 0);
 });
+
+test('a transient terminal GET failure recovers without subscribing or rerunning the task', async (t) => {
+  const { state, fetch, sources, views, errors, connections } = fixture(t, snapshot(), true);
+  await setImmediate();
+  fetch.mock.mockImplementationOnce(async () => new Response('', { status: 503 }));
+  t.mock.timers.tick(3200);
+  await setImmediate();
+  assert.equal(connections.at(-1), 'reconnecting');
+  state.response = snapshot({ status: 'succeeded' });
+  t.mock.timers.tick(3200);
+  await setImmediate();
+  assert.equal(views.at(-1)?.run.status, 'succeeded');
+  assert.equal(errors.at(-1), '');
+  assert.equal(connections.at(-1), 'connected');
+  assert.equal(fetch.mock.callCount(), 3);
+  assert.equal(sources.length, 0);
+});
+
+test('terminal reloads stop after two retries and leave an actionable error', async (t) => {
+  const { fetch, sources, errors } = fixture(t, snapshot(), true);
+  for (let i = 0; i < 5; i++) {
+    await setImmediate();
+    t.mock.timers.tick(3200);
+  }
+  assert.equal(fetch.mock.callCount(), 3);
+  assert.ok(errors.at(-1));
+  assert.equal(sources.length, 0);
+});
+
+test('leaving a terminal run cancels pending reloads', async (t) => {
+  const { fetch, stop, connections } = fixture(t, snapshot(), true);
+  await setImmediate();
+  assert.equal(connections.at(-1), 'reconnecting');
+  stop();
+  t.mock.timers.tick(3200);
+  await setImmediate();
+  assert.equal(fetch.mock.callCount(), 1);
+});
