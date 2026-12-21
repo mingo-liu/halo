@@ -102,6 +102,8 @@ Keep Halo running. After downtime, one-time reminders arrive late. One-time agen
 
 Retrying a failed or cancelled scheduled task or trial keeps its scheduled context and delivers the new result to the inbox. The retry has no access to long-term memory or email drafting tools.
 
+Expand an automation to open **History**. Schedules show up to 100 recent dispatches, with the linked task status when available. A dispatched task can still fail. Watches show changes and check problems, with older events available on demand.
+
 ### Proactive watches
 
 Under **Automations → Watches**, monitor specific targets without model calls or external writes:
