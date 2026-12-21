@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { ianaTimezone, maxTimestamp } from './common.ts';
 import { attachment } from './attachments.ts';
 import { accessRequest } from './permissions.ts';
-import { watchInboxItem } from './watches.ts';
+import { watchEventsPage, watchInboxItem } from './watches.ts';
 export * from './attachments.ts';
 export * from './connectors.ts';
 export * from './google.ts';
@@ -86,6 +86,13 @@ export const schedule = scheduleInput.extend({
 });
 export const occurrence = z.object({ scheduleId: id, dueAt: z.number(), time: z.number(), runId: id.nullable(),
   status: z.enum(['dispatched','delivered','skipped']) });
+export const scheduledHistoryItem = occurrence.extend({ runStatus: runStatus.nullable() });
+export const automationHistory = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('schedule'), items: scheduledHistoryItem.array().max(100), nextCursor: z.null() }),
+  watchEventsPage.extend({ kind: z.literal('watch') }),
+]);
+export type AutomationHistoryPage = z.infer<typeof automationHistory>;
+
 export const shellDetails = z.object({
   command: z.string().optional(), cwd: z.string().optional(), exitCode: z.number().int().optional(),
   outputTruncated: z.boolean().optional(), fullOutputPath: z.string().optional(),

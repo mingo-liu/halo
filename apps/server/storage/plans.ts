@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { occurrence, reminderItem, schedule, scheduleInput } from '../../../packages/contracts/index.ts';
+import { scheduledHistoryItem, occurrence, reminderItem, schedule, scheduleInput } from '../../../packages/contracts/index.ts';
 import type { Schedule, ScheduleInput } from '../../../packages/contracts/index.ts';
 import { HttpError, required } from '../errors.ts';
 import { due, nextOccurrence, localAt } from '../schedules.ts';
@@ -71,6 +71,15 @@ export class Plans {
     return occurrence
       .array()
       .parse(this.#db.prepare('SELECT * FROM occurrences WHERE scheduleId=? ORDER BY dueAt DESC LIMIT 100').all(id));
+  }
+  historyWithRunStatus(id: string) {
+    required(this.get(id));
+    // Keep the dispatch record even if its conversation has since been deleted.
+    return scheduledHistoryItem.array().parse(this.#db.prepare(`
+      SELECT o.*, r.status AS runStatus FROM occurrences o
+      LEFT JOIN runs r ON r.id = o.runId AND r.scheduleId = o.scheduleId
+      WHERE o.scheduleId = ? ORDER BY o.dueAt DESC LIMIT 100
+    `).all(id));
   }
   save(item: Schedule) {
     const value = schedule.parse(item);

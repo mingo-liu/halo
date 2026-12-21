@@ -23,7 +23,7 @@ import { api, errorMessage } from '../shared/api.ts';
 import { Notice, dateText } from '../shared/ui.tsx';
 import type { SettingsSection } from '../settings/settings-dialog.tsx';
 import { describeRule, formatted, kindLabels, reasonLabels, statusLabels } from './watches/format.ts';
-import { WatchHistory } from './watches/watch-history.tsx';
+import { AutomationHistory } from './automation-history.tsx';
 import { WatchEditor } from './watches/watch-editor.tsx';
 import { WatchDialogs } from './watches/watch-dialogs.tsx';
 import type { DangerTarget } from './watches/watch-dialogs.tsx';
@@ -191,7 +191,7 @@ export function useWatchControls({
           )}
 
           <div className="plan-history-heading row">
-            <h3><HistoryIcon size={15} aria-hidden />{t('变化历史')}</h3>
+            <h3><HistoryIcon size={15} aria-hidden />{t('执行历史')}</h3>
             {canDelete && (
               <button
                 type="button"
@@ -203,7 +203,7 @@ export function useWatchControls({
               </button>
             )}
           </div>
-          {open && <WatchHistory watchId={item.id} timezone={item.input.timezone} key={`${item.version}:${item.lastEvent?.id ?? ''}`} />}
+          {open && <AutomationHistory kind="watch" id={item.id} timezone={item.input.timezone} key={`${item.version}:${item.lastEvent?.id ?? ''}`} />}
 
           <div className="actions">
             {(item.status === 'pending' || item.status === 'paused' || item.status === 'blocked') && (

@@ -22,7 +22,7 @@ import { useWatchControls } from './watches-panel.tsx';
 import './schedules-page.css';
 import { date, describe, formatted, labels, types } from './schedules/format.ts';
 import { ScheduleEditor } from './schedules/schedule-editor.tsx';
-import { ScheduleHistory } from './schedules/schedule-history.tsx';
+import { AutomationHistory } from './automation-history.tsx';
 
 export function Schedules({
   items = [],
@@ -227,8 +227,8 @@ export function Schedules({
                   )}
                 </span>
                 <span className={'plan-state is-' + i.status}>
-                  {i.status === 'completed' ? <CheckCircle2 size={15} /> : <span />}
-                  {t(labels[i.status])}
+                  {i.status === 'completed' && i.kind === 'reminder' ? <CheckCircle2 size={15} /> : <span />}
+                  {i.kind === 'agent' && i.status === 'completed' ? t('计划已结束') : t(labels[i.status])}
                 </span>
                 <ChevronDown className="plan-chevron" size={17} />
               </button>
@@ -241,10 +241,10 @@ export function Schedules({
                 )}
                 {i.status === 'pending' && <p>{t('执行时会调用模型，可能产生费用。')}</p>}
                 <div className="plan-history-heading row">
-                  <h3><HistoryIcon size={15} />{t('触发记录')}</h3>
+                  <h3><HistoryIcon size={15} />{t('执行历史')}</h3>
                   {terminal && removeButton}
                 </div>
-                {open && <ScheduleHistory id={i.id} key={i.version} />}
+                {open && <AutomationHistory kind="schedule" timezone={i.timezone} id={i.id} key={i.version} />}
                 {!terminal && (
                   <div className="actions">
                     {row.capabilities.includes('trial') && (

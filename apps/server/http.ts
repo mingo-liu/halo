@@ -10,7 +10,7 @@ import fastifyStatic from '@fastify/static';
 import { z } from 'zod';
 import type { ConversationView, ConversationWatch } from '@earendil-works/pi-durable';
 import {
-  accessRequest, executionModeUpdate, fileExtension, id, imageExtensions, isTerminal, MAX_FILES, permissions, preferences, prompt, run, scheduleInput, threadUpdate, title, uploadFile,
+  automationHistory, accessRequest, executionModeUpdate, fileExtension, id, imageExtensions, isTerminal, MAX_FILES, permissions, preferences, prompt, run, scheduleInput, threadUpdate, title, uploadFile,
 } from '../../packages/contracts/index.ts';
 import type { Config } from './config.ts';
 import { acquireDataLock } from './storage/data-lock.ts';
@@ -42,6 +42,11 @@ const routeId = z.object({ id });
 const manualInput = z.object({ prompt, timezone: scheduleInput.shape.timezone.optional(), key: id, files: uploadFile.array().max(MAX_FILES).default([]) });
 const keyed = z.object({ key: id });
 const historyQuery = z.object({ before: z.coerce.number().int().positive().optional() });
+const automationParams = z.object({ kind: z.enum(['schedule', 'watch']), id });
+const watchHistoryQuery = z.object({
+  cursor: z.string().min(1).max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+}).strict();
 const scheduleParams = z.object({ scheduleId: id });
 const empty = { ok: true };
 
@@ -520,6 +525,15 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     z.object({ minutes: z.number().int() }).parse(request.body).minutes));
   server.get('/api/automations', async () =>
     listAutomations(store.listSchedules(), store.watches.listViews(connectors.watchConnectorSnapshots(config.demo))));
+  server.get('/api/automations/:kind/:id/history', async request => {
+    const { kind, id } = automationParams.parse(request.params);
+    if (kind === 'watch') {
+      const page = store.watches.listEvents(id, watchHistoryQuery.parse(request.query));
+      return automationHistory.parse({ kind, ...page });
+    }
+    z.object({}).strict().parse(request.query);
+    return automationHistory.parse({ kind, items: store.plans.historyWithRunStatus(id), nextCursor: null });
+  });
   server.get('/api/schedules', async () => store.listSchedules());
   server.get('/api/schedules/:id', async request => required(store.getSchedule(routeId.parse(request.params).id)));
   server.get('/api/schedules/:id/occurrences', async request => store.plans.history(routeId.parse(request.params).id));
