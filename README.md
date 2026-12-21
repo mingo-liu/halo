@@ -104,6 +104,17 @@ Retrying a failed or cancelled scheduled task or trial keeps its scheduled conte
 
 Expand an automation to open **History**. Schedules show up to 100 recent dispatches, with the linked task status when available. A dispatched task can still fail. Watches show changes and check problems, with older events available on demand.
 
+### Follow-ups
+
+Open **Automations → New follow-up**, or ask Halo to follow a goal until you confirm it is complete. Review and enable the draft. Each goal uses one source.
+
+- **Check in with me** works without a connector or model. Choose a one-time or recurring question and answer it in the inbox. Halo schedules the next check-in only when you choose **Continue**. A missed check-in arrives once after restart.
+- **Gmail** checks a sent thread for new replies and a deadline using metadata only. Continue with a new deadline after expiry.
+- **GitHub** checks one Issue for closure or reopening, with an optional deadline. A closed Issue may still need your review.
+- **Google Calendar** checks a single event instance for time changes, cancellation or end. A cancelled or ended meeting cannot be followed further.
+
+External checks use the same account, read permission and polling rules as watches. Checks pause during review. Continuing compares the latest state with the previous round. Changes that reverted in between may be missed. Marking a notification as read leaves the goal open. Progress notes stay in the follow-up history and data export. Continuing in chat only prepares editable text. No follow-up sends mail or performs external writes.
+
 ### Proactive watches
 
 Under **Automations → Watches**, monitor specific targets without model calls or external writes:
@@ -319,6 +330,8 @@ npm run backup -- ./backups
 ```
 
 Each snapshot includes `app.sqlite`, `pi.sqlite`, the connection key `connector.key` if present, and `workspace/` if present. Back up deployment configuration such as `.env`, files outside the workspace, and external files targeted by symbolic links separately. Web data exports do not replace full backups.
+
+Schema version 13 adds follow-ups, rounds, events and request receipts. Stop Halo and make a full backup before upgrading. Older releases cannot open the upgraded database. Backups pause waiting follow-ups and their checks. Review them before resuming after restore.
 
 Schema version 11 creates the mail draft table and dispatch index during migration and preserves existing drafts. Back up before upgrading. Older Halo releases cannot open a version 11 database.
 

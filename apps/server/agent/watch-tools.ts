@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { followUpInput } from '../../../packages/contracts/follow-ups.ts';
+import { timing } from './schedule-tools.ts';
 import { defineTool } from '@earendil-works/pi-durable';
 import { int, obj, opt, str } from '@earendil-works/pi-schema';
 import { z } from 'zod';
@@ -9,7 +12,7 @@ import type { Store, StoredRun } from '../storage/store.ts';
 import { formatWatchInstant } from '../storage/watches.ts';
 import { isPrivateConversationRun } from './workspace-memory.ts';
 
-export const watchToolNames = ['propose_watch'] as const;
+export const watchToolNames = ['propose_watch', 'propose_follow_up'] as const;
 
 function parseWatchDeadline(value: string, timezone: string, base: () => number): number {
   const trimmed = value.trim();
@@ -45,7 +48,7 @@ export function watchTools(store: Store, current: (id: number) => StoredRun) {
       replay: 'safe',
       executionMode: 'sequential',
       description:
-        'Create a pending proactive watch draft (not enabled until the user manually confirms and activates it in Schedules -> Watches). '
+        'Create a pending proactive watch draft (not enabled until the user manually confirms and activates it in Automations -> Watches). '
         + 'Makes no network calls. Supports kind: "gmail.reply" (requires threadId, sentMessageId; optional from, deadline as +3d / +24h / YYYY-MM-DD HH:mm / RFC3339), '
         + '"github.issue_state" (requires owner, repository, number), or "calendar.event_time" (requires calendarId, eventId of a single event or expanded recurring instance). '
         + 'Always clarify missing IDs or ambiguous targets before calling. Report clearly that the draft is not yet enabled.',
@@ -123,8 +126,39 @@ export function watchTools(store: Store, current: (id: number) => StoredRun) {
             intervalMinutes: created.input.intervalMinutes,
             rule: created.input.rule,
             ...(deadlineLocal ? { deadlineLocal } : {}),
-            message: '已创建待启用关注草案（尚未启用）。请前往“提醒与计划 → 持续关注”核对并手动启用。',
+            message: '已创建待启用关注草案（尚未启用）。请前往“自动化 → 持续关注”核对并手动启用。',
           };
+        });
+        return { output: [{ type: 'text' as const, text: output }] };
+      },
+    }),
+    defineTool({
+      name: 'propose_follow_up', replay: 'safe', executionMode: 'sequential',
+      description: 'Propose a multi-round goal for user confirmation in Automations. Never activates it. '
+        + 'For check_in supply when (+30m, YYYY-MM-DD HH:mm, daily HH:mm, weekly 1,3 HH:mm or monthly 15 HH:mm), optional question. '
+        + 'For gmail.reply supply threadId, sentMessageId, deadline (+3d or YYYY-MM-DD HH:mm), optional from. '
+        + 'For github.issue_state supply owner, repository, number, optional deadline. For calendar.event_time supply calendarId and single eventId. '
+        + 'External checks accept intervalMinutes 5,15,30,60. Clarify missing targets first.',
+      parameters: obj({
+        goal: str(), kind: str(), when: opt(str()), question: opt(str()), intervalMinutes: opt(int()),
+        threadId: opt(str()), sentMessageId: opt(str()), from: opt(str()), deadline: opt(str()),
+        owner: opt(str()), repository: opt(str()), number: opt(int()), calendarId: opt(str()), eventId: opt(str()),
+      }),
+      async execute(args, api) {
+        const run = current(api.conversationId);
+        if (!isPrivateConversationRun(store, run)) throw new HttpError(403, '无权创建关注草案。');
+        const output = store.watchTool(run, api.taskId, () => {
+          const timezone = store.runTimezone(run);
+          const { goal, when, deadline, ...fields } = args;
+          const base = () => store.scheduleContext(run);
+          const source = {
+            ...fields,
+            ...(when !== undefined ? timing(when, timezone, base()) : {}),
+            ...(deadline !== undefined ? { deadlineAt: parseWatchDeadline(deadline, timezone, base) } : {}),
+          };
+          const input = followUpInput.parse({ goal, timezone, source });
+          const created = store.followUps.create(input, randomUUID(), run.id);
+          return { ...created, message: '跟进草案尚未启用，请在自动化中确认。' };
         });
         return { output: [{ type: 'text' as const, text: output }] };
       },

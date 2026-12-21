@@ -1,3 +1,4 @@
+import { FollowUpCard, FollowUpEditor } from './follow-ups.tsx';
 import { t } from '../i18n/index.ts';
 import {
   Bell,
@@ -45,10 +46,13 @@ export function Schedules({
   }, [target]);
   const params = useLocation().searchParams;
   const focusWatch = params.get('watch');
+  const focusFollow = params.get('follow');
+  const [creatingFollow, setCreatingFollow] = useState(false);
   const tab = params.get('tab');
-  const kind = focusWatch || tab === 'watches' ? 'watches' : tab === 'agent' || tab === 'reminder' ? tab : '';
+  const kind = focusFollow || tab === 'follow_up' ? 'follow_up' : focusWatch || tab === 'watches' ? 'watches' : tab === 'agent' || tab === 'reminder' ? tab : '';
   function setKind(value: string) {
     const next = new URLSearchParams(params);
+    next.delete('follow');
     next.delete('watch');
     next.delete('plan');
     if (value) next.set('tab', value);
@@ -75,12 +79,13 @@ export function Schedules({
   }
   const watches = useWatchControls({
     demo, openSettings, focusWatchId: focusWatch, refreshInbox: refresh,
-    blockedCount: items.filter(row => row.item.status === 'blocked').length,
+    blockedCount: items.filter(row => row.kind === 'watch' && row.item.status === 'blocked').length,
   });
-  const focused = (row: AutomationSummary) => row.item.id === (row.kind === 'watch' ? focusWatch : focus);
+  const focused = (row: AutomationSummary) => row.item.id === (row.kind === 'watch' ? focusWatch : row.kind === 'follow_up' ? focusFollow : focus);
   const list = items
-    .filter(row => (!kind || (row.kind === 'watch' ? 'watches' : row.item.kind) === kind)
-      && (!filter || row.item.status === filter))
+    .filter(row => (!kind || (row.kind === 'watch' ? 'watches' : row.kind === 'follow_up' ? 'follow_up' : row.item.kind) === kind)
+      && (!filter || row.item.status === filter || (filter === 'review' && row.kind === 'follow_up'
+        && row.item.status === 'active' && row.item.phase === 'needs_review')))
     .sort((a, b) => Number(focused(b)) - Number(focused(a)));
   return (
     <div className="page plans-page">
@@ -89,22 +94,26 @@ export function Schedules({
         description={t('提醒直接送达收件箱，智能任务按时运行，持续关注在授权有效期间静默检查外部变化。')}
         action={
           <div className="automation-actions">
-            {kind !== 'watches' && (
-              <button className="button primary" disabled={watches.editing} onClick={() => setForm('new')}>
+            {kind !== 'watches' && kind !== 'follow_up' && (
+              <button className="button primary" disabled={watches.editing || creatingFollow} onClick={() => setForm('new')}>
                 <Plus size={16} />{t('新建计划')}
               </button>
             )}
             {(!kind || kind === 'watches') && (
-              <button className={kind ? 'button primary' : 'button secondary'} disabled={!!form} onClick={watches.create}>
+              <button className={kind ? 'button primary' : 'button secondary'} disabled={!!form || creatingFollow} onClick={watches.create}>
                 <Plus size={16} />{t('新建关注')}
               </button>
+            )}
+            {(!kind || kind === 'follow_up') && (
+              <button className={kind ? 'button primary' : 'button secondary'} disabled={!!form || watches.editing}
+                onClick={() => setCreatingFollow(true)}><Plus size={16} />{t('新建跟进')}</button>
             )}
           </div>
         }
       />
       <div className="plan-toolbar">
         <div className="plan-tabs" role="group" aria-label={t('类型')}>
-          {Object.entries({ '': '全部', ...types, watches: '持续关注' }).map(([key, label]) => (
+          {Object.entries({ '': '全部', ...types, watches: '持续关注', follow_up: '主动跟进' }).map(([key, label]) => (
             <button type="button" key={key} aria-pressed={kind === key} onClick={() => setKind(key)}>
               {t(label)}
             </button>
@@ -114,7 +123,7 @@ export function Schedules({
           <ListFilter size={15} aria-hidden />
           <select aria-label={t('筛选')} value={filter} onChange={(e) => setFilter(e.target.value)}>
             <option value="">{t('全部状态')}</option>
-            {Object.entries({ ...labels, blocked: '已阻塞' }).map(([key, label]) => (
+            {Object.entries({ ...labels, blocked: '已阻塞', review: '待确认进展' }).map(([key, label]) => (
               <option key={key} value={key}>
                 {t(label)}
               </option>
@@ -123,6 +132,7 @@ export function Schedules({
           <ChevronDown size={14} aria-hidden />
         </label>
       </div>
+      {creatingFollow && <FollowUpEditor demo={demo} openSettings={openSettings} close={() => setCreatingFollow(false)} refresh={refresh} />}
       {watches.controls}
       {!target && <Notice error={error} />}
       <dialog ref={dialog} className="thread-dialog" aria-labelledby="plan-confirm-heading"
@@ -166,7 +176,7 @@ export function Schedules({
           refresh={refresh}
         />
       )}
-      {!items.length && !form && !watches.editing && (
+      {!items.length && !creatingFollow && !form && !watches.editing && (
         <Blank title={t('暂无自动化')} text={t('新建提醒、智能任务或持续关注，也可以在对话中提出要求。')} />
       )}
       {!!items.length && !list.length && (
@@ -185,6 +195,7 @@ export function Schedules({
       )}
       <div className="plan-list">
         {list.map(row => {
+          if (row.kind === 'follow_up') return <FollowUpCard key={'follow:' + row.item.id} row={row} focused={focused(row)} refresh={refresh} />;
           if (row.kind === 'watch') return watches.renderWatch(row);
           const i = row.item;
           const path = '/schedules/' + i.id;

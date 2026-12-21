@@ -175,9 +175,14 @@ test('reset requires explicit confirmation and an idle workspace, removes both s
     assert.equal((await server.inject({ url: '/api/data/export', headers })).statusCode, 409);
     await finished(server, item.id);
     await server.inject({ method: 'PUT', url: '/api/permissions', headers, payload: { web: 'deny', github: 'deny' } });
+    const follow = await server.inject({ method: 'POST', url: '/api/follow-ups', headers, payload: {
+      key: randomUUID(), goal: 'Goal', timezone: 'UTC', source: { kind: 'check_in', time: '09:00', period: { kind: 'daily' } },
+    } });
+    assert.equal(follow.statusCode, 201);
+    assert.equal(dataSummary.parse((await server.inject('/api/data/summary')).json()).followUps, 1);
     const reset = await server.inject({ method: 'POST', url: '/api/data/reset', headers, payload: { confirmation: '重置 Halo' } });
     assert.equal(reset.statusCode, 200, reset.body);
-    assert.deepEqual(dataSummary.parse((await server.inject({ url: '/api/data/summary' })).json()), { threads: 1, runs: 0, attachments: 0, schedules: 0, watches: 0, activeRuns: 0 });
+    assert.deepEqual(dataSummary.parse((await server.inject({ url: '/api/data/summary' })).json()), { threads: 1, runs: 0, attachments: 0, schedules: 0, watches: 0, followUps: 0, activeRuns: 0 });
     assert.equal((await server.inject({ url: '/health' })).statusCode, 200);
     assert.equal(connectorView.parse((await server.inject({ url: '/api/connectors/github' })).json()).connection.status, 'disconnected');
     assert.deepEqual(permissions.parse((await server.inject({ url: '/api/permissions' })).json()), { web: 'allow', github: 'ask', gmail: 'ask', calendar: 'ask', drive: 'ask', docs: 'ask', sheets: 'ask', figma: 'ask', slack: 'ask', feishu: 'ask' });

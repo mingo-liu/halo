@@ -1,6 +1,6 @@
-import type { AutomationSummary, Schedule, WatchView } from '../../../packages/contracts/index.ts';
+import type { AutomationSummary, Schedule, FollowUpView, WatchView } from '../../../packages/contracts/index.ts';
 
-export function listAutomations(plans: Schedule[], watches: WatchView[]): AutomationSummary[] {
+export function listAutomations(plans: Schedule[], watches: WatchView[], followUps: FollowUpView[] = []): AutomationSummary[] {
   const rows: AutomationSummary[] = [];
   for (const item of plans) {
     const terminal = item.status === 'completed' || item.status === 'cancelled';
@@ -25,6 +25,24 @@ export function listAutomations(plans: Schedule[], watches: WatchView[]): Automa
       kind: 'watch', item, capabilities, trigger: 'poll', action: 'check', delivery: 'on_change',
       next: item.nextCheckAt === null ? null : { check: item.nextCheckAt },
     });
+  }
+  for (const item of followUps) {
+    const capabilities: AutomationSummary['capabilities'] = [];
+    const available = !item.account || item.account.available;
+    if (item.status === 'completed' || item.status === 'cancelled') capabilities.push('delete');
+    else {
+      capabilities.push('cancel');
+      if (item.status === 'pending') capabilities.push('delete');
+      else capabilities.push('complete');
+      if (item.status === 'active') {
+        capabilities.push('pause');
+        if (item.canContinue && available) capabilities.push('continue');
+      } else if (available || item.phase === 'needs_review') capabilities.push('enable');
+    }
+    const local = item.source.kind === 'check_in';
+    rows.push({ kind: 'follow_up', item, capabilities, trigger: local ? 'time' : 'poll',
+      action: 'follow_up', delivery: 'on_review',
+      next: item.nextAt === null ? null : local ? { time: item.nextAt } : { check: item.nextAt } });
   }
   return rows.sort((a, b) => b.item.updatedAt - a.item.updatedAt
     || a.kind.localeCompare(b.kind) || a.item.id.localeCompare(b.item.id));

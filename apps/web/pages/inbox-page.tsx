@@ -1,9 +1,10 @@
+import { FollowUpActions } from './follow-ups.tsx';
 import { t } from '../i18n/index.ts';
 import { Bell, ExternalLink } from 'lucide-react';
 import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { schedule } from '../../../packages/contracts/index.ts';
-import type { AccessRequest, InboxItem, Run, WatchEventKind, WatchInboxItem } from '../../../packages/contracts/index.ts';
+import type { AccessRequest, InboxItem, Run, WatchEventKind, WatchInboxItem, FollowUpInbox } from '../../../packages/contracts/index.ts';
 import { api, errorMessage, success } from '../shared/api.ts';
 import { navigate } from '../shared/navigation.tsx';
 import { Blank, dateText, Notice, PageTitle } from '../shared/ui.tsx';
@@ -33,7 +34,7 @@ export function Inbox({
   requests: AccessRequest[];
   refresh: () => void;
   mail: ReactNode[];
-  onContinueWatch: (item: WatchInboxItem) => void;
+  onContinueWatch: (item: WatchInboxItem | FollowUpInbox) => void;
 }) {
   const [error, setError] = useState('');
   const snoozeDialog = useRef<HTMLDialogElement>(null);
@@ -51,6 +52,7 @@ export function Inbox({
     finally { setSnoozing(false); }
   }
   const labels: Record<InboxItem['kind'], string> = {
+    follow_up: '主动跟进',
     reminder: '提醒',
     watch: '持续关注',
     approval: '等待你确认',
@@ -58,11 +60,12 @@ export function Inbox({
     failure: '任务未完成',
     skipped: '已跳过',
   };
-  async function read(item: InboxItem) {
+  async function read(item: InboxItem, open = false) {
     try {
       if (!item.read) await api(`/inbox/${item.id}`, success, { method: 'PATCH' });
       refresh();
-      if (item.kind !== 'reminder' && item.kind !== 'watch') navigate(`/runs?run=${item.runId}`);
+      if (open && item.kind === 'follow_up') navigate('/schedules?tab=follow_up&follow=' + item.followUpId);
+      else if (item.runId) navigate(`/runs?run=${item.runId}`);
     } catch (cause) {
       setError(errorMessage(cause));
     }
@@ -76,7 +79,7 @@ export function Inbox({
       setError(errorMessage(cause));
     }
   }
-  async function continueWatch(item: WatchInboxItem) {
+  async function continueWatch(item: WatchInboxItem | FollowUpInbox) {
     try {
       if (!item.read) await api(`/inbox/${item.id}`, success, { method: 'PATCH' });
       refresh();
@@ -117,7 +120,22 @@ export function Inbox({
         <ul className="entry-list inbox-list">
           {items.map((item) => (
             <li key={item.id}>
-              {item.kind === 'reminder' ? (
+              {item.kind === 'follow_up' ? (
+                <article className="schedule-card">
+                  <h2>{item.title} {!item.read && <span className="unread" aria-label={t('未读')} />}</h2>
+                  <p className="preserve">{item.body}</p>
+                  <small>{t('主动跟进')} · {t('第 {n} 轮', { n: item.round })} · {dateText(item.time)}
+                    {item.dueAt && <> · {t('原定时间')} {dateText(item.dueAt)}
+                      {item.time - item.dueAt >= 60000 && <> · {t('已延迟 {n} 分钟', { n: Math.floor((item.time - item.dueAt) / 60000) })}</>}</>}
+                  </small>
+                  {item.current && <FollowUpActions key={item.current.version} item={item.current} refresh={refresh} />}
+                  <div className="actions">
+                    <button className="button subtle" onClick={() => void read(item, true)}>{t('查看跟进')}</button>
+                    <button className="button subtle" onClick={() => void continueWatch(item)}>{t('继续处理')}</button>
+                    {!item.read && <button className="button subtle" onClick={() => void read(item)}>{t('标为已读')}</button>}
+                  </div>
+                </article>
+              ) : item.kind === 'reminder' ? (
                 <article className="schedule-card">
                   <h2>
                     {item.title} {!item.read && <span className="unread" aria-label={t('未读')} />}

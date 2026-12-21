@@ -64,16 +64,21 @@ export class Plans {
   get(id: string) {
     return row.optional().parse(this.#db.prepare('SELECT data FROM schedules WHERE id=?').get(id));
   }
+  publicPlan(id: string) {
+    if (this.#db.prepare('SELECT 1 FROM follow_up_rounds WHERE scheduleId=?').get(id)) return undefined;
+    return this.get(id);
+  }
   list() {
-    return row.array().parse(this.#db.prepare('SELECT data FROM schedules ORDER BY nextRunAt NULLS LAST').all());
+    return row.array().parse(this.#db.prepare('SELECT data FROM schedules WHERE NOT EXISTS (SELECT 1 FROM follow_up_rounds WHERE scheduleId=schedules.id) ORDER BY nextRunAt NULLS LAST').all());
   }
   history(id: string) {
+    required(this.publicPlan(id));
     return occurrence
       .array()
       .parse(this.#db.prepare('SELECT * FROM occurrences WHERE scheduleId=? ORDER BY dueAt DESC LIMIT 100').all(id));
   }
   historyWithRunStatus(id: string) {
-    required(this.get(id));
+    required(this.publicPlan(id));
     // Keep the dispatch record even if its conversation has since been deleted.
     return scheduledHistoryItem.array().parse(this.#db.prepare(`
       SELECT o.*, r.status AS runStatus FROM occurrences o
@@ -130,7 +135,7 @@ export class Plans {
   }
   change(id: string, version: number, patch: Partial<ScheduleInput>, action: 'edit' | 'cancel' | 'propose' = 'edit') {
     return this.#tx(() => {
-      const old = required(this.get(id));
+      const old = required(this.publicPlan(id));
       if (old.version !== version || old.status === 'completed' || old.status === 'cancelled')
         throw new HttpError(409, '计划已改变，请刷新后重试。');
       const data = scheduleInput.parse({ ...old, ...patch });
@@ -176,7 +181,7 @@ export class Plans {
       return plan;
     });
   }
-  dispatch(now: number, run: (item: Schedule, at: number) => string) {
+  dispatch(now: number, run: (item: Schedule, at: number) => string, onReminder?: (id: string, at: number) => boolean) {
     const rows = this.#db.prepare('SELECT data FROM schedules WHERE nextRunAt<=? ORDER BY nextRunAt LIMIT 100').all(now);
     for (const raw of rows)
       this.#tx(() => {
@@ -191,7 +196,7 @@ export class Plans {
           if (state === 'dispatched') {
             const runId = run(item, at);
             this.#db.prepare('UPDATE occurrences SET runId=? WHERE scheduleId=? AND dueAt=?').run(runId, item.id, at);
-          } else if (!skipped || item.period.kind === 'once') {
+          } else if ((!skipped || item.period.kind === 'once') && !onReminder?.(item.id, at)) {
             const event = randomUUID();
             this.#db
               .prepare('INSERT INTO reminders(id,scheduleId,title,body,dueAt,time) VALUES(?,?,?,?,?,?)')

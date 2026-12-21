@@ -7,7 +7,7 @@ export const types = { reminder: '提醒', agent: '智能任务' };
 export const formatted = (at: number, zone: string) =>
   new Date(at).toLocaleString(getLocale(), { timeZone: zone, dateStyle: 'medium', timeStyle: 'short' });
 export const date = (at: number, zone: string) => new Date(at).toLocaleDateString('sv-SE', { timeZone: zone });
-export function describe(item: Schedule) {
+export function describe(item: Pick<Schedule, 'period' | 'time' | 'timezone'>) {
   const p = item.period;
   if (p.kind === 'once') return formatted(p.at, item.timezone);
   const rule =

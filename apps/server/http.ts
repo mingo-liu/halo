@@ -1,3 +1,4 @@
+import { registerFollowUpRoutes } from './automations/routes.ts';
 import { listAutomations } from './automations/views.ts';
 import { dispatchPush, endpoint, keys, subscription, unsubscribe } from './push.ts';
 import { preview, absoluteTime } from './schedules.ts';
@@ -42,7 +43,7 @@ const routeId = z.object({ id });
 const manualInput = z.object({ prompt, timezone: scheduleInput.shape.timezone.optional(), key: id, files: uploadFile.array().max(MAX_FILES).default([]) });
 const keyed = z.object({ key: id });
 const historyQuery = z.object({ before: z.coerce.number().int().positive().optional() });
-const automationParams = z.object({ kind: z.enum(['schedule', 'watch']), id });
+const automationParams = z.object({ kind: z.enum(['schedule', 'watch', 'follow_up']), id });
 const watchHistoryQuery = z.object({
   cursor: z.string().min(1).max(200).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
@@ -476,7 +477,13 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     void send();
   });
 
-  server.get('/api/inbox', async () => store.listInbox());
+  server.get('/api/inbox', async () => {
+    let snapshots: ReturnType<ConnectorManager['watchConnectorSnapshots']> | undefined;
+    return store.listInbox(service => {
+      snapshots ??= connectors.watchConnectorSnapshots(config.demo);
+      return required(snapshots.get(service));
+    });
+  });
   server.patch('/api/inbox/:id', async (request) => {
     store.markRead(routeId.parse(request.params).id);
     return empty;
@@ -523,10 +530,17 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   });
   server.post('/api/inbox/:id/snooze', async request => store.plans.snooze(routeId.parse(request.params).id,
     z.object({ minutes: z.number().int() }).parse(request.body).minutes));
-  server.get('/api/automations', async () =>
-    listAutomations(store.listSchedules(), store.watches.listViews(connectors.watchConnectorSnapshots(config.demo))));
+  server.get('/api/automations', async () => {
+    const snapshots = connectors.watchConnectorSnapshots(config.demo);
+    return listAutomations(store.listSchedules(), store.watches.listViews(snapshots),
+      store.followUps.list(service => required(snapshots.get(service))));
+  });
   server.get('/api/automations/:kind/:id/history', async request => {
     const { kind, id } = automationParams.parse(request.params);
+    if (kind === 'follow_up') {
+      const { cursor } = z.strictObject({ cursor: z.coerce.number().int().positive().optional() }).parse(request.query);
+      return automationHistory.parse({ kind, ...store.followUps.history(id, cursor) });
+    }
     if (kind === 'watch') {
       const page = store.watches.listEvents(id, watchHistoryQuery.parse(request.query));
       return automationHistory.parse({ kind, ...page });
@@ -591,6 +605,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   server.get('/api/preferences', async () => store.getPreferences());
   server.put('/api/preferences', async (request) => store.setPreferences(preferences.parse(request.body)));
   registerConnectorRoutes(server, () => ({ connectors, runtime }));
+  registerFollowUpRoutes(server, () => ({ store, connectors, watchWorker, demo: config.demo }));
   registerWatchRoutes(server, () => ({ store, connectors, watchWorker, demo: config.demo }));
   server.get('/api/execution-security', async () => runtime.executionSecurity);
   server.put('/api/execution-security', async (request) => runtime.setExecutionMode(executionModeUpdate.parse(request.body).mode));

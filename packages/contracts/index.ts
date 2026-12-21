@@ -1,3 +1,6 @@
+import { period } from './period.ts';
+import { followUpInbox, followUpEvent } from './follow-ups.ts';
+export * from './follow-ups.ts';
 import { z } from 'zod';
 import { ianaTimezone, maxTimestamp } from './common.ts';
 import { attachment } from './attachments.ts';
@@ -62,20 +65,14 @@ export const reminderItem = z.object({
   id, runId: z.null(), approvalId: z.null(), kind: z.literal('reminder'), scheduleId: id, title, body: prompt,
   dueAt: z.number(), time: z.number(), read: z.boolean(), snoozed: z.boolean(),
 });
-export const inboxItem = z.discriminatedUnion('kind', [runInboxItem, reminderItem, watchInboxItem]);
+export const inboxItem = z.discriminatedUnion('kind', [runInboxItem, reminderItem, watchInboxItem, followUpInbox]);
 export const preferences = z.object({
   language: z.string().trim().max(60), format: z.string().trim().max(400), topics: z.string().trim().max(400),
 });
 export const scheduleInput = z.object({
   kind: z.enum(['agent','reminder']).optional(), endAt: z.number().int().positive().max(maxTimestamp).nullable().optional(),
   title, prompt, time: z.iso.time({ precision: -1 }),
-  period: z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('once'), at: z.number().int().positive().max(maxTimestamp) }),
-    z.object({ kind: z.literal('monthly'), day: z.union([z.literal('last'), z.number().int().min(1).max(31)]) }),
-    z.object({ kind: z.literal('weekdays'), days: z.array(z.number().int().min(1).max(7)).min(1).max(7).transform((days) => [...new Set(days)]) }),
-    z.object({ kind: z.literal('daily') }),
-    z.object({ kind: z.literal('weekly'), weekday: z.number().int().min(1).max(7) }),
-  ]),
+  period,
   timezone: ianaTimezone,
   enabled: z.boolean(),
 });
@@ -89,6 +86,7 @@ export const occurrence = z.object({ scheduleId: id, dueAt: z.number(), time: z.
 export const scheduledHistoryItem = occurrence.extend({ runStatus: runStatus.nullable() });
 export const automationHistory = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('schedule'), items: scheduledHistoryItem.array().max(100), nextCursor: z.null() }),
+  z.object({ kind: z.literal('follow_up'), items: followUpEvent.array(), nextCursor: z.string().nullable() }),
   watchEventsPage.extend({ kind: z.literal('watch') }),
 ]);
 export type AutomationHistoryPage = z.infer<typeof automationHistory>;

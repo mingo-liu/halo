@@ -36,6 +36,7 @@ export function replayPolicy(tool: string): 'safe' | 'unsafe' {
     case 'reuse_operation':
     case 'create_report':
     case 'propose_email':
+    case 'propose_follow_up':
     case 'propose_watch':
     case 'remember':
     case 'update_memory':
@@ -50,6 +51,6 @@ export function hasSideEffect(tool: string): boolean {
   const connectorTool = catalogTool(tool);
   if (connectorTool) return connectorTool.sideEffect || connectorTool.replay === 'unsafe';
   return ['create_schedule', 'update_schedule', 'cancel_schedule', 'snooze_reminder'].includes(tool)
-    || tool === 'subagent' || tool === 'create_report' || tool === 'propose_email' || tool === 'propose_watch'
+    || tool === 'subagent' || tool === 'create_report' || tool === 'propose_email' || tool === 'propose_watch' || tool === 'propose_follow_up'
     || tool === 'remember' || tool === 'update_memory' || tool === 'forget_memory' || replayPolicy(tool) === 'unsafe';
 }

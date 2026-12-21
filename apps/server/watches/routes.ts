@@ -92,13 +92,13 @@ export function registerWatchRoutes(server: FastifyInstance, current: () => Watc
   });
 
   server.get('/api/watches/:id', async (request) => {
-    const { id: watchId } = routeId.parse(request.params);
+    const watchId = current().store.watches.requirePublic(routeId.parse(request.params).id);
     return project(watchId);
   });
 
   server.patch('/api/watches/:id', async (request) => {
     const { store, watchWorker } = current();
-    const { id: watchId } = routeId.parse(request.params);
+    const watchId = current().store.watches.requirePublic(routeId.parse(request.params).id);
     const body = watchUpdateRequest.parse(request.body);
     const updated = store.watches.update(watchId, body.expectedVersion, body.input);
     watchWorker.abortWatch(watchId);
@@ -108,7 +108,7 @@ export function registerWatchRoutes(server: FastifyInstance, current: () => Watc
 
   server.post('/api/watches/:id/enable', async (request, reply) => {
     const { store, connectors, watchWorker, demo } = current();
-    const { id: watchId } = routeId.parse(request.params);
+    const watchId = current().store.watches.requirePublic(routeId.parse(request.params).id);
     const body = watchEnableRequest.parse(request.body);
     const existing = required(store.watches.get(watchId), '找不到该关注规则。');
     const serviceId = watchServiceForRule(existing.input.rule);
@@ -124,7 +124,7 @@ export function registerWatchRoutes(server: FastifyInstance, current: () => Watc
 
   server.post('/api/watches/:id/check', async (request, reply) => {
     const { store, watchWorker } = current();
-    const { id: watchId } = routeId.parse(request.params);
+    const watchId = current().store.watches.requirePublic(routeId.parse(request.params).id);
     const check = store.watches.requestCheck(watchId);
     if (!check.inFlight && check.cooldownUntil === null) {
       watchWorker.nudge();
@@ -134,7 +134,7 @@ export function registerWatchRoutes(server: FastifyInstance, current: () => Watc
 
   server.post('/api/watches/:id/pause', async (request) => {
     const { store, watchWorker } = current();
-    const { id: watchId } = routeId.parse(request.params);
+    const watchId = current().store.watches.requirePublic(routeId.parse(request.params).id);
     const { expectedVersion } = watchVersionRequest.parse(request.body);
     const updated = store.watches.pause(watchId, expectedVersion);
     watchWorker.abortWatch(watchId);
@@ -143,7 +143,7 @@ export function registerWatchRoutes(server: FastifyInstance, current: () => Watc
 
   server.post('/api/watches/:id/cancel', async (request) => {
     const { store, watchWorker } = current();
-    const { id: watchId } = routeId.parse(request.params);
+    const watchId = current().store.watches.requirePublic(routeId.parse(request.params).id);
     const { expectedVersion } = watchVersionRequest.parse(request.body);
     const updated = store.watches.cancel(watchId, expectedVersion);
     watchWorker.abortWatch(watchId);
@@ -152,14 +152,14 @@ export function registerWatchRoutes(server: FastifyInstance, current: () => Watc
 
   server.get('/api/watches/:id/events', async (request) => {
     const { store } = current();
-    const { id: watchId } = routeId.parse(request.params);
+    const watchId = current().store.watches.requirePublic(routeId.parse(request.params).id);
     const { cursor, limit } = eventsQuery.parse(request.query);
     return watchEventsPage.parse(store.watches.listEvents(watchId, { cursor, limit }));
   });
 
   server.delete('/api/watches/:id', async (request) => {
     const { store, watchWorker } = current();
-    const { id: watchId } = routeId.parse(request.params);
+    const watchId = current().store.watches.requirePublic(routeId.parse(request.params).id);
     watchWorker.abortWatch(watchId);
     store.watches.delete(watchId);
     return empty;

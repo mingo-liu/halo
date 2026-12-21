@@ -19,6 +19,7 @@ import { MailDrafts } from './mail-drafts.ts';
 import type { MailSender } from './mail-drafts.ts';
 import { MemoryStore, migrateMemoryPhase1, migrateMemoryPhase2, migrateMemoryPhase3, normalizedMemoryHash } from './memory-store.ts';
 import { ConnectorStore, migrateConnectorsUnified } from './connectors-store.ts';
+import { FollowUps, installFollowUps } from './follow-ups.ts';
 import { installWatches, Watches } from './watches.ts';
 import type { MailContent } from '../../../packages/contracts/mail.ts';
 
@@ -336,6 +337,7 @@ const migrations: readonly ((db: DatabaseSync) => void)[] = [
   },
   MailDrafts.install,
   indexScheduleRequests,
+  installFollowUps,
 ];
 
 export class Store {
@@ -344,6 +346,7 @@ export class Store {
   readonly #all;
   readonly #defaultExecutionMode: ExecutionMode;
   readonly #watchBlockListeners = new Set<(watchIds: readonly string[]) => void>();
+  readonly followUps: FollowUps;
   readonly plans: Plans;
   readonly watches: Watches;
   readonly mail: MailDrafts;
@@ -363,7 +366,9 @@ export class Store {
       this.#db.exec('PRAGMA foreign_keys = ON');
       if (this.#db.prepare('PRAGMA foreign_keys').get()?.foreign_keys !== 1) throw new Error('SQLite foreign keys unavailable.');
       this.plans = new Plans(this.#db, (change) => this.#transaction(change));
-      this.watches = new Watches(this.#db, (change) => this.#transaction(change), (eventId) => this.plans.queue(eventId));
+      this.watches = new Watches(this.#db, (change) => this.#transaction(change), (eventId) => this.plans.queue(eventId),
+        (id, now, input) => this.followUps.onWatch(id, now, input));
+      this.followUps = new FollowUps(this.#db, change => this.#transaction(change), this.plans, this.watches);
       this.mail = new MailDrafts(this.#db, (change) => this.#transaction(change));
       this.memory = new MemoryStore(this.#db, (change) => this.#transaction(change));
       this.connectors = new ConnectorStore(
@@ -510,7 +515,9 @@ export class Store {
     return dataSummary.parse(this.#db.prepare(`SELECT
       (SELECT count(*) FROM threads) AS threads, (SELECT count(*) FROM runs) AS runs,
       (SELECT count(*) FROM attachments) AS attachments,
-      (SELECT count(*) FROM schedules) AS schedules, (SELECT count(*) FROM watches) AS watches,
+      (SELECT count(*) FROM schedules WHERE NOT EXISTS (SELECT 1 FROM follow_up_rounds WHERE scheduleId=schedules.id)) AS schedules,
+      (SELECT count(*) FROM watches WHERE NOT EXISTS (SELECT 1 FROM follow_up_rounds WHERE watchId=watches.id)) AS watches,
+      (SELECT count(*) FROM follow_ups) AS followUps,
       (SELECT count(*) FROM runs WHERE status IN ${active}) AS activeRuns`).get());
   }
 
@@ -549,11 +556,12 @@ export class Store {
     yield* this.#exportRows('operation', operationRow, 'SELECT * FROM tool_operations ORDER BY rowid');
     for (const item of this.listSchedules()) yield { kind: 'schedule', value: item };
     yield* this.watches.exportRecords();
+    yield* this.followUps.exportRecords();
     yield* this.#exportRows('note', legacyNote, 'SELECT * FROM notes ORDER BY updatedAt');
     yield* this.#exportRows('report', artifactRow, 'SELECT * FROM artifacts ORDER BY createdAt');
     yield* this.#exportRows('source', source.extend({ runId: z.uuid() }), 'SELECT * FROM sources ORDER BY rowid');
     yield* this.#exportRows('inbox', reminderRow, reminderQuery);
-    yield* this.#exportRows('occurrence', occurrence, 'SELECT * FROM occurrences');
+    yield* this.#exportRows('occurrence', occurrence, 'SELECT * FROM occurrences WHERE NOT EXISTS (SELECT 1 FROM follow_up_rounds WHERE scheduleId=occurrences.scheduleId)');
     yield* this.#exportRows('inbox', inboxRow, 'SELECT * FROM inbox ORDER BY time');
     yield* this.#exportRows('noteApproval', legacyNoteApproval, 'SELECT * FROM approvals ORDER BY rowid');
     yield* this.#exportRows('accessRequest', accessRequest, 'SELECT * FROM access_requests ORDER BY rowid');
@@ -1057,7 +1065,7 @@ export class Store {
   }
 
   listSchedules() { return this.plans.list(); }
-  getSchedule(id: string) { return this.plans.get(id); }
+  getSchedule(id: string) { return this.plans.publicPlan(id); }
   writeSchedule(input: ScheduleInput, id: string = randomUUID(), now = Date.now()) {
     return this.plans.create(input, { id, now });
   }
@@ -1065,7 +1073,7 @@ export class Store {
   enqueueDue(now: number) {
     this.plans.dispatch(now, (item, at) => this.#createRun({
       trigger: 'schedule', requestKey: `schedule:${item.id}:${at}`, prompt: item.prompt, scheduleId: item.id,
-    }, now).id);
+    }, now).id, (id, at) => this.followUps.onReminder(id, at, now));
   }
   runTimezone(run: StoredRun) {
     const input = this.#db.prepare('SELECT timezone FROM run_inputs WHERE id = ?').get(run.revision);
@@ -1130,17 +1138,18 @@ export class Store {
       .run(event, runId, `${kind}:${runId}`, kind, at);
     if (inserted.changes) this.plans.queue(event);
   }
-  listInbox() {
+  listInbox(snapshot?: Parameters<FollowUps['inbox']>[0]) {
     const reminders = this.#all(reminderRow, reminderQuery + ' ORDER BY time DESC LIMIT 200');
     const items = this.#all(inboxRow, 'SELECT * FROM inbox WHERE approvalId IS NULL ORDER BY time DESC LIMIT 200');
     const watches = this.watches.listInboxItems(200);
-    return [...reminders, ...items, ...watches].sort((a, b) => b.time - a.time).slice(0, 200);
+    return [...reminders, ...items, ...watches, ...this.followUps.inbox(snapshot)].sort((a, b) => b.time - a.time).slice(0, 200);
   }
   markRead(id: string) {
     this.#transaction(() => {
       this.#db.prepare('UPDATE reminders SET read = 1 WHERE id = ?').run(id);
       this.#db.prepare('UPDATE inbox SET read = 1 WHERE id = ?').run(id);
       this.watches.markRead(id);
+      this.#db.prepare('UPDATE follow_up_events SET read=1 WHERE id=?').run(id);
     });
   }
   pendingSignals(runId: string) { return this.#all(accessRow, 'SELECT * FROM access_requests WHERE runId = ? AND signalPending = 1', runId); }
