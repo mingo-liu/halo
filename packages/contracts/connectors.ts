@@ -44,6 +44,7 @@ export const connectorView = z.object({
   unavailableReason: z.string().optional(),
   interactionMode: z.enum(['redirect', 'popup']),
   connection: connectorStatus,
+  revocationPending: z.boolean().optional(),
   capabilities: connectorCapability.array().optional(),
   tools: connectorToolSummary.array(),
   supportsTokenAuth: z.boolean(),
