@@ -154,7 +154,6 @@ export function Workspace({ demo }: { demo: boolean }) {
     }
   }, [threadId]);
   const thread = data.threads.find((item) => item.id === threadId);
-  const itemFrom = data.runs.find((item) => item.id === url.searchParams.get('from'));
   const page = nav.find((item) => item.href === url.pathname);
 
   const threads = data.threads.filter((item) => item.kind !== 'main' && item.archived === showArchived && item.title.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
@@ -222,7 +221,7 @@ export function Workspace({ demo }: { demo: boolean }) {
           mail={mailCards(data.mail.drafts.filter((draft) => draft.runId === selectedRun))} />
           : url.pathname === '/inbox' ? <Inbox items={data.inbox} runs={data.runs} requests={data.requests} refresh={reload}
             mail={mailCards(data.mail.drafts)} onContinueWatch={continueWatchInMainChat} />
-          : url.pathname === '/schedules' ? <Schedules key={url.search} items={data.automations} origin={itemFrom} refresh={reload} demo={demo} openSettings={openSettings} />
+          : url.pathname === '/schedules' ? <Schedules key={url.search} items={data.automations} refresh={reload} demo={demo} openSettings={openSettings} />
           : !newChat && !thread ? <p className="loading" role="status">{!prefsLoaded ? t('正在加载对话…') : t('找不到这个会话，请从侧栏选择其他对话。')}</p>
           : <Chat key={threadId ?? 'new'} selected={thread} runs={data.runs} refresh={reload} showApprovals={showApprovals}
             mail={{ drafts: data.mail.drafts.filter((draft) => draft.threadId === threadId), reviewEnabled: data.mail.reviewEnabled }}
@@ -250,8 +249,8 @@ export function Workspace({ demo }: { demo: boolean }) {
       </div>
       <div className="context-tab-content context-scroll" role="tabpanel" aria-labelledby={`context-tab-${contextTab}`} tabIndex={0}>
       {contextTab === 'activity' ? <>
-      <section className="context-section"><div className="context-heading"><h3>{t('执行计划')}</h3><Link href="/schedules" title={t('管理执行计划')}><Plus size={17} aria-hidden /><span className="sr-only">{t('管理执行计划')}</span></Link></div>
-        {data.schedules.filter((item) => item.enabled).length === 0 ? <div className="context-empty"><CalendarClock size={20} aria-hidden /><p>{t('让 Halo 定期为你做事。')}</p><Link href="/schedules" onClick={() => setContextOpen(false)}>{t('创建执行计划')}</Link></div>
+      <section className="context-section"><div className="context-heading"><h3>{t('执行计划')}</h3><Link href="/schedules" title={t('管理执行计划')}><CalendarClock size={17} aria-hidden /><span className="sr-only">{t('管理执行计划')}</span></Link></div>
+        {data.schedules.filter((item) => item.enabled).length === 0 ? <div className="context-empty"><CalendarClock size={20} aria-hidden /><p>{t('在对话中告诉 Halo 你希望它定期做什么。')}</p><Link href="/schedules" onClick={() => setContextOpen(false)}>{t('管理执行计划')}</Link></div>
           : data.schedules.filter((item) => item.enabled).slice(0, 3).map((item) => <button className="context-item" key={item.id} onClick={() => goTo('/schedules')}>
             <span className="context-icon"><CalendarClock size={18} aria-hidden /></span><span><strong>{item.title}</strong><small>{item.nextRunAt ? dateText(item.nextRunAt) : item.time}</small></span></button>)}
       </section>

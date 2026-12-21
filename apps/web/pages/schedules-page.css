@@ -46,7 +46,6 @@
 .plan-state.is-active, .plan-state.is-completed { color: var(--link); }
 .plan-state.is-pending span { background: #d9912b; }
 .plan-state.is-blocked { color: light-dark(#ad3636, #ff9999); }
-.automation-actions { display: flex; flex-wrap: wrap; gap: .4rem; max-width: 100%; }
 .plans-page .page-title { flex-wrap: wrap; }
 .watch-alert { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; padding: .75rem 1rem; border-radius: .85rem; border: 1px solid color-mix(in srgb, light-dark(#ad3636, #ff9999) 35%, var(--line)); background: color-mix(in srgb, light-dark(#ad3636, #ff9999) 8%, var(--surface)); font-size: .85rem; margin-bottom: 1rem; }
 .watch-alert .button { margin-inline-start: auto; }
@@ -84,8 +83,7 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 @media (max-width: 600px) {
   .plans-page .page-title { align-items: center; gap: .6rem; margin-bottom: 1.1rem; }
   .plans-page .page-title h1 { font-size: 1.35rem; }
-  .plans-page .page-title p { display: none; }
-  .plans-page .page-title .button { font-size: .82rem; padding-inline: .75rem; }
+  .plans-page .page-title p { font-size: .85rem; }
   .plans-page .plan-toolbar { margin-top: 0; }
   .plans-page:lang(en) .plan-filter select { width: auto; }
   .plan-toolbar { gap: .4rem; }
