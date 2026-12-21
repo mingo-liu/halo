@@ -1,3 +1,4 @@
+import { listAutomations } from './automations/views.ts';
 import { dispatchPush, endpoint, keys, subscription, unsubscribe } from './push.ts';
 import { preview, absoluteTime } from './schedules.ts';
 import { existsSync, mkdirSync } from 'node:fs';
@@ -517,6 +518,8 @@ export async function createServer(config: Config, options: { logger?: boolean; 
   });
   server.post('/api/inbox/:id/snooze', async request => store.plans.snooze(routeId.parse(request.params).id,
     z.object({ minutes: z.number().int() }).parse(request.body).minutes));
+  server.get('/api/automations', async () =>
+    listAutomations(store.listSchedules(), store.watches.listViews(connectors.watchConnectorSnapshots(config.demo))));
   server.get('/api/schedules', async () => store.listSchedules());
   server.get('/api/schedules/:id', async request => required(store.getSchedule(routeId.parse(request.params).id)));
   server.get('/api/schedules/:id/occurrences', async request => store.plans.history(routeId.parse(request.params).id));

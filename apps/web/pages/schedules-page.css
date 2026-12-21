@@ -3,7 +3,7 @@
   align-items: center;
 }
 .plan-toolbar { justify-content: space-between; flex-wrap: wrap; gap: .75rem; margin-block: 1.6rem 1rem; }
-.plan-tabs { background: var(--hover); border-radius: .72rem; padding: .22rem; gap: .12rem; }
+.plan-tabs { flex-wrap: wrap; background: var(--hover); border-radius: .72rem; padding: .22rem; gap: .12rem; }
 .plan-tabs button, .plan-filter select {
   font-size: .85rem;
   border: 0;
@@ -46,7 +46,8 @@
 .plan-state.is-active, .plan-state.is-completed { color: var(--link); }
 .plan-state.is-pending span { background: #d9912b; }
 .plan-state.is-blocked { color: light-dark(#ad3636, #ff9999); }
-.watch-subtoolbar { display: flex; justify-content: space-between; align-items: center; gap: .75rem; flex-wrap: wrap; margin-bottom: 1rem; }
+.automation-actions { display: flex; flex-wrap: wrap; gap: .4rem; flex-shrink: 0; }
+.plans-page .page-title { flex-wrap: wrap; }
 .watch-alert { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; padding: .75rem 1rem; border-radius: .85rem; border: 1px solid color-mix(in srgb, light-dark(#ad3636, #ff9999) 35%, var(--line)); background: color-mix(in srgb, light-dark(#ad3636, #ff9999) 8%, var(--surface)); font-size: .85rem; margin-bottom: 1rem; }
 .watch-alert .button { margin-inline-start: auto; }
 .watch-account-bar { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; font-size: .85rem; color: var(--muted); }
