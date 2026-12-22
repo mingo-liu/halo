@@ -5,7 +5,7 @@ import { z } from 'zod';
 import {
   accessRequest, artifact, attachment, executionAttempt, executionMode, id, runInboxItem, occurrence, isTerminal, operation, permissions, preferences, run, source, subagent, thread, title,
 } from '../../../packages/contracts/index.ts';
-import type { Artifact, ExecutionMode, Preferences, Run, RunStatus, Schedule, ScheduleInput, Source, ThreadUpdate } from '../../../packages/contracts/index.ts';
+import type { Artifact, ExecutionMode, InboxPage, Preferences, Run, RunStatus, Schedule, ScheduleInput, Source, ThreadUpdate } from '../../../packages/contracts/index.ts';
 import { HttpError, required } from '../errors.ts';
 import { indexScheduleRequests, installPlans, Plans, reminderRow, reminderQuery } from './plans.ts';
 import type { ParsedFile } from '../attachments/attachments.ts';
@@ -338,6 +338,28 @@ const migrations: readonly ((db: DatabaseSync) => void)[] = [
   MailDrafts.install,
   indexScheduleRequests,
   installFollowUps,
+  db => {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS reminders_recent ON reminders(time DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS reminders_unread ON reminders(read) WHERE read=0;
+      CREATE INDEX IF NOT EXISTS watch_events_unread ON watch_events(read) WHERE read=0;
+      CREATE INDEX IF NOT EXISTS follow_up_unread ON follow_up_events(read) WHERE read=0 AND sourceKey IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS follow_up_inbox ON follow_up_events(time DESC, id DESC) WHERE sourceKey IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS follow_up_pending_reviews ON follow_ups(id)
+        WHERE json_extract(data,'$.status')='active' AND json_extract(data,'$.phase')='needs_review';
+      CREATE INDEX IF NOT EXISTS follow_up_review ON follow_up_events(followUpId, round) WHERE kind='review';
+    `);
+    // Partial legacy databases can lack the inbox or scheduled runs.
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='inbox'").get()) {
+      db.exec(`CREATE INDEX IF NOT EXISTS inbox_recent ON inbox(time DESC, id DESC) WHERE approvalId IS NULL;
+        CREATE INDEX IF NOT EXISTS inbox_unread ON inbox(read) WHERE read=0 AND approvalId IS NULL;`);
+    }
+    if (db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='scheduleId'").get()) {
+      db.exec(`UPDATE run_inputs AS i SET timezone=json_extract(s.data,'$.timezone')
+        FROM runs r JOIN schedules s ON s.id=r.scheduleId
+        WHERE i.runId=r.id AND i.timezone IS NULL AND r.trigger IN ('schedule','trial')`);
+    }
+  },
 ];
 
 export class Store {
@@ -1072,7 +1094,7 @@ export class Store {
   deleteSchedule(id: string) { this.plans.delete(id); }
   enqueueDue(now: number) {
     this.plans.dispatch(now, (item, at) => this.#createRun({
-      trigger: 'schedule', requestKey: `schedule:${item.id}:${at}`, prompt: item.prompt, scheduleId: item.id,
+      trigger: 'schedule', requestKey: `schedule:${item.id}:${at}`, prompt: item.prompt, timezone: item.timezone, scheduleId: item.id,
     }, now).id, (id, at) => this.followUps.onReminder(id, at, now));
   }
   runTimezone(run: StoredRun) {
@@ -1138,11 +1160,52 @@ export class Store {
       .run(event, runId, `${kind}:${runId}`, kind, at);
     if (inserted.changes) this.plans.queue(event);
   }
+  unreadCount() {
+    return required(this.#one(z.object({ total: z.int().nonnegative() }), `SELECT
+      (SELECT count(*) FROM reminders WHERE read=0) +
+      (SELECT count(*) FROM inbox WHERE read=0 AND approvalId IS NULL) +
+      (SELECT count(*) FROM watch_events WHERE read=0) +
+      (SELECT count(*) FROM follow_up_events WHERE read=0 AND sourceKey IS NOT NULL) AS total`)).total;
+  }
+
   listInbox(snapshot?: Parameters<FollowUps['inbox']>[0]) {
-    const reminders = this.#all(reminderRow, reminderQuery + ' ORDER BY time DESC LIMIT 200');
-    const items = this.#all(inboxRow, 'SELECT * FROM inbox WHERE approvalId IS NULL ORDER BY time DESC LIMIT 200');
-    const watches = this.watches.listInboxItems(200);
-    return [...reminders, ...items, ...watches, ...this.followUps.inbox(snapshot)].sort((a, b) => b.time - a.time).slice(0, 200);
+    return this.inboxPage(snapshot).items;
+  }
+
+  inboxPage(snapshot?: Parameters<FollowUps['inbox']>[0], cursor?: string): InboxPage {
+    const [time, boundary] = cursor?.split(':') ?? [];
+    const before = time === undefined ? Number.MAX_SAFE_INTEGER : Number(time);
+    if (cursor !== undefined && (!Number.isSafeInteger(before) || !id.safeParse(boundary).success || cursor !== before + ':' + boundary)) {
+      throw new HttpError(400, '分页游标无效。');
+    }
+    // Keep actionable reviews outside the history window, even after they are read.
+    const reviews = this.#all(idRow, `SELECT e.id FROM follow_ups f CROSS JOIN follow_up_events e
+      ON e.followUpId=f.id AND e.round=json_extract(f.data,'$.round')
+      WHERE json_extract(f.data,'$.status')='active' AND json_extract(f.data,'$.phase')='needs_review'
+        AND e.kind='review' ORDER BY e.time DESC, e.id DESC`);
+    const limit = 200;
+    // Page the keys across all sources before loading bodies or projecting connector state.
+    const keys = this.#all(idRow.extend({ time: z.int() }), `
+      SELECT id,time FROM reminders WHERE (time,id)<(?,?)
+      UNION ALL SELECT id,time FROM inbox WHERE approvalId IS NULL AND (time,id)<(?,?)
+      UNION ALL SELECT id,observedAt AS time FROM watch_events WHERE (observedAt,id)<(?,?)
+      UNION ALL SELECT id,time FROM follow_up_events WHERE sourceKey IS NOT NULL AND (time,id)<(?,?)
+        AND id NOT IN (SELECT value FROM json_each(?))
+      ORDER BY time DESC, id DESC LIMIT ?`,
+      before, boundary ?? '', before, boundary ?? '', before, boundary ?? '', before, boundary ?? '',
+      JSON.stringify(reviews.map(row => row.id)), limit + 1);
+    const last = keys[limit - 1];
+    const nextCursor = keys.length > limit && last ? last.time + ':' + last.id : null;
+    const page = [...(cursor ? [] : reviews), ...keys.slice(0, limit)];
+    const ids = page.map(row => row.id);
+    const filter = ' WHERE id IN (SELECT value FROM json_each(?))';
+    const rows = [
+      ...this.#all(reminderRow, reminderQuery + filter, JSON.stringify(ids)),
+      ...this.#all(inboxRow, 'SELECT * FROM inbox' + filter, JSON.stringify(ids)),
+      ...this.watches.listInboxItems(ids), ...this.followUps.inbox(snapshot, ids),
+    ];
+    const byId = new Map(rows.map(item => [item.id, item]));
+    return { items: page.flatMap(key => byId.get(key.id) ?? []), nextCursor, unread: this.unreadCount() };
   }
   markRead(id: string) {
     this.#transaction(() => {

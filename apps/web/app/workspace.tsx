@@ -1,8 +1,8 @@
 import { t } from '../i18n/index.ts';
 import { Archive, Bell, CalendarClock, CheckCircle2, ListTodo, Menu, MessageSquare, PanelRight, Plus, Search, Settings as SettingsIcon, ShieldCheck, X } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { automationSummary, accessRequest, inboxItem, isTerminal, preferences, run as runSchema, schedule as scheduleSchema, thread as threadSchema } from '../../../packages/contracts/index.ts';
-import type { AutomationSummary, AccessRequest, InboxItem, Preferences, Run, Schedule, Thread, WatchInboxItem, FollowUpInbox } from '../../../packages/contracts/index.ts';
+import { automationSummary, accessRequest, inboxPage, inboxUnread, isTerminal, preferences, run as runSchema, schedule as scheduleSchema, thread as threadSchema } from '../../../packages/contracts/index.ts';
+import type { AutomationSummary, AccessRequest, InboxPage, Preferences, Run, Schedule, Thread, WatchInboxItem, FollowUpInbox } from '../../../packages/contracts/index.ts';
 import { api, errorMessage } from '../shared/api.ts';
 import { startVisibilityPolling } from '../shared/polling.ts';
 import { Link, navigate, useLocation } from '../shared/navigation.tsx';
@@ -31,9 +31,9 @@ const nav = [
   { href: '/settings', title: '设置', icon: SettingsIcon },
 ];
 const defaultPreferences: Preferences = { language: '简体中文', format: '', topics: '' };
-type WorkspaceData = { automations?: AutomationSummary[]; threads: Thread[]; runs: Run[]; inbox: InboxItem[]; schedules: Schedule[]; prefs: Preferences; requests: AccessRequest[];
+type WorkspaceData = { automations?: AutomationSummary[]; threads: Thread[]; runs: Run[]; inbox?: InboxPage & { cursor: string }; unread: number; schedules: Schedule[]; prefs: Preferences; requests: AccessRequest[];
   mail: { drafts: MailDraft[]; reviewEnabled: boolean } };
-const initialData: WorkspaceData = { threads: [], runs: [], inbox: [], schedules: [], prefs: defaultPreferences, requests: [],
+const initialData: WorkspaceData = { threads: [], runs: [], unread: 0, schedules: [], prefs: defaultPreferences, requests: [],
   mail: { drafts: [], reviewEnabled: false } };
 
 function reuse<T>(previous: T, next: T): T {
@@ -90,33 +90,63 @@ export function Workspace({ demo }: { demo: boolean }) {
     navigate('/');
   }
   const onAutomations = url.pathname === '/schedules';
+  const inboxCursor = url.pathname === '/inbox' ? url.searchParams.get('cursor') ?? '' : undefined;
+  const [automationError, setAutomationError] = useState('');
+  const automationRequest = useRef(0);
+  const refreshAutomations = useCallback(async (signal?: AbortSignal) => {
+    const request = ++automationRequest.current;
+    try {
+      const automations = await api('/automations', automationSummary.array(), { signal });
+      if (signal?.aborted || request !== automationRequest.current) return;
+      const schedules = automations.flatMap(row => row.kind === 'schedule' ? [row.item] : [])
+        .sort((a, b) => (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity));
+      setData(previous => {
+        if (reuse(previous.automations, automations) === previous.automations) return previous;
+        return { ...previous, automations, schedules: reuse(previous.schedules, schedules) };
+      });
+      setAutomationError('');
+    } catch (cause) {
+      if (!signal?.aborted && request === automationRequest.current) setAutomationError(errorMessage(cause));
+    }
+  }, []);
+  useEffect(() => {
+    if (!onAutomations) {
+      automationRequest.current++;
+      return;
+    }
+    const controller = new AbortController();
+    const stop = startVisibilityPolling({ intervalMs: 3500, poll: () => refreshAutomations(controller.signal) });
+    return () => { stop(); controller.abort(); };
+  }, [onAutomations, refreshAutomations]);
+
+  const workspaceRequest = useRef(0);
   const refresh = useCallback(async ({ signal, includePreferences = true }: { signal?: AbortSignal; includePreferences?: boolean } = {}) => {
+    const request = ++workspaceRequest.current;
     try {
       const fetchPreferences = includePreferences || !prefsLoadedRef.current;
-      const [threads, runs, inbox, plans, requests, mail, prefs] = await Promise.all([
+      const [threads, runs, inbox, schedules, requests, mail, prefs] = await Promise.all([
         api('/threads', threadSchema.array(), { signal }), api('/runs', runSchema.array(), { signal }),
-        api('/inbox', inboxItem.array(), { signal }),
-        onAutomations
-          ? api('/automations', automationSummary.array(), { signal }).then(automations => ({
-              automations,
-              schedules: automations.flatMap(row => row.kind === 'schedule' ? [row.item] : [])
-                .sort((a, b) => (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity)),
-            }))
-          : api('/schedules', scheduleSchema.array(), { signal }).then(schedules => ({ schedules, automations: undefined })),
+        inboxCursor === undefined
+          ? api('/inbox/unread', inboxUnread, { signal }).then(({ unread }) => ({ unread, page: undefined }))
+          : api('/inbox/page' + (inboxCursor ? '?cursor=' + encodeURIComponent(inboxCursor) : ''), inboxPage, { signal })
+            .then(page => ({ unread: page.unread, page: { ...page, cursor: inboxCursor } })),
+        onAutomations ? undefined : api('/schedules', scheduleSchema.array(), { signal }),
         api('/access-requests', accessRequest.array(), { signal }),
         api('/mail-drafts', mailDraftList, { signal }),
         fetchPreferences ? api('/preferences', preferences, { signal }) : Promise.resolve(undefined),
       ]);
+      if (signal?.aborted || request !== workspaceRequest.current) return;
       setData((previous) => {
         const next = {
           threads: reuse(previous.threads, threads), runs: reuse(previous.runs, runs),
-          inbox: reuse(previous.inbox, inbox), schedules: reuse(previous.schedules, plans.schedules),
-          automations: reuse(previous.automations, plans.automations),
+          inbox: reuse(previous.inbox, inbox.page), unread: inbox.unread,
+          schedules: schedules ? reuse(previous.schedules, schedules) : previous.schedules,
+          automations: onAutomations ? previous.automations : undefined,
           requests: reuse(previous.requests, requests), mail: reuse(previous.mail, mail),
           prefs: prefs ? reuse(previous.prefs, prefs) : previous.prefs,
         };
         return next.threads === previous.threads && next.runs === previous.runs && next.inbox === previous.inbox
-          && next.automations === previous.automations && next.schedules === previous.schedules && next.requests === previous.requests && next.mail === previous.mail
+          && next.unread === previous.unread && next.automations === previous.automations && next.schedules === previous.schedules && next.requests === previous.requests && next.mail === previous.mail
           && next.prefs === previous.prefs ? previous : next;
       });
       if (fetchPreferences) {
@@ -125,24 +155,32 @@ export function Workspace({ demo }: { demo: boolean }) {
       }
       setError('');
     } catch (cause) {
-      if (signal?.aborted) return;
+      if (signal?.aborted || request !== workspaceRequest.current) return;
       setError(errorMessage(cause));
     }
-  }, [onAutomations]);
-  const pollingInterval = onAutomations ? 3500 : data.runs.some((item) => !isTerminal(item.status)) ? 3200 : 15000;
+  }, [onAutomations, inboxCursor]);
+  const previousRefresh = useRef(refresh);
+  const pollingInterval = !onAutomations && data.runs.some((item) => !isTerminal(item.status)) ? 3200 : 15000;
   useEffect(() => {
     const controller = new AbortController();
+    // Refresh when the page changes, but don't re-fetch just because a run became active.
+    const changedPage = previousRefresh.current !== refresh;
+    previousRefresh.current = refresh;
+    if (changedPage) workspaceRequest.current++;
     const stop = startVisibilityPolling({
       intervalMs: pollingInterval,
-      immediate: onAutomations || !prefsLoadedRef.current,
+      immediate: changedPage || !prefsLoadedRef.current,
       poll: () => refresh({ signal: controller.signal, includePreferences: false }),
     });
     return () => { stop(); controller.abort(); };
-  }, [refresh, pollingInterval, onAutomations]);
-  const reload = () => { void refresh(); };
+  }, [refresh, pollingInterval]);
+  const reload = () => {
+    void refresh();
+    if (onAutomations) void refreshAutomations();
+  };
   const pendingMail = data.mail.drafts.filter((item) => item.state === 'pending');
   const pendingApprovals = data.requests.filter((item) => item.status === 'pending').length + pendingMail.length;
-  const unread = data.inbox.filter((item) => !item.read).length + pendingApprovals;
+  const unread = data.unread + pendingApprovals;
   const mainThread = data.threads.find((item) => item.kind === 'main');
   const newChat = url.searchParams.get('new') === '1' && !url.searchParams.has('thread');
   const threadId = url.searchParams.get('thread') ?? (newChat ? undefined : mainThread?.id);
@@ -215,12 +253,14 @@ export function Workspace({ demo }: { demo: boolean }) {
           <button className="icon-button context-toggle" aria-label={t('打开助理面板')} aria-expanded={contextOpen} onClick={() => { setContextOpen(!contextOpen); setMobileThreads(false); }}><PanelRight size={20} />{pendingApprovals > 0 && <span className="rail-count">{pendingApprovals}</span>}</button></div>
       </header>
       <div className="main-content">
-        <Notice error={error} />
+        <Notice error={error || (onAutomations ? automationError : '')} />
         <Suspense fallback={<p role="status">{t('正在加载…')}</p>}>
         {url.pathname === '/runs' ? <Tasks runs={data.runs} selected={selectedRun} refresh={reload} showApprovals={showApprovals}
           mail={mailCards(data.mail.drafts.filter((draft) => draft.runId === selectedRun))} />
-          : url.pathname === '/inbox' ? <Inbox items={data.inbox} runs={data.runs} requests={data.requests} refresh={reload}
-            mail={mailCards(data.mail.drafts)} onContinueWatch={continueWatchInMainChat} />
+          : url.pathname === '/inbox' ? (data.inbox && data.inbox.cursor === inboxCursor
+            ? <Inbox key={inboxCursor} page={data.inbox} older={!!inboxCursor} runs={data.runs} requests={data.requests} refresh={reload}
+                mail={mailCards(data.mail.drafts)} onContinueWatch={continueWatchInMainChat} />
+            : !error && <p role="status">{t('正在加载…')}</p>)
           : url.pathname === '/schedules' ? <Schedules key={url.search} items={data.automations} refresh={reload} demo={demo} openSettings={openSettings} />
           : !newChat && !thread ? <p className="loading" role="status">{!prefsLoaded ? t('正在加载对话…') : t('找不到这个会话，请从侧栏选择其他对话。')}</p>
           : <Chat key={threadId ?? 'new'} selected={thread} runs={data.runs} refresh={reload} showApprovals={showApprovals}

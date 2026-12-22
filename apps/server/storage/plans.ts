@@ -133,7 +133,7 @@ export class Plans {
       return item;
     });
   }
-  change(id: string, version: number, patch: Partial<ScheduleInput>, action: 'edit' | 'cancel' | 'propose' = 'edit') {
+  change(id: string, version: number, patch: Partial<ScheduleInput>, action: 'edit' | 'cancel' | 'propose' | 'enable' = 'edit') {
     return this.#tx(() => {
       const old = required(this.publicPlan(id));
       if (old.version !== version || old.status === 'completed' || old.status === 'cancelled')
@@ -141,8 +141,8 @@ export class Plans {
       const data = scheduleInput.parse({ ...old, ...patch });
       if (data.kind !== old.kind) throw new HttpError(400, '不能修改计划类型。');
       const now = Date.now();
-      const status =
-        action === 'cancel' ? 'cancelled' : action === 'propose' ? 'pending' : data.enabled ? 'active' : 'paused';
+      const pending = action === 'propose' || (old.status === 'pending' && action !== 'enable');
+      const status = action === 'cancel' ? 'cancelled' : pending ? 'pending' : data.enabled ? 'active' : 'paused';
       const same =
         old.enabled &&
         data.time === old.time &&

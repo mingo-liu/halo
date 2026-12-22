@@ -34,6 +34,14 @@ export function installFollowUps(db: DatabaseSync) {
 }
 
 const row = z.object({ data: z.string() }).transform(r => followUp.parse(JSON.parse(r.data)));
+const viewFields = z.object({
+  watchId: z.uuid().nullable(), roundDueAt: z.int().nullable(), accountLabel: z.string().nullable(), accountKey: z.string().nullable(),
+  subject: z.string().nullable(), lastSuccessAt: z.int().nullable(), nextCheckAt: z.int().nullable(),
+});
+const viewColumns = 'w.id AS watchId, r.dueAt AS roundDueAt, w.accountLabel, w.accountKey, w.subject, s.lastSuccessAt, s.nextCheckAt';
+const watchJoins = `LEFT JOIN watches w ON w.id=r.watchId LEFT JOIN watch_state s ON s.watchId=r.watchId`;
+const currentRound = `LEFT JOIN follow_up_rounds r ON r.followUpId=f.id AND r.round=json_extract(f.data,'$.round')
+  ${watchJoins}`;
 const roundRow = z.object({
   followUpId: z.uuid(), round: z.int(), scheduleId: z.uuid().nullable(), watchId: z.uuid().nullable(),
   dueAt: z.int().nullable(), serviceRevision: z.uuid().nullable(),
@@ -107,25 +115,31 @@ export class FollowUps {
   }
 
   view(item: FollowUp, snapshot: Snapshot, now = Date.now()): FollowUpView {
-    const round = this.#round(item);
+    // Replayed commands can refer to an earlier round than the current one.
+    const fields = this.#q.one(viewFields, `SELECT ${viewColumns} FROM follow_up_rounds r ${watchJoins}
+      WHERE r.followUpId=? AND r.round=?`, item.id, item.round);
+    return this.#project(item, fields, snapshot, now);
+  }
+
+  #project(item: FollowUp, fields: z.infer<typeof viewFields> | undefined, snapshot: Snapshot, now: number): FollowUpView {
     const base = { ...item, account: null, nextAt: null, lastSuccessAt: null };
     const waiting = item.status === 'active' && item.phase === 'waiting';
     if (item.source.kind === 'check_in') {
-      return { ...base, nextAt: waiting ? round?.dueAt ?? null : item.status === 'pending' ? nextDue(item, now) : null };
+      return { ...base, nextAt: waiting ? fields?.roundDueAt ?? null : item.status === 'pending' ? nextDue(item, now) : null };
     }
     const connector = snapshot(watchServiceForRule(item.source));
-    const old = round?.watchId ? this.#watches.get(round.watchId) : undefined;
-    const state = round?.watchId ? this.#watches.getState(round.watchId) : undefined;
     const { binding, permissionMode } = connector;
-    const mismatch = !!old && !!binding && (old.subject !== binding.subject || old.accountKey !== binding.accountKey);
-    return followUpView.parse({ ...base, lastSuccessAt: state?.lastSuccessAt ?? null,
-      nextAt: waiting ? state?.nextCheckAt ?? null : null,
-      account: { label: old?.accountLabel ?? binding?.accountLabel ?? null, revision: binding?.serviceRevision ?? null,
+    const mismatch = !!fields?.watchId && !!binding && (fields.subject !== binding.subject || fields.accountKey !== binding.accountKey);
+    return followUpView.parse({ ...base, lastSuccessAt: fields?.lastSuccessAt ?? null,
+      nextAt: waiting ? fields?.nextCheckAt ?? null : null,
+      account: { label: fields?.accountLabel ?? binding?.accountLabel ?? null, revision: binding?.serviceRevision ?? null,
         available: !!binding && !connector.demo && !mismatch && permissionMode === 'allow', permission: permissionMode, mismatch } });
   }
 
   list(snapshot: Snapshot) {
-    return this.#q.all(row, 'SELECT data FROM follow_ups').map(item => this.view(item, snapshot));
+    const now = Date.now();
+    return this.#q.all(viewFields.extend({ data: z.string() }), `SELECT f.data, ${viewColumns} FROM follow_ups f ${currentRound}`)
+      .map(fields => this.#project(row.parse(fields), fields, snapshot, now));
   }
 
   #start(item: FollowUp, revision: string | undefined, snapshot: Snapshot, now: number) {
@@ -304,16 +318,17 @@ export class FollowUps {
     return { items: items.slice(0, 50), nextCursor };
   }
 
-  inbox(snapshot?: Snapshot): FollowUpInbox[] {
-    const events = this.#q.all(followUpEvent.extend({ read: z.number(), data: z.string() }),
-      `SELECT e.*, f.data FROM follow_up_events e JOIN follow_ups f ON e.followUpId=f.id
-        WHERE sourceKey IS NOT NULL ORDER BY e.time DESC LIMIT 200`);
+  inbox(snapshot?: Snapshot, ids?: readonly string[]): FollowUpInbox[] {
+    const events = this.#q.all(followUpEvent.extend({ ...viewFields.shape, read: z.number(), data: z.string() }),
+      `SELECT e.*, f.data, ${viewColumns} FROM follow_up_events e JOIN follow_ups f ON e.followUpId=f.id ${currentRound}
+        WHERE sourceKey IS NOT NULL ${ids === undefined ? 'ORDER BY e.time DESC LIMIT 200' : 'AND e.id IN (SELECT value FROM json_each(?))'}`,
+      ...(ids === undefined ? [] : [JSON.stringify(ids)]));
     return events.map(e => {
       const item = row.parse(e);
       return { id: e.id, kind: 'follow_up', title: item.goal, body: e.summary, time: e.time, dueAt: e.dueAt,
         followUpId: item.id, round: e.round, runId: null, approvalId: null, read: !!e.read,
         current: snapshot && item.round === e.round && e.kind === 'review' && item.status === 'active' && item.phase === 'needs_review'
-          ? this.view(item, snapshot) : null };
+          ? this.#project(item, e, snapshot, Date.now()) : null };
     });
   }
 

@@ -899,10 +899,10 @@ export class Watches {
     return { items, nextCursor: null };
   }
 
-  listInboxItems(limit = 200): WatchInboxItem[] {
-    const rows = this.#db.prepare(
-      'SELECT * FROM watch_events ORDER BY observedAt DESC, id DESC LIMIT ?',
-    ).all(limit);
+  listInboxItems(selection: number | readonly string[] = 200): WatchInboxItem[] {
+    const rows = typeof selection === 'number'
+      ? this.#db.prepare('SELECT * FROM watch_events ORDER BY observedAt DESC, id DESC LIMIT ?').all(selection)
+      : this.#db.prepare('SELECT * FROM watch_events WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify(selection));
     const items: WatchInboxItem[] = [];
     for (const raw of rows) {
       const event = readWatchRow(storedWatchEventRow, raw, 'watch_events');

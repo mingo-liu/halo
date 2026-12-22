@@ -1,12 +1,12 @@
 import { FollowUpActions } from './follow-ups.tsx';
 import { t } from '../i18n/index.ts';
 import { Bell, ExternalLink } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { schedule } from '../../../packages/contracts/index.ts';
-import type { AccessRequest, InboxItem, Run, WatchEventKind, WatchInboxItem, FollowUpInbox } from '../../../packages/contracts/index.ts';
+import type { AccessRequest, InboxItem, InboxPage, Run, WatchEventKind, WatchInboxItem, FollowUpInbox } from '../../../packages/contracts/index.ts';
 import { api, errorMessage, success } from '../shared/api.ts';
-import { navigate } from '../shared/navigation.tsx';
+import { Link, navigate } from '../shared/navigation.tsx';
 import { Blank, dateText, Notice, PageTitle } from '../shared/ui.tsx';
 import { AccessRequestCard } from '../conversation/access-request-card.tsx';
 
@@ -22,20 +22,24 @@ const watchEventLabels: Record<WatchEventKind, string> = {
 };
 
 export function Inbox({
-  items,
+  page: { items, nextCursor },
+  older,
   runs,
   requests,
   refresh,
   mail,
   onContinueWatch,
 }: {
-  items: InboxItem[];
+  page: InboxPage;
+  older: boolean;
   runs: Run[];
   requests: AccessRequest[];
   refresh: () => void;
   mail: ReactNode[];
   onContinueWatch: (item: WatchInboxItem | FollowUpInbox) => void;
 }) {
+  const top = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => { top.current?.scrollIntoView(); }, []);
   const [error, setError] = useState('');
   const snoozeDialog = useRef<HTMLDialogElement>(null);
   const [reminderId, setReminderId] = useState('');
@@ -89,8 +93,9 @@ export function Inbox({
     }
   }
   return (
-    <div className="page">
+    <div ref={top} className="page">
       <PageTitle title={t('收件箱')} description={t('处理确认事项，查看后台与定时任务交付。')} />
+      {older && <Link className="button subtle" href="/inbox">{t('返回最近')}</Link>}
       {!reminderId && <Notice error={error} />}
       <dialog ref={snoozeDialog} className="thread-dialog" aria-labelledby="snooze-heading"
         onCancel={(event) => { if (snoozing) event.preventDefault(); }}
@@ -227,6 +232,9 @@ export function Inbox({
           ))}
         </ul>
       )}
+      {nextCursor && <Link className="button subtle" href={'/inbox?cursor=' + encodeURIComponent(nextCursor)}>
+        {t('加载更早记录')}
+      </Link>}
     </div>
   );
 }

@@ -477,12 +477,18 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     void send();
   });
 
-  server.get('/api/inbox', async () => {
+  function inboxPage(cursor?: string) {
     let snapshots: ReturnType<ConnectorManager['watchConnectorSnapshots']> | undefined;
-    return store.listInbox(service => {
+    return store.inboxPage(service => {
       snapshots ??= connectors.watchConnectorSnapshots(config.demo);
       return required(snapshots.get(service));
-    });
+    }, cursor);
+  }
+  server.get('/api/inbox', async () => inboxPage().items);
+  server.get('/api/inbox/unread', async () => ({ unread: store.unreadCount() }));
+  server.get('/api/inbox/page', async request => {
+    const { cursor } = z.strictObject({ cursor: z.string().min(1).max(64).optional() }).parse(request.query);
+    return inboxPage(cursor);
   });
   server.patch('/api/inbox/:id', async (request) => {
     store.markRead(routeId.parse(request.params).id);
@@ -571,7 +577,10 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     const value = routeId.parse(request.params).id;
     const original = required(store.getSchedule(value));
     const updates = planRequest.partial().parse(request.body);
-    return store.plans.change(value, versioned.parse(request.body).expectedVersion, planInput({ ...original, ...updates }));
+    // Older editors also sent enabled=true when saving a pending draft.
+    const enable = updates.enabled === true && Object.keys(updates).length === 1;
+    return store.plans.change(value, versioned.parse(request.body).expectedVersion,
+      planInput({ ...original, ...updates }), enable ? 'enable' : 'edit');
   });
   server.post('/api/schedules/:id/cancel', async request =>
     store.plans.change(routeId.parse(request.params).id, versioned.parse(request.body).expectedVersion, {}, 'cancel'));
@@ -587,7 +596,7 @@ export async function createServer(config: Config, options: { logger?: boolean; 
     const scheduled = required(store.getSchedule(scheduleId));
     if (scheduled.kind !== 'agent') throw new HttpError(400, '提醒无需试跑。');
     const { key } = keyed.parse(request.body);
-    const item = store.createRun({ prompt: scheduled.prompt, requestKey: key, trigger: 'trial', scheduleId });
+    const item = store.createRun({ prompt: scheduled.prompt, timezone: scheduled.timezone, requestKey: key, trigger: 'trial', scheduleId });
     runtime.notifyRun(item.id);
     void runtime.tick();
     return reply.code(202).send(run.parse(item));

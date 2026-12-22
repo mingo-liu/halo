@@ -33,7 +33,7 @@ export function ScheduleEditor({
       timezone,
       time: data.get('time'),
       expectedVersion: old.version,
-      enabled: old.status !== 'paused',
+      enabled: old.enabled,
       through: data.get('through') || undefined,
       endAt: null,
       period:

@@ -66,6 +66,11 @@ export const reminderItem = z.object({
   dueAt: z.number(), time: z.number(), read: z.boolean(), snoozed: z.boolean(),
 });
 export const inboxItem = z.discriminatedUnion('kind', [runInboxItem, reminderItem, watchInboxItem, followUpInbox]);
+export const inboxUnread = z.object({ unread: z.int().nonnegative() });
+export const inboxPage = inboxUnread.extend({
+  items: inboxItem.array(), nextCursor: z.string().nullable(),
+});
+export type InboxPage = z.infer<typeof inboxPage>;
 export const preferences = z.object({
   language: z.string().trim().max(60), format: z.string().trim().max(400), topics: z.string().trim().max(400),
 });

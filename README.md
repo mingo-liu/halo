@@ -76,6 +76,8 @@ For Docker deployment, backups, and recovery, see the [deployment and backup gui
 
 The left navigation contains conversations, tasks, the inbox, automations, and settings. Use conversations to give instructions, the tasks page to inspect execution records, and the inbox to review results and pending approvals. For long tasks, the task details show the latest messages. Once the task ends, choose **Load earlier messages** to review older steps. If the final details fail to load, Halo retries transient errors twice. **Reload task details** fetches the result again without running the task again.
 
+The inbox keeps follow-ups awaiting review on the first page even after you mark them as read. Other notifications appear in pages of 200. Choose **Load earlier events** to see older notifications. The badge includes unread notifications across all pages and pending approvals.
+
 Choose **Settings → General → Interface language** to switch between Simplified Chinese and English. Connector status messages, validation errors and scheduled run times follow the interface language. Schedules keep their configured time zone.
 
 Halo loads Markdown rendering, secondary pages and English translations on demand. Code blocks highlight Bash, CSS, diff, Go, JavaScript, JSON, Python, SQL, TypeScript, XML/HTML and YAML. Other languages remain available as plain code with copy and download controls.
@@ -96,11 +98,11 @@ Ask in chat to “remind me to call John in 30 minutes” or “summarize my ema
 
 Relative schedule times and watch deadlines accept positive whole units up to 365 days. Retrying a task keeps the original message time as the starting point. Use an explicit date for longer intervals.
 
-Reminders go directly to the inbox without model calls at delivery. Snoozing a notification leaves its recurring plan unchanged. Agent tasks use a model and may incur charges. Activate recurring agent plans proposed in chat in Automations. Try **Run now** to check source permissions. Cancelling a plan stops future dispatches only.
+Reminders go directly to the inbox without model calls at delivery. Snoozing a notification leaves its recurring plan unchanged. Agent tasks use a model and may incur charges. Recurring agent plans proposed in chat stay pending when you save edits. Choose **Enable** in Automations to activate it. Try **Run now** to check source permissions. Cancelling a plan stops future dispatches only.
 
 Keep Halo running. After downtime, one-time reminders arrive late. One-time agent tasks over 24 hours late are reported as missed. Recurring schedules catch up at most once within the last 24 hours. To receive generic inbox alerts while the page is closed, enable **Settings → General → Device notifications** on each trusted device with Web Push support over HTTPS or localhost. Push requires outbound access to the browser's push service. The inbox remains available if delivery fails. Push subscriptions and signing keys are stored in the database, so protect backups.
 
-Retrying a failed or cancelled scheduled task or trial keeps its scheduled context and delivers the new result to the inbox. The retry has no access to long-term memory or email drafting tools.
+Retrying a failed or cancelled scheduled task or trial keeps its scheduled context and delivers the new result to the inbox. New scheduled tasks and trials keep their original time zone on retry, even if you delete the plan. The retry has no access to long-term memory or email drafting tools.
 
 Expand an automation to open **History**. Schedules show up to 100 recent dispatches, with the linked task status when available. A dispatched task can still fail. Watches show changes and check problems, with older events available on demand.
 
@@ -331,11 +333,13 @@ npm run backup -- ./backups
 
 Each snapshot includes `app.sqlite`, `pi.sqlite`, the connection key `connector.key` if present, and `workspace/` if present. Back up deployment configuration such as `.env`, files outside the workspace, and external files targeted by symbolic links separately. Web data exports do not replace full backups.
 
+Schema version 14 indexes inbox history and unread notifications. It fills in missing time zones for older scheduled tasks and trials from plans that still exist. Stop Halo and make a full backup before upgrading. Earlier releases cannot open the upgraded database.
+
 Schema version 13 adds follow-ups, rounds, events and request receipts. Stop Halo and make a full backup before upgrading. Older releases cannot open the upgraded database. Backups pause waiting follow-ups and their checks. Review them before resuming after restore.
 
 Schema version 11 creates the mail draft table and dispatch index during migration and preserves existing drafts. Back up before upgrading. Older Halo releases cannot open a version 11 database.
 
-Schema version 10 adds indexes for task history, attachments, approvals, artifacts, delivery retries, inbox items and tool budgets. The workspace refreshes every 15 seconds while idle and every 3.2 seconds during active runs. Live run updates still stream directly to the conversation.
+Schema version 10 adds indexes for task history, attachments, approvals, artifacts, delivery retries, inbox items and tool budgets. The workspace refreshes every 15 seconds while idle and every 3.2 seconds during active runs. On the Automations page, the list refreshes every 3.5 seconds and other workspace data every 15 seconds. Live run updates still stream directly to the conversation.
 
 The schema version 9 upgrade checks existing SQLite foreign keys. It clears broken optional links to previous runs or attachment inputs and moves records with missing required parents into `orphaned_v9_<table>` tables in `app.sqlite`. These records remain in full backups for manual recovery and are excluded from normal execution and web exports.
 

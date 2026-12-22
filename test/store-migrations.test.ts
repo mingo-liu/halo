@@ -28,7 +28,7 @@ test('fresh Store sets PRAGMA user_version to latest schema version', async (t) 
   } finally {
     store.close();
   }
-  assert.equal(getUserVersion(path), 13);
+  assert.equal(getUserVersion(path), 14);
 });
 
 test('reopening an already-migrated DB skips v1 migrations and preserves data', async (t) => {
@@ -58,7 +58,7 @@ test('reopening an already-migrated DB skips v1 migrations and preserves data', 
     store.close();
   }
 
-  assert.equal(getUserVersion(path), 13);
+  assert.equal(getUserVersion(path), 14);
   const check = new DatabaseSync(path, { readOnly: true });
   try {
     const index = z.object({ sql: z.string() }).parse(
@@ -97,7 +97,7 @@ test('legacy user_version = 0 database upgrades to the latest version and preser
   } finally {
     store.close();
   }
-  assert.equal(getUserVersion(path), 13);
+  assert.equal(getUserVersion(path), 14);
 });
 
 test('v1 database migrates memory_records into memory_entries_meta and preserves tombstones', async (t) => {
@@ -130,7 +130,7 @@ test('v1 database migrates memory_records into memory_entries_meta and preserves
   } finally {
     store.close();
   }
-  assert.equal(getUserVersion(path), 13);
+  assert.equal(getUserVersion(path), 14);
 });
 
 test('opening a DB with a newer PRAGMA user_version throws without mutating the database', async (t) => {
@@ -231,7 +231,7 @@ test('v11 keeps existing drafts and makes mail decisions atomic', async (t) => {
   db = new DatabaseSync(path);
   store = new Store(db);
   t.after(() => store.close());
-  assert.equal(getUserVersion(path), 13);
+  assert.equal(getUserVersion(path), 14);
   assert.deepEqual(store.mail.get(draft.id), draft);
   assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name='mail_dispatch'").get());
   db.exec("CREATE TRIGGER corrupt AFTER UPDATE ON mail_drafts BEGIN UPDATE mail_drafts SET body='' WHERE id=NEW.id; END");
@@ -309,4 +309,28 @@ test('v12 indexes existing schedule receipts and deletes only the matching reque
   assert.equal(store.getSchedule(plan.id), undefined);
   assert.notEqual(store.plans.create(input, { key }).id, plan.id);
   assert.deepEqual(store.plans.create(input, { key: otherKey }), other);
+});
+
+test('v14 indexes reminder history and fills missing scheduled timezones without replacing saved ones', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'halo-v14-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'app.sqlite');
+  const db = new DatabaseSync(path);
+  const seed = new Store(db);
+  const plan = seed.plans.create({ title: 'Review', prompt: 'Review', kind: 'agent', timezone: 'Asia/Shanghai',
+    time: '10:00', enabled: true, period: { kind: 'once', at: 2000 } }, { now: 1000 });
+  const trial = seed.createRun({ trigger: 'trial', scheduleId: plan.id, requestKey: randomUUID(), prompt: 'Trial', timezone: 'UTC' });
+  seed.enqueueDue(2000);
+  const scheduled = seed.listRuns().find(item => item.trigger === 'schedule')!;
+  db.prepare('UPDATE run_inputs SET timezone=NULL WHERE runId=?').run(scheduled.id);
+  db.exec('DROP INDEX reminders_recent; PRAGMA user_version = 13');
+  seed.close();
+  const reopened = new DatabaseSync(path);
+  const store = new Store(reopened);
+  t.after(() => store.close());
+  store.deleteSchedule(plan.id);
+  assert.equal(store.runTimezone(scheduled), plan.timezone);
+  assert.equal(store.runTimezone(trial), 'UTC');
+  const query = reopened.prepare('EXPLAIN QUERY PLAN SELECT id,time FROM reminders WHERE (time,id)<(?,?) ORDER BY time DESC,id DESC LIMIT 201');
+  assert.match(String(query.all(3000, '')[0]?.detail), /reminders_recent/);
 });
